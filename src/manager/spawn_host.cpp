@@ -148,7 +148,10 @@ void restart_timer_cb(void *user)
 {
     detail::TimerTag *t = static_cast<detail::TimerTag *>(user);
 
-    t->mgr->handle_restart_timer(t->idx);
+    int idx = t->mgr->index_of_id(t->unit_id);
+    if (idx >= 0) {
+        t->mgr->handle_restart_timer(idx);
+    }
     delete t;
 }
 
@@ -156,7 +159,10 @@ void stop_timer_cb(void *user)
 {
     detail::TimerTag *t = static_cast<detail::TimerTag *>(user);
 
-    t->mgr->handle_stop_timer(t->idx);
+    int idx = t->mgr->index_of_id(t->unit_id);
+    if (idx >= 0) {
+        t->mgr->handle_stop_timer(idx);
+    }
     delete t;
 }
 
@@ -164,7 +170,10 @@ void start_timer_cb(void *user)
 {
     detail::TimerTag *t = static_cast<detail::TimerTag *>(user);
 
-    t->mgr->handle_start_timer(t->idx);
+    int idx = t->mgr->index_of_id(t->unit_id);
+    if (idx >= 0) {
+        t->mgr->handle_start_timer(idx);
+    }
     delete t;
 }
 
@@ -338,10 +347,12 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     if (rc < 0) {
         close_notify(idx);
     }
-    if (stage == Stage::Reload) {
-        // faro_spawn records the child pid in the service; an auxiliary reload
-        // command must not displace the running main process pid.
+    if (stage != Stage::Main) {
+        // faro_spawn always records its child in svc.pid.  Auxiliary commands
+        // (Pre/Post/Reload/Stop/StopPost) must never displace the owned main
+        // process, otherwise a later stop loses the only pid it can signal.
         u.svc.pid = prev_pid;
+        u.aux_pid = pid;
     }
     if (rc < 0) {
         fail_start(idx, "fork failed: " + std::string(std::strerror(-rc)));
@@ -364,6 +375,7 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     if (stage == Stage::Main) {
         u.main_pid = pid;
         u.svc.pid = pid;
+        u.aux_pid = 0;
     }
     if (out != nullptr) {
         *out = pid;
@@ -460,7 +472,7 @@ void Manager::arm_start_timer(int idx)
     if (u.file.spec.start_timeout_sec <= 0 || u.start_timer >= 0) {
         return;
     }
-    detail::TimerTag *tag = new detail::TimerTag{this, idx, false};
+    detail::TimerTag *tag = new detail::TimerTag{this, u.id, false};
     uint64_t timeout_ns =
         static_cast<uint64_t>(u.file.spec.start_timeout_sec) * k_ns_per_sec;
 
@@ -499,7 +511,10 @@ void Manager::handle_start_timer(int idx)
     if (u.main_pid > 0) {
         (void)faro_signal_service(u.main_pid, SIGKILL);
     }
-    if (u.svc.pid > 0) {
+    if (u.aux_pid > 0) {
+        (void)faro_signal_service(u.aux_pid, SIGKILL);
+    }
+    if (u.svc.pid > 0 && u.svc.pid != u.main_pid) {
         (void)faro_signal_service(u.svc.pid, SIGKILL);
     }
     fail_start(idx, "start timed out");
@@ -615,7 +630,7 @@ void Manager::cancel_stop_timer(int idx)
 void Manager::arm_restart(int idx)
 {
     Unit &u = units_[idx];
-    detail::TimerTag *tag = new detail::TimerTag{this, idx, false};
+    detail::TimerTag *tag = new detail::TimerTag{this, u.id, false};
     uint64_t delay_ns = static_cast<uint64_t>(std::max(0, u.file.spec.restart_sec)) * k_ns_per_sec;
 
     cancel_restart_timer(idx);
@@ -678,7 +693,7 @@ void Manager::handle_stop_timer(int idx)
     Unit &u = units_[idx];
 
     u.stop_timer = -1;
-    if (u.svc.pid > 0) {
+    if (u.svc.pid > 0 || u.aux_pid > 0 || u.main_pid > 0) {
         if (!u.file.spec.send_sigkill) {
             note("WARN", "unit " + std::string(u.svc.name) +
                              " did not stop in time; SendSIGKILL=no, leaving it");
@@ -688,10 +703,16 @@ void Manager::handle_stop_timer(int idx)
             int sig = detail::signal_number(u.file.spec.final_kill_signal, SIGKILL);
 
             note("WARN", "unit " + std::string(u.svc.name) + " did not stop in time, killing");
-            if (u.file.spec.kill_mode == KillMode::Process) {
-                (void)kill(u.svc.pid, sig);
-            } else {
-                (void)faro_signal_service(u.svc.pid, sig);
+            pid_t pids[3] = {u.main_pid, u.svc.pid, u.aux_pid};
+            for (pid_t p : pids) {
+                if (p <= 0) {
+                    continue;
+                }
+                if (u.file.spec.kill_mode == KillMode::Process) {
+                    (void)kill(p, sig);
+                } else {
+                    (void)faro_signal_service(p, sig);
+                }
             }
         }
     } else if (u.svc.state != FARO_STOPPED) {
@@ -725,6 +746,8 @@ void Manager::release_stopped(int idx, int status)
     u.svc.failed = 0;
     u.svc.last_status = status;
     u.svc.pid = 0;
+    u.main_pid = 0;
+    u.aux_pid = 0;
     cancel_stop_timer(idx);
     if (u.restart_after_stop) {
         u.restart_after_stop = false;
@@ -755,18 +778,32 @@ void Manager::stop_unit(int idx)
     }
     u.svc.target = FARO_STOPPED;
 
-    if (u.svc.type == FARO_TYPE_SCRIPTED && u.svc.pid == 0 && !u.file.spec.exec_stop.empty()) {
+    if (u.svc.type == FARO_TYPE_SCRIPTED && u.svc.pid == 0 && u.aux_pid == 0 &&
+        !u.file.spec.exec_stop.empty()) {
         u.stage = Stage::Stop;
         if (spawn_command(idx, u.file.spec.exec_stop, Stage::Stop, nullptr) < 0) {
             return;
         }
-    } else if (u.svc.pid > 0) {
+    } else if (u.svc.pid > 0 || u.aux_pid > 0) {
         int sig = stop_signal_of(u);
+        pid_t pids[2] = {u.svc.pid, u.aux_pid};
 
-        if (u.file.spec.kill_mode == KillMode::ControlGroup) {
-            (void)faro_signal_service(u.svc.pid, sig);
-        } else {
-            (void)kill(u.svc.pid, sig);
+        for (pid_t p : pids) {
+            if (p <= 0 || p == u.main_pid) {
+                continue;
+            }
+            if (u.file.spec.kill_mode == KillMode::ControlGroup) {
+                (void)faro_signal_service(p, sig);
+            } else {
+                (void)kill(p, sig);
+            }
+        }
+        if (u.main_pid > 0) {
+            if (u.file.spec.kill_mode == KillMode::ControlGroup) {
+                (void)faro_signal_service(u.main_pid, sig);
+            } else {
+                (void)kill(u.main_pid, sig);
+            }
         }
     } else {
         stop_post(idx);
@@ -774,7 +811,7 @@ void Manager::stop_unit(int idx)
     }
 
     if (u.stop_timer < 0) {
-        detail::TimerTag *tag = new detail::TimerTag{this, idx, true};
+        detail::TimerTag *tag = new detail::TimerTag{this, u.id, true};
         uint64_t timeout_ns =
             static_cast<uint64_t>(std::max(0, u.file.spec.stop_timeout_sec)) * k_ns_per_sec;
 
@@ -808,6 +845,9 @@ void Manager::handle_child(pid_t pid, int status)
 
     if (u.svc.pid == pid) {
         u.svc.pid = 0;
+    }
+    if (u.aux_pid == pid) {
+        u.aux_pid = 0;
     }
     if (u.main_pid == pid) {
         u.main_pid = 0;
@@ -862,13 +902,19 @@ void Manager::handle_child(pid_t pid, int status)
     }
 
     if (stage == Stage::Post) {
+        u.stage = Stage::None;
+        if (u.svc.target == FARO_STOPPED) {
+            // The service was asked to stop while ExecStartPost was still
+            // running.  Do not finalize it as started; stop the main process.
+            stop_unit(idx);
+            return;
+        }
         if (!ok) {
             note("ERR", "unit " + std::string(u.svc.name) + ": ExecStartPost failed");
             u.svc.failed = 1;
             stop_unit(idx);
             return;
         }
-        u.stage = Stage::None;
         cancel_start_timer(idx);
         if (u.svc.type == FARO_TYPE_SCRIPTED) {
             finalize_scripted(idx);

@@ -74,14 +74,20 @@ void notify_cb(int fd, unsigned revents, void *user)
     (void)revents;
     detail::NotifyTag *t = static_cast<detail::NotifyTag *>(user);
 
-    t->mgr->handle_notify(t->idx);
+    int idx = t->mgr->index_of_id(t->unit_id);
+    if (idx >= 0) {
+        t->mgr->handle_notify(idx);
+    }
 }
 
 void watchdog_cb(void *user)
 {
     detail::TimerTag *t = static_cast<detail::TimerTag *>(user);
 
-    t->mgr->handle_watchdog(t->idx);
+    int idx = t->mgr->index_of_id(t->unit_id);
+    if (idx >= 0) {
+        t->mgr->handle_watchdog(idx);
+    }
     delete t;
 }
 
@@ -100,7 +106,14 @@ int Manager::open_notify(int idx)
     }
     int one = 1;
 
-    (void)setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one));
+    if (setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one)) != 0) {
+        int err = errno;
+
+        (void)close(fd);
+        note("ERR", "unit " + std::string(u.svc.name) +
+                        ": cannot enable SO_PASSCRED: " + std::strerror(err));
+        return -err;
+    }
 
     struct sockaddr_un addr;
     std::memset(&addr, 0, sizeof(addr));
@@ -117,7 +130,7 @@ int Manager::open_notify(int idx)
         (void)close(fd);
         return -err;
     }
-    detail::NotifyTag *tag = new detail::NotifyTag{this, idx};
+    detail::NotifyTag *tag = new detail::NotifyTag{this, u.id};
 
     if (faro_loop_add_fd(loop_, fd, FARO_EV_READ, detail::notify_cb, tag) < 0) {
         delete tag;
@@ -159,7 +172,7 @@ void Manager::arm_watchdog(int idx)
     if (u.file.spec.watchdog_sec <= 0 || u.svc.state != FARO_STARTED) {
         return;
     }
-    detail::TimerTag *tag = new detail::TimerTag{this, idx, false};
+    detail::TimerTag *tag = new detail::TimerTag{this, u.id, false};
     uint64_t delay = static_cast<uint64_t>(u.file.spec.watchdog_sec) * k_ns_per_sec;
 
     u.watchdog_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay,
@@ -226,6 +239,11 @@ void Manager::handle_notify(int idx)
     if (n <= 0) {
         return;
     }
+    if ((msg.msg_flags & MSG_TRUNC) != 0 || (msg.msg_flags & MSG_CTRUNC) != 0) {
+        note("WARN", "unit " + std::string(u.svc.name) +
+                         ": truncated notification datagram ignored");
+        return;
+    }
     buf[n] = '\0';
     pid_t sender = 0;
     for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
@@ -233,9 +251,10 @@ void Manager::handle_notify(int idx)
             sender = reinterpret_cast<struct ucred *>(CMSG_DATA(c))->pid;
         }
     }
-    bool accepted = (u.file.spec.notify_access == NotifyAccess::All)
-                        ? is_descendant(sender, u.main_pid)
-                        : (sender == u.main_pid);
+    bool accepted = sender > 1 && u.main_pid > 0 &&
+                    ((u.file.spec.notify_access == NotifyAccess::All)
+                         ? is_descendant(sender, u.main_pid)
+                         : (sender == u.main_pid));
 
     if (!accepted) {
         note("WARN", "unit " + std::string(u.svc.name) +
@@ -278,24 +297,34 @@ void Manager::handle_notify(int idx)
         } else if (key == "MAINPID") {
             long pid = std::strtol(value.c_str(), nullptr, 10);
 
-            if (pid > 1 && pid != u.main_pid) {
+            pid_t target = static_cast<pid_t>(pid);
+
+            if (pid > 1 && target != u.main_pid && target != ::getpid()) {
                 char proc[64];
-
                 std::snprintf(proc, sizeof(proc), "/proc/%ld", pid);
-                if (access(proc, F_OK) == 0) {
-                    auto it = children_.find(static_cast<pid_t>(pid));
 
-                    if (it == children_.end()) {
-                        children_[static_cast<pid_t>(pid)] =
-                            ChildInfo{idx, Stage::Main, false};
+                auto own = children_.find(target);
+                bool owned_by_others = own != children_.end() && own->second.unit != idx;
+                bool belongs = target == sender || is_descendant(target, u.main_pid) ||
+                               is_descendant(target, sender);
+
+                if (!owned_by_others && belongs && access(proc, F_OK) == 0) {
+                    if (own == children_.end()) {
+                        children_[target] = ChildInfo{idx, Stage::Main, false};
+                    } else {
+                        own->second.stage = Stage::Main;
+                        own->second.ignored = false;
                     }
                     auto old = children_.find(u.main_pid);
 
-                    if (old != children_.end() && old->first != static_cast<pid_t>(pid)) {
+                    if (old != children_.end()) {
                         old->second.ignored = true;
                     }
-                    u.main_pid = static_cast<pid_t>(pid);
+                    u.main_pid = target;
                     u.svc.pid = u.main_pid;
+                } else {
+                    note("WARN", "unit " + std::string(u.svc.name) +
+                                     ": rejected MAINPID=" + value);
                 }
             }
         } else if (key == "ERRNO") {

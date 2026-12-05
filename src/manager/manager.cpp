@@ -34,7 +34,7 @@ Manager::Manager(faro_loop *loop, std::string units_dir, std::string log_dir,
         size_t eq = item.find('=');
 
         if (eq != std::string::npos) {
-            env_.emplace_back(item.substr(0, eq), item.substr(eq + 1));
+            detail::env_set(env_, item.substr(0, eq), item.substr(eq + 1));
         }
     }
     bool has_path = false;
@@ -75,6 +75,19 @@ bool timer_file_ok(const UnitFile &file, std::string &err)
 }
 
 }  // namespace
+
+int Manager::index_of_id(uint64_t id) const
+{
+    if (id == 0) {
+        return -1;
+    }
+    for (size_t i = 0; i < units_.size(); i++) {
+        if (units_[i].id == id) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
 
 int Manager::index_of(const std::string &name) const
 {
@@ -178,6 +191,7 @@ bool Manager::load(std::string &err)
             continue;
         }
         Unit u;
+        u.id = next_id_++;
         u.key = key;
         u.file = std::move(file);
         faro_service_init(&u.svc, u.file.name.c_str(),
@@ -248,6 +262,7 @@ bool Manager::reload(std::string &err)
             u.file = std::move(file);
         } else {
             u.file = std::move(file);
+            u.id = next_id_++;
             faro_service_init(&u.svc, u.file.name.c_str(),
                               u.file.spec.type == SvcType::Scripted ? FARO_TYPE_SCRIPTED
                                                                     : FARO_TYPE_PROCESS);

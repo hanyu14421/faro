@@ -8,7 +8,7 @@ class Manager;
 
 struct SocketTag {
     Manager *mgr;
-    int idx;
+    uint64_t unit_id;
 };
 
 }  // namespace faro

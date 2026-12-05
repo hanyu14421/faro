@@ -19,6 +19,7 @@ enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4, Reload = 5, 
 enum class ShutdownAction { PowerOff, Halt, Reboot };
 
 struct Unit {
+    uint64_t id = 0;      // stable across reloads; async tags hold this, not an index
     UnitFile file;
     std::string key;  // full name with kind suffix, e.g. "web.service", "backup.timer"
     faro_service svc{};
@@ -58,6 +59,7 @@ struct Unit {
     Stage stage = Stage::None;
     size_t step = 0;
     pid_t main_pid = 0;
+    pid_t aux_pid = 0;    // ExecStartPre/Post/Reload/Stop/StopPost child
     int main_status = 0;
 
     std::string log_path;
@@ -74,6 +76,7 @@ public:
     bool load_environment(const std::string &path, std::string &err);
 
     int index_of(const std::string &name) const;
+    int index_of_id(uint64_t id) const;
     const std::vector<Unit> &units() const { return units_; }
 
     int start(const std::string &name, std::string &err);
@@ -182,6 +185,7 @@ private:
     uint64_t event_seq_ = 0;
     bool shutting_down_ = false;
     ShutdownAction shutdown_action_ = ShutdownAction::PowerOff;
+    uint64_t next_id_ = 1;
 };
 
 }  // namespace faro

@@ -66,6 +66,12 @@ Ordering of a start:
    status to `faro_service_on_exit()` for failure classification;
 5. restart is a timer, never a busy loop.
 
+Async objects (timers, notify fds, socket watches) never store a vector index.
+Each `Unit` has a `uint64_t id` stable across reload, and callbacks resolve the
+current index through `index_of_id()`; a callback for a removed unit is simply
+ignored. Auxiliary process pids live in `aux_pid`, separate from `main_pid` and
+`svc.pid`.
+
 ## Source layout rules
 
 - One subsystem per directory; a file never reaches "sideways" into another

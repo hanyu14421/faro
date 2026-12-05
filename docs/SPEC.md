@@ -41,6 +41,9 @@ recognised directives but not implemented.
 `ExecStartPre=` runs before the main command and must exit 0; a failure does not
 repeat that command, but the whole start may be retried by `Restart=`.
 `ExecStartPost=` runs after the main command is spawned; a failure fails the start.
+Auxiliary commands (`ExecStartPre`, `ExecStartPost`, `ExecReload`, `ExecStop`,
+`ExecStopPost`) have their own `aux_pid`; they never overwrite the owned main
+`pid`, so a stop issued after `ExecStartPost` still signals the real service.
 
 ## 3. Dependencies and activation
 
@@ -125,9 +128,12 @@ Readiness notification uses a per-unit abstract Unix datagram socket in
 `$NOTIFY_SOCKET` (`@faro-notify/<manager-pid>/<unit-index>/<generation>`).
 No libsystemd is linked. Supported fields: `READY=1`, `STATUS=`,
 `WATCHDOG=1`, `RELOADING=0|1`, `STOPPING=1`, `MAINPID=`, `ERRNO=`. Messages
-from a pid other than the accepted set are ignored with a warning. A
-`Type=notify` service that exits before `READY=1`, or exceeds
-`TimeoutStartSec=` while waiting, fails the start.
+from a pid other than the accepted set are ignored with a warning. The socket
+requires `SO_PASSCRED`; truncated datagrams (`MSG_TRUNC`/`MSG_CTRUNC`) are
+dropped. `MAINPID=` is accepted only for a process that is the sender, a
+descendant of the old main pid, or a child already owned by this unit, and
+never for pid 1 or the manager. A `Type=notify` service that exits before
+`READY=1`, or exceeds `TimeoutStartSec=` while waiting, fails the start.
 
 ### `[Install]`
 

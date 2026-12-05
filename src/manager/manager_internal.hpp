@@ -14,12 +14,12 @@ namespace detail {
 
 struct NotifyTag {
     Manager *mgr = nullptr;
-    int idx = -1;
+    uint64_t unit_id = 0;
 };
 
 struct TimerTag {
     Manager *mgr = nullptr;
-    int idx = -1;
+    uint64_t unit_id = 0;
     bool stop = false;
 };
 

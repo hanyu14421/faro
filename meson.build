@@ -10,6 +10,7 @@ project('faro', ['c', 'cpp'],
     'b_ndebug=if-release',
   ])
 
+fs = import('fs')
 cc = meson.get_compiler('c')
 cxx = meson.get_compiler('cpp')
 
@@ -133,5 +134,9 @@ executable('faro-check',
 )
 
 if get_option('tests')
-  subdir('tests')
+  if fs.is_dir('tests')
+    subdir('tests')
+  else
+    warning('tests=true but tests/ is not present in this source tree; skipping')
+  endif
 endif

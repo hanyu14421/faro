@@ -223,7 +223,10 @@ void timer_unit_cb(void *user)
 {
     detail::TimerTag *t = static_cast<detail::TimerTag *>(user);
 
-    t->mgr->handle_timer_unit(t->idx);
+    int idx = t->mgr->index_of_id(t->unit_id);
+    if (idx >= 0) {
+        t->mgr->handle_timer_unit(idx);
+    }
     delete t;
 }
 
@@ -451,7 +454,7 @@ void Manager::arm_timer(int idx)
     }
     u.timer_next_ns = nf.mono > 0 ? static_cast<uint64_t>(nf.mono) : 0;
     u.timer_next_wall = nf.wall;
-    detail::TimerTag *tag = new detail::TimerTag{this, idx, false};
+    detail::TimerTag *tag = new detail::TimerTag{this, u.id, false};
 
     u.timer_id = faro_loop_add_timer(loop_, static_cast<uint64_t>(deadline),
                                      detail::timer_unit_cb, tag);

@@ -33,7 +33,10 @@ void socket_cb(int fd, unsigned revents, void *user)
     (void)revents;
     SocketTag *t = static_cast<SocketTag *>(user);
 
-    t->mgr->socket_event(t->idx);
+    int idx = t->mgr->index_of_id(t->unit_id);
+    if (idx >= 0) {
+        t->mgr->socket_event(idx);
+    }
 }
 
 }  // namespace detail
@@ -302,7 +305,7 @@ void Manager::socket_watch(int idx)
     }
     u.socket_watching = true;
     for (int fd : u.socket_fds) {
-        SocketTag *tag = new SocketTag{this, idx};
+        SocketTag *tag = new SocketTag{this, u.id};
 
         if (faro_loop_add_fd(loop_, fd, FARO_EV_READ, detail::socket_cb, tag) < 0) {
             delete tag;

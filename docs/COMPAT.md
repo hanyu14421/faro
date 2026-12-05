@@ -35,7 +35,10 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
   `faro-restart-force-exit-status`, `faro-failure-conditions`, `faro-kill-mode`,
   `faro-send-sigkill`.
 - Graph: `depends-on`, `waits-for`, `depends-ms`, `after`, `before`,
-  `faro-requires-mounts-for`; `add-dep` / `rm-dep` at runtime.
+  `waits-for.d`, `depends-on.d`, `faro-requires-mounts-for`;
+  `add-dep` / `rm-dep` at runtime.
+- dinit filenames: extensionless service files are loaded as services;
+  `type = internal` makes a target. `.service`/`.target` suffixes remain valid.
 - Commands: `faro-exec-start-pre`, `faro-exec-start-post`, `faro-exec-reload`,
   `faro-exec-stop-post`; `chain-to`, `always-chain`.
 - Readiness: `$NOTIFY_SOCKET` with `READY=1`, `STATUS=`, `WATCHDOG=1`,

@@ -91,6 +91,28 @@ remount `/` ro, `sync`, stop crypt/LVM.
   of calling the shutdown utility;
 - can `reexec` and `soft-reboot` via control commands.
 
+## Chimera dinit suite
+
+Chimera treats dinit as a first-class boot system. Its service suite
+(`chimera-linux/dinit-chimera`) uses dinit's packaging conventions directly:
+
+- Service files are extensionless (`services/boot`, `services/system`,
+  `services/early-fs-fsck`); `type = internal` marks a target.
+- `boot` is the primary root service. It `depends-on: system` and
+  `waits-for.d: /etc/dinit.d/boot.d`.
+- `system` depends on `login.target` and `network.target`, and pulls
+  `/usr/lib/dinit.d/boot.d`.
+- Package overlays use `boot.d` symlink directories rather than generated
+  `.service` names.
+- `options = starts-rwfs`, `runs-on-console`, `shares-console` describe
+  console/root-fs ownership; `ready-notification = pipefd:4` lets a process
+  report readiness over a dedicated pipe.
+
+faro now accepts extensionless service files and expands `waits-for.d` /
+`depends-on.d`, so it can load and lint the full Chimera suite. Remaining
+differences are console ownership, `starts-rwfs` side effects and pipe-based
+readiness; those are recorded here rather than silently emulated.
+
 ## Mapping to faro
 
 Aligned now:

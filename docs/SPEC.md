@@ -46,7 +46,9 @@ changed also clears the latch.
 `chain-to` starts another unit when this unit exits successfully without a restart.
 `always-chain` does so even after a failed exit. `pid-file` is required for
 `bgprocess`.
-Unit kinds are `.service`, `.timer`, `.socket` and `.target`. A target has no
+Unit kinds are `.service`, `.timer`, `.socket` and `.target`. A regular file in
+the units directory without a recognised suffix is a dinit-style service file;
+`type = internal` turns it into a target. A target has no
 process: starting it pulls its `depends-on`/`waits-for` in dependency order,
 then marks the target `STARTED`; stopping it only changes the target to
 `STOPPED`, leaving already-started services alone. Targets can be
@@ -71,6 +73,10 @@ Three relationship kinds, all names normalised by dropping `.service`:
   finished start; it is not pulled in again and does not keep the waiter
   blocked.
   (success or failure); failure does not fail the dependent.
+- `waits-for.d` / `depends-on.d` — expand every regular file or symlink in a
+  directory into the corresponding `waits-for` / `depends-on` set, stripping a
+  recognised suffix. This is the dinit package-suite convention used by
+  Chimera for `boot.d` and package overlays.
 - `depends-ms` — milestone: the dependency must reach `STARTED`; failure fails
   the dependent. A later stop does not propagate.
 - `after` / `before` — ordering only, never activation: a unit waits while an
@@ -143,6 +149,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `env-file =` | supported, repeatable |
 | `depends-on =` | hard dependency: pulled in and waited for; a failed dependency fails the dependent |
 | `waits-for =` | pulled in and waited until its start finishes; failure does not block |
+| `waits-for.d =`, `depends-on.d =` | directory of unit links expanded into `waits-for` / `depends-on` |
 | `depends-ms =` | must reach `STARTED`; failure fails the dependent |
 | `after =`, `before =` | activation ordering only |
 | `restart = yes\|no\|on-failure` | mapped to `always` / `no` / `on-failure` |
@@ -411,6 +418,8 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SOCKET.SYMLINK` | error | `faro-symlinks` with a non-unix listener |
 | `FARO.W.TIMER.PERSISTENT` | warning | `faro-persistent` without a calendar trigger |
 | `FARO.W.UNIT.NOT_IN_M0` | warning | known dinit directive, later milestone |
+| `FARO.W.UNIT.DEPDIR` | warning | dependency directory is unreadable or empty path |
+| `FARO.W.UNIT.READY_PIPE` | warning | `ready-notification = pipefd:N` is not implemented |
 | `FARO.W.UNIT.SECTION` | warning | unknown section |
 
 `check` is read-only. `fix` is proposed but not implemented; it must never

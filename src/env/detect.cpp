@@ -101,7 +101,7 @@ EnvProbe probe_container(EnvProbe p)
 
                 if (!path.empty() && path != "/") {
                     p.in_container = true;
-                    p.container_kind = "unknown";
+                    p.container_kind = "container"; /* identity unknown, being contained is enough */
                     p.container_evidence = "/proc/1/cgroup";
                     return p;
                 }
@@ -131,7 +131,6 @@ bool looks_like_wsl(const std::string &osrelease)
     return osrelease.find("Microsoft") != std::string::npos ||
            osrelease.find("WSL") != std::string::npos;
 }
-
 
 EnvProbe probe_environment()
 {

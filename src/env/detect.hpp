@@ -10,7 +10,7 @@ struct EnvProbe {
     bool is_pid1 = false;
     std::string pid1_evidence;
     bool in_container = false;
-    std::string container_kind;      // "docker", "podman", "lxc", "nspawn", ...
+    std::string container_kind;      // "wsl", "docker", "podman", "container" (unidentified), ...
     std::string container_evidence;  // which probe matched
     int cgroup_version = 0;          // 1, 2 or 0 when unknown
     std::string cgroup_evidence;

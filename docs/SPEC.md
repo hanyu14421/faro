@@ -203,7 +203,9 @@ The manager must know what kind of world it booted into:
    `$container`; kind is `wsl`.
 3. Container? in order: `$container`, `/run/systemd/container`,
    `/run/.containerenv`, `/.dockerenv`, `/proc/1/cgroup` non-root entries,
-   cgroup namespace (a cgroup path with `/` beyond the root slice).
+   cgroup namespace (a cgroup path with `/` beyond the root slice). When no
+   manager is identifiable the kind is just `container`; naming the runtime
+   is a nicety, knowing we are contained is what drives behaviour.
 4. cgroup version: presence of `/sys/fs/cgroup/cgroup.controllers`.
 
 Behaviour matrix:

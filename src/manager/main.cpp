@@ -444,7 +444,13 @@ int main(int argc, char **argv)
     }
 
     faro::ShutdownAction action = mgr.shutdown_action();
+    int shutdown_failures = mgr.shutdown_failures();
 
+    if (shutdown_failures != 0) {
+        std::fprintf(stderr,
+                     "faro: shutdown is not clean: %d unit(s) left for kernel cleanup\n",
+                     shutdown_failures);
+    }
     control.close_listener();
     g_mgr = nullptr;
     g_loop = nullptr;

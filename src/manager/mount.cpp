@@ -695,6 +695,8 @@ void Manager::stop_mount(int idx)
              * path.  Respect the result: a failed detach means the mount is
              * still there. */
             if (umount2(u.file.mount.where.c_str(), MNT_DETACH) == 0) {
+                note("INFO", "unit " + std::string(u.svc.name) +
+                                 ": lazily detached during shutdown");
                 rc = 0;
             } else {
                 rc = errno;
@@ -710,6 +712,7 @@ void Manager::stop_mount(int idx)
                  * unit is marked failed so this is not reported as clean. */
                 note("ERR", "unit " + std::string(u.svc.name) +
                                 ": leaving mount for kernel shutdown");
+                shutdown_failures_++;
                 u.svc.state = FARO_STOPPED;
                 u.svc.failed = 1;
                 u.svc.last_status = 1;

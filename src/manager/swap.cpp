@@ -148,6 +148,7 @@ void Manager::stop_swap(int idx)
         if (shutting_down_) {
             note("ERR", "unit " + std::string(u.svc.name) +
                             ": leaving unresolved swap for kernel shutdown");
+            shutdown_failures_++;
             u.svc.state = FARO_STOPPED;
             u.svc.failed = 1;
             u.svc.last_status = 1;
@@ -166,6 +167,7 @@ void Manager::stop_swap(int idx)
         if (shutting_down_) {
             note("ERR", "unit " + std::string(u.svc.name) +
                             ": leaving swap for kernel shutdown");
+            shutdown_failures_++;
             u.svc.state = FARO_STOPPED;
             u.svc.failed = 1;
             u.svc.last_status = 1;

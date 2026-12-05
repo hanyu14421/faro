@@ -19,7 +19,7 @@ struct Diag {
     std::string message;
 };
 
-enum class SvcType { Process, Scripted, Notify };
+enum class SvcType { Process, Scripted, Notify, BgProcess, Triggered };
 enum class NotifyAccess { Main, All };
 enum class RestartPolicy { No, OnFailure, Always, OnSuccess, OnAbnormal, OnAbort };
 enum class FailureConditions { None, ProcessStops, ProcessFails };
@@ -114,6 +114,9 @@ struct ServiceSpec {
     int nice = 999;              // 999 = inherit; setpriority(-20..19) otherwise
 
     std::string cgroup_path;
+    std::string pid_file;
+    std::string chain_to;
+    bool always_chain = false;
     std::string install_wanted_by;
 };
 

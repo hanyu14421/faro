@@ -17,7 +17,7 @@ M0 — the kernel of the supervisor is in place:
 - four-state service model (`STOPPED` / `STARTING` / `STARTED` / `STOPPING`)
 - hard/soft dependencies (`depends-on`, `waits-for`, `depends-ms`), explicit ordering (`after`, `before`), activation cascade,
   runtime `add-dep` / `rm-dep`
-- `process` and `scripted` service types, `faro-exec-start-pre` / `faro-exec-start-post`,
+- `process`, `scripted`, `bgprocess` and `triggered` service types, `faro-exec-start-pre` / `faro-exec-start-post`,
   `stop-command`, `term-signal`, restart policy with limits
 - dinit-style flat unit files (`key = value`, `+=`, `#` comments)
 - Unix socket control protocol (line-delimited JSON) with `faro-ctl`, including

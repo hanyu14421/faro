@@ -33,9 +33,13 @@ operation id, no cancel API (M0: `cancel` is intentionally absent).
 | `process` | the service is the direct child; restart policy applies on exit |
 | `scripted` | the service is a command that runs to completion; `STARTED` on exit 0; with `faro-remain-after-exit = yes` it stays `STARTED` without a process; without it the unit ends `STOPPED` |
 | `notify` | faro extension: process type that becomes `STARTED` on `READY=1` from the notification socket |
+| `bgprocess` | starts a launcher, waits for it to exit, then adopts the daemon pid from `pid-file` |
+| `triggered` | target that stays `STARTING` until `faro-ctl trigger UNIT` is issued |
 | `internal` | a target: no process, no `command` |
 
-Not supported, by decision: `triggered`, `bgprocess`, `chain-to`, `pid-file`.
+`chain-to` starts another unit when this unit exits successfully without a restart.
+`always-chain` does so even after a failed exit. `pid-file` is required for
+`bgprocess`.
 Unit kinds are `.service`, `.timer`, `.socket` and `.target`. A target has no
 process: starting it pulls its `depends-on`/`waits-for` in dependency order,
 then marks the target `STARTED`; stopping it only changes the target to

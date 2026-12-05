@@ -23,7 +23,7 @@ public:
     static constexpr const char *k_caps =
         "ping,hello,version,help,status,list,is-started,is-failed,start,stop,"
         "restart,release,pin,unpin,wake,signal,catlog,setenv,unsetenv,shutdown,"
-        "environment,reload,add-dep,rm-dep,subscribe";
+        "environment,reload,add-dep,rm-dep,subscribe,trigger,untrigger";
 
 private:
     struct Conn {

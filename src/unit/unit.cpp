@@ -318,6 +318,10 @@ const char *type_name(SvcType type)
         return "scripted";
     case SvcType::Notify:
         return "notify";
+    case SvcType::BgProcess:
+        return "bgprocess";
+    case SvcType::Triggered:
+        return "triggered";
     }
     return "process";
 }
@@ -571,6 +575,12 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.kind = UnitKind::Service;
                 uf.spec.type = SvcType::Notify;
                 add(e.line, "Service", "Type", "notify");
+            } else if (t == "bgprocess") {
+                uf.kind = UnitKind::Service;
+                uf.spec.type = SvcType::BgProcess;
+            } else if (t == "triggered") {
+                uf.kind = UnitKind::Target;
+                uf.spec.type = SvcType::Triggered;
             } else if (t == "internal") {
                 uf.kind = UnitKind::Target;
             } else if (t == "timer") {
@@ -630,11 +640,11 @@ UnitFile parse_unit_file(const std::string &path)
         } else if (key == "before") {
             add(e.line, "Unit", "Before", val);
         } else if (key == "pid-file") {
-            add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,
-                     "pid-file= is only meaningful for bgprocess, which is not implemented");
+            add(e.line, "Service", "PIDFile", scalar_value(val));
         } else if (key == "chain-to") {
-            add_diag(uf, Severity::Error, "FARO.E.UNIT.CHAIN", e.line, key,
-                     "chain-to= is not implemented");
+            add(e.line, "Service", "ChainTo", scalar_value(val));
+        } else if (key == "always-chain") {
+            add(e.line, "Service", "AlwaysChain", val);
         } else if (key == "options") {
             add_diag(uf, Severity::Info, "FARO.I.UNIT.OPTIONS", e.line, key,
                      "options= is accepted as a hint and has no effect");
@@ -813,6 +823,10 @@ UnitFile parse_unit_file(const std::string &path)
                     uf.spec.type = SvcType::Scripted;
                 } else if (e.value == "notify") {
                     uf.spec.type = SvcType::Notify;
+                } else if (e.value == "bgprocess") {
+                    uf.spec.type = SvcType::BgProcess;
+                } else if (e.value == "triggered") {
+                    uf.spec.type = SvcType::Triggered;
                 } else {
                     add_diag(uf, Severity::Error, "FARO.E.UNIT.TYPE", e.line, key,
                              "unsupported service type: " + e.value);
@@ -960,9 +974,15 @@ UnitFile parse_unit_file(const std::string &path)
                          "faro joins this existing leaf cgroup at start; it never creates or limits one");
             } else if (key == "start-timeout") {
                 uf.spec.start_timeout_sec = parse_sec(e.value, uf.spec.start_timeout_sec);
-            } else if (key == "PIDFile" || key == "stop-timeout") {
+            } else if (key == "PIDFile") {
+                uf.spec.pid_file = e.value;
+            } else if (key == "ChainTo") {
+                uf.spec.chain_to = strip_unit_suffix(e.value);
+            } else if (key == "AlwaysChain") {
+                uf.spec.always_chain = (e.value == "yes" || e.value == "true");
+            } else if (key == "stop-timeout") {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,
-                         "dinit-style directive recognised but not implemented in M0");
+                         "stop-timeout= is recognised but not implemented in M0");
             } else {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
                          "unknown or unimplemented [Service] directive");
@@ -1154,9 +1174,14 @@ UnitFile parse_unit_file(const std::string &path)
             add_diag(uf, Severity::Error, "FARO.E.SOCKET.EXEC", 0, "ExecStart",
                      "ExecStart= is not valid in a .socket unit; put it in the service");
         }
-    } else if (uf.kind == UnitKind::Service && uf.spec.exec_start.empty()) {
+    } else if (uf.kind == UnitKind::Service && uf.spec.exec_start.empty() &&
+               uf.spec.type != SvcType::Triggered) {
         add_diag(uf, Severity::Error, "FARO.E.UNIT.EXEC", 0, "ExecStart",
-                 "ExecStart= is required for this service type");
+                 "command= is required for this service type");
+    }
+    if (uf.spec.type == SvcType::BgProcess && uf.spec.pid_file.empty()) {
+        add_diag(uf, Severity::Error, "FARO.E.UNIT.PIDFILE", 0, "pid-file",
+                 "pid-file= is required for a bgprocess service");
     }
     return uf;
 }

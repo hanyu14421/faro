@@ -165,6 +165,7 @@ int main(int argc, char **argv)
                 "usage: faro-ctl [--socket PATH] COMMAND [UNIT] [VALUE]\n"
                 "commands: start stop restart release pin unpin wake status is-started reload\n"
                 "          is-failed list catlog signal setenv unsetenv shutdown version\n"
+                "          trigger untrigger\n"
                 "          shutdown poweroff halt reboot\n"
                 "          subscribe  (streams unit/manager events until EOF)\n");
             return 0;

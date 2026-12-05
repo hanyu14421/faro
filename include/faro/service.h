@@ -22,7 +22,9 @@ enum faro_state {
 
 enum faro_type {
     FARO_TYPE_PROCESS = 0,
-    FARO_TYPE_SCRIPTED
+    FARO_TYPE_SCRIPTED,
+    FARO_TYPE_BGPROCESS,
+    FARO_TYPE_TRIGGERED
 };
 
 struct faro_service {

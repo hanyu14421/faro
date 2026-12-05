@@ -147,6 +147,9 @@ int Manager::index_of(const std::string &name) const
     if (sock >= 0) {
         return sock;
     }
+    if (target >= 0) {
+        return target;
+    }
     return timer;
 }
 
@@ -208,7 +211,9 @@ bool Manager::load(std::string &err)
         u.file = std::move(file);
         faro_service_init(&u.svc, u.file.name.c_str(),
                           u.file.spec.type == SvcType::Scripted ? FARO_TYPE_SCRIPTED
-                                                                : FARO_TYPE_PROCESS);
+                          : u.file.spec.type == SvcType::BgProcess ? FARO_TYPE_BGPROCESS
+                          : u.file.spec.type == SvcType::Triggered ? FARO_TYPE_TRIGGERED
+                                                                   : FARO_TYPE_PROCESS);
         u.log_path = log_dir_ + "/" + (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log";
         units_.push_back(std::move(u));
     }
@@ -277,7 +282,9 @@ bool Manager::reload(std::string &err)
             u.id = next_id_++;
             faro_service_init(&u.svc, u.file.name.c_str(),
                               u.file.spec.type == SvcType::Scripted ? FARO_TYPE_SCRIPTED
-                                                                    : FARO_TYPE_PROCESS);
+                              : u.file.spec.type == SvcType::BgProcess ? FARO_TYPE_BGPROCESS
+                              : u.file.spec.type == SvcType::Triggered ? FARO_TYPE_TRIGGERED
+                                                                       : FARO_TYPE_PROCESS);
         }
         (void)previous_type;
         u.log_path = log_dir_ + "/" + (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log";
@@ -483,6 +490,34 @@ int Manager::stop(const std::string &name, std::string &err)
         }
     }
     stop_unit(idx);
+    return 0;
+}
+
+int Manager::trigger_unit(const std::string &name, bool on, std::string &err)
+{
+    int idx = index_of(name);
+
+    if (idx < 0) {
+        err = "unit not found: " + name;
+        return -1;
+    }
+    Unit &u = units_[idx];
+
+    if (u.file.spec.type != SvcType::Triggered) {
+        err = "unit is not triggered: " + name;
+        return -1;
+    }
+    u.triggered = on;
+    if (on) {
+        if (u.svc.state == FARO_STARTING) {
+            u.svc.state = FARO_STARTED;
+        }
+        u.svc.target = FARO_STARTED;
+        u.svc.failed = 0;
+    } else if (u.svc.state != FARO_STOPPED) {
+        stop_unit(idx);
+    }
+    advance();
     return 0;
 }
 

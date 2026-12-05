@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <pwd.h>
 #include <grp.h>
 #include <sys/wait.h>
@@ -409,6 +410,9 @@ void Manager::spawn_next(int idx)
         } else if (u.svc.type == FARO_TYPE_PROCESS) {
             u.svc.state = FARO_STARTED;
             spawn_post(idx);
+        } else if (u.svc.type == FARO_TYPE_BGPROCESS) {
+            /* Wait for the launcher to exit and the pid-file to name the daemon. */
+            u.svc.state = FARO_STARTING;
         }
         return;
     }
@@ -434,15 +438,56 @@ void Manager::spawn_post(int idx)
     }
 }
 
+void Manager::finalize_bgprocess(int idx, int status)
+{
+    Unit &u = units_[idx];
+    pid_t daemon = 0;
+    std::ifstream in;
+
+    u.main_status = status;
+    cancel_start_timer(idx);
+    close_notify(idx);
+    if (!detail::success_status(status)) {
+        fail_start(idx, "bgprocess launcher exited with status " + std::to_string(status));
+        return;
+    }
+    in.open(u.file.spec.pid_file);
+    if (!in) {
+        fail_start(idx, "cannot read pid-file: " + u.file.spec.pid_file);
+        return;
+    }
+    if (!(in >> daemon) || daemon <= 1) {
+        fail_start(idx, "invalid pid in pid-file: " + u.file.spec.pid_file);
+        return;
+    }
+    if (u.svc.target == FARO_STOPPED) {
+        (void)faro_signal_service(daemon, SIGTERM);
+        release_stopped(idx, status);
+        return;
+    }
+    u.main_pid = daemon;
+    u.svc.pid = daemon;
+    u.svc.state = FARO_STARTED;
+    u.svc.target = FARO_STARTED;
+    u.svc.failed = 0;
+    u.stage = Stage::None;
+    children_[daemon] = ChildInfo{idx, Stage::Main};
+    spawn_post(idx);
+}
+
 int Manager::start_unit(int idx)
 {
     Unit &u = units_[idx];
 
     if (u.file.kind == UnitKind::Target) {
-        u.svc.state = FARO_STARTED;
         u.svc.target = FARO_STARTED;
         u.svc.failed = 0;
         u.stage = Stage::None;
+        if (u.file.spec.type == SvcType::Triggered && !u.triggered) {
+            u.svc.state = FARO_STARTING;
+        } else {
+            u.svc.state = FARO_STARTED;
+        }
         return 0;
     }
     if (u.file.kind == UnitKind::Timer) {
@@ -527,6 +572,26 @@ void Manager::handle_start_timer(int idx)
     fail_start(idx, "start timed out");
 }
 
+void Manager::chain_after_exit(int idx)
+{
+    Unit &u = units_[idx];
+
+    if (u.file.spec.chain_to.empty() || u.svc.target == FARO_STOPPED) {
+        return;
+    }
+    int ci = index_of(u.file.spec.chain_to);
+
+    if (ci < 0 || ci == idx) {
+        note("WARN", "unit " + std::string(u.svc.name) + ": chain-to target not found: " +
+                         u.file.spec.chain_to);
+        return;
+    }
+    units_[static_cast<size_t>(ci)].svc.target = FARO_STARTED;
+    units_[static_cast<size_t>(ci)].svc.failed = 0;
+    (void)start_unit(ci);
+    advance();
+}
+
 void Manager::finalize_scripted(int idx)
 {
     Unit &u = units_[idx];
@@ -541,6 +606,7 @@ void Manager::finalize_scripted(int idx)
             u.svc.target = FARO_STARTED;
         } else {
             u.svc.state = FARO_STOPPED;
+            chain_after_exit(idx);
             u.svc.target = FARO_STOPPED;
         }
         return;
@@ -791,6 +857,9 @@ void Manager::stop_unit(int idx)
         return;
     }
     u.svc.target = FARO_STOPPED;
+    if (u.svc.state == FARO_STARTED) {
+        u.svc.state = FARO_STOPPING;
+    }
 
     if (u.svc.type == FARO_TYPE_SCRIPTED && u.svc.pid == 0 && u.aux_pid == 0 &&
         !u.file.spec.exec_stop.empty()) {
@@ -897,6 +966,10 @@ void Manager::handle_child(pid_t pid, int status)
         return;
     }
 
+    if (u.file.spec.type == SvcType::BgProcess && stage == Stage::Main) {
+        finalize_bgprocess(idx, status);
+        return;
+    }
     if (u.file.spec.type == SvcType::Notify && stage == Stage::Main &&
         u.svc.state == FARO_STARTING) {
         close_notify(idx);
@@ -982,6 +1055,9 @@ void Manager::handle_child(pid_t pid, int status)
     // A process that simply finished is not meant to run again; leaving the
     // target at STARTED would make advance() respawn it on every tick.
     if (u.restart_timer < 0) {
+        if ((ok || u.file.spec.always_chain) && u.svc.target == FARO_STARTED) {
+            chain_after_exit(idx);
+        }
         u.svc.target = FARO_STOPPED;
     }
 }

@@ -72,9 +72,6 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
 {
     sigset_t empty;
 
-    if (status_fd >= 0) {
-        (void)fcntl(status_fd, F_SETFD, 0);
-    }
     sigemptyset(&empty);
     (void)sigprocmask(SIG_SETMASK, &empty, NULL);
     (void)setpgid(0, 0);
@@ -246,9 +243,6 @@ int faro_signal_service(pid_t pid, int signo)
     /* The child leads its own process group; signal the group. */
     if (kill(-pid, signo) == 0) {
         return 0;
-    }
-    if (errno == ESRCH) {
-        return -ESRCH;
     }
     if (kill(pid, signo) == 0) {
         return 0;

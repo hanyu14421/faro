@@ -57,6 +57,7 @@ struct Unit {
     int restart_count = 0;
     std::vector<uint64_t> start_times;
     bool restart_after_stop = false;
+    bool triggered = false;
     Stage stage = Stage::None;
     size_t step = 0;
     pid_t main_pid = 0;
@@ -129,6 +130,7 @@ public:
     void handle_watchdog(int idx);
     int open_notify(int idx);
     int reload_unit(const std::string &name, std::string &err);
+    int trigger_unit(const std::string &name, bool on, std::string &err);
 
     std::string status_json(int idx) const;
     std::string list_json() const;
@@ -158,6 +160,8 @@ private:
     void spawn_post(int idx);
     int spawn_command(int idx, const std::vector<std::string> &cmd, Stage stage, pid_t *out);
     void finalize_scripted(int idx);
+    void finalize_bgprocess(int idx, int status);
+    void chain_after_exit(int idx);
     void stop_unit(int idx);
     void stop_post(int idx);
     void fail_start(int idx, const std::string &why);

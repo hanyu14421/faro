@@ -602,6 +602,14 @@ void Control::handle_line(int fd, const std::string &line)
         }
         return;
     }
+    if (cmd == "trigger" || cmd == "untrigger") {
+        if (mgr_.trigger_unit(name, cmd == "trigger", err) != 0) {
+            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+        } else {
+            reply_ok(fd, req);
+        }
+        return;
+    }
     if (cmd == "pin" || cmd == "unpin") {
         mgr_.set_pinned(idx, cmd == "pin");
         reply_ok(fd, req);

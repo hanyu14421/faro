@@ -77,7 +77,9 @@ M0 does not emit events; clients poll `status`.
 | `setenv`, `unsetenv` | mutate | manager environment for future starts |
 | `shutdown` | mutate | stops everything, manager exits when idle |
 | `add-dep`, `rm-dep` | mutate | in-memory graph edit; `kind` is `requires`/`wants`/`after`, `dep` is a unit name |
-| `enable`, `disable`, `mask`, `unmask` | mutate | M2; `UNSUPPORTED` for now |
+| `enable`, `disable` | mutate | `boot.d` links; `enable` also starts the unit |
+| `mask`, `unmask`, `unload` | mutate | `mask.d` link to `/dev/null`; `unload` drops a stopped unit |
+| `is-enabled` | read | `value`: `yes`, `no` or `masked` |
 
 Read-only commands are allowed for any peer. Mutating commands require
 `SO_PEERCRED` uid 0, or the manager's own uid when it is not root.

@@ -65,6 +65,10 @@ bool Manager::load(std::string &err)
     }
 
     for (const auto &path : paths) {
+        if (is_masked(strip_unit_suffix(base_name(path)))) {
+            note("INFO", "unit masked, not loading: " + base_name(path));
+            continue;
+        }
         UnitFile file = parse_unit_file(path);
 
         for (const auto &d : file.diags) {
@@ -115,6 +119,10 @@ bool Manager::reload(std::string &err)
     units_.clear();
 
     for (const auto &path : paths) {
+        if (is_masked(strip_unit_suffix(base_name(path)))) {
+            note("INFO", "unit masked, not loading: " + base_name(path));
+            continue;
+        }
         UnitFile file = parse_unit_file(path);
 
         for (const auto &d : file.diags) {

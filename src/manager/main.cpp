@@ -155,6 +155,10 @@ int main(int argc, char **argv)
     std::printf("faro: control socket %s (proto %s)\n", socket_path.c_str(),
                 faro::Control::k_proto);
 
+    if (!mgr.start_boot(err)) {
+        std::fprintf(stderr, "faro: %s\n", err.c_str());
+    }
+
     (void)faro_loop_add_timer(&loop, faro_now_ns() + 250000000ull, tick_cb, nullptr);
 
     while (!g_done) {

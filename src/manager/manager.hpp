@@ -53,6 +53,14 @@ public:
     int add_dep(int idx, const std::string &kind, const std::string &dep, std::string &err);
     int rm_dep(int idx, const std::string &kind, const std::string &dep, std::string &err);
 
+    int enable_unit(const std::string &name, std::string &err);
+    int disable_unit(const std::string &name, std::string &err);
+    int mask_unit(const std::string &name, std::string &err);
+    int unmask_unit(const std::string &name, std::string &err);
+    int unload_unit(const std::string &name, std::string &err);
+    int enabled_state(const std::string &name) const;
+    bool start_boot(std::string &err);
+
     void set_pinned(int idx, bool on);
     void set_env(const std::string &name, const std::string &value);
     void unset_env(const std::string &name);
@@ -92,6 +100,9 @@ private:
     void cancel_stop_timer(int idx);
     int stop_signal_of(const Unit &u) const;
     void release_stopped(int idx, int status);
+    std::string boot_link(const std::string &name) const;
+    std::string mask_link(const std::string &name) const;
+    bool is_masked(const std::string &name) const;
 
     faro_loop *loop_;
     std::string units_dir_;

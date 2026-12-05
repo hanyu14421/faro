@@ -44,7 +44,8 @@ bool is_read_only(const std::string &cmd)
 {
     return cmd == "ping" || cmd == "hello" || cmd == "version" || cmd == "help" ||
            cmd == "status" || cmd == "list" || cmd == "is-started" ||
-           cmd == "is-failed" || cmd == "catlog" || cmd == "environment";
+           cmd == "is-failed" || cmd == "catlog" || cmd == "environment" ||
+           cmd == "is-enabled";
 }
 
 }  // namespace
@@ -365,12 +366,26 @@ void Control::handle_line(int fd, const std::string &line)
     }
 
     std::string name = f.count("name") != 0 ? f.at("name") : "";
+    if (cmd == "is-enabled") {
+        if (name.empty()) {
+            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "missing unit name");
+            return;
+        }
+        int state = mgr_.enabled_state(name);
+
+        reply_ok(fd, req, std::string("\"value\":\"") +
+                             (state < 0 ? "masked" : (state > 0 ? "yes" : "no")) + "\"");
+        return;
+    }
     if (name.empty()) {
         reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "missing unit name");
         return;
     }
     int idx = mgr_.index_of(name);
-    if (idx < 0) {
+    bool name_only_cmd = (cmd == "enable" || cmd == "disable" || cmd == "mask" ||
+                          cmd == "unmask" || cmd == "unload");
+
+    if (idx < 0 && !name_only_cmd) {
         reply_error(fd, req, "FARO.E.IPC.NOT_FOUND", "unit not found: " + name);
         return;
     }
@@ -474,9 +489,26 @@ void Control::handle_line(int fd, const std::string &line)
         reply_ok(fd, req);
         return;
     }
-    if (cmd == "enable" || cmd == "disable" || cmd == "mask" || cmd == "unmask") {
-        reply_error(fd, req, "FARO.E.IPC.UNSUPPORTED",
-                    cmd + " is not implemented in M0 (planned for M2)");
+    if (cmd == "enable" || cmd == "disable" || cmd == "mask" || cmd == "unmask" ||
+        cmd == "unload") {
+        int rc;
+
+        if (cmd == "enable") {
+            rc = mgr_.enable_unit(name, err);
+        } else if (cmd == "disable") {
+            rc = mgr_.disable_unit(name, err);
+        } else if (cmd == "mask") {
+            rc = mgr_.mask_unit(name, err);
+        } else if (cmd == "unmask") {
+            rc = mgr_.unmask_unit(name, err);
+        } else {
+            rc = mgr_.unload_unit(name, err);
+        }
+        if (rc != 0) {
+            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+        } else {
+            reply_ok(fd, req);
+        }
         return;
     }
     reply_error(fd, req, "FARO.E.IPC.UNKNOWN_COMMAND", "unknown command: " + cmd);

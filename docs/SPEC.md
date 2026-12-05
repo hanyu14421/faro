@@ -59,10 +59,16 @@ that require it.
 - `unpin UNIT` — allow starts again.
 - `wake UNIT` — clear the "stopped because of failure" state and try again.
 
-`boot` is a root unit: the manager starts `default` (or the unit named by
-`--boot`) at boot. `enable`/`disable` will maintain `boot.d` symlinks in the
-units directory (M2); `mask` will create a link to `/dev/null` in the same
-directory so the loader sees the name but refuses to load it.
+At startup the manager starts every unit linked from `<units>/boot.d`
+(`enable` maintains those links). `enable` creates the link **and** asks the
+unit to start, like dinit; `disable` removes the link but leaves a running
+service alone.
+
+`mask` creates `<units>/mask.d/<name>.service -> /dev/null`; the loader refuses
+to load masked names entirely, so they cannot be started by command, by
+dependency or at boot. A running unit must be stopped before masking.
+`unmask` removes the link and reloads. `unload` drops a stopped unit from memory
+without touching its file.
 
 ## 4. Unit file syntax
 
@@ -208,7 +214,8 @@ Implemented: parsing, four-state machine, activation, process/scripted,
 `ExecStartPre`/`ExecStartPost`, `stop-command`, `term-signal`, restart with
 limit, control socket, status/list/is-started/is-failed/catlog/pin/unpin/
 signal/restart/release/wake/add-dep/rm-dep/setenv/unsetenv/reload/environment/
-shutdown, manager environment file, host/container probe, text logs, checker.
+shutdown, enable/disable/is-enabled/mask/unmask/unload, `boot.d` startup,
+manager environment file, host/container probe, text logs, checker.
 
-Deliberately deferred: enable/disable/mask and `boot.d`, timers, sockets,
-cgroups placement, early boot stages, subscribe event stream.
+Deliberately deferred: timers, sockets, cgroups placement, early boot stages,
+subscribe event stream, `failure-conditions` enforcement.

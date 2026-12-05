@@ -204,6 +204,15 @@ int main(int argc, char **argv)
             return 0;
         }
     }
+    if (cmd == "is-enabled") {
+        std::string v = get(f, "value");
+
+        if (v.empty()) {
+            return report(f, 1);
+        }
+        std::printf("%s\n", v.c_str());
+        return (v == "no") ? 1 : 0;
+    }
     if (cmd == "is-started" || cmd == "is-failed") {
         std::string v = get(f, "value");
 

@@ -24,15 +24,17 @@ See `docs/SPEC.md` §4 for the directive table. In short: `Type=process`,
 `restart-limit-count`, `RemainAfterExit`, `KillSignal`, `TimeoutStopSec`,
 `ExecStartPost`, `stop-command`, `term-signal`, `restart-delay`,
 `Requires`, `Wants`, `After`, `Description`; plus `reload`, `add-dep`, `rm-dep`,
-manager environment file and `faro-ctl environment`.
+`enable`/`disable` (`boot.d`), `mask`/`unmask` (`mask.d` → `/dev/null`),
+`unload`, manager environment file and `faro-ctl environment`.
 
 ## Recognised, arriving later
 
 | directive / feature | milestone |
 |---|---|
-| `enable` / `disable` / `boot.d` symlinks, `mask` to `/dev/null` | M2 |
-| `unload` (drop a loaded unit without deleting the file) | M2 |
+
+
 | `failure-conditions`, `smooth-recovery`, `PIDFile` | M2 |
+| Timer and Socket units | M4/M5 |
 | `Timer` units (`OnCalendar`, monotonic, `Persistent`, `RandomizedDelaySec`) | M4 |
 | `Socket` units (`ListenStream`, `Accept=`, FD passing, backpressure) | M5 |
 | cgroup placement `run-in-cgroup=` | M4 |

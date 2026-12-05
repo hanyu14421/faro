@@ -165,13 +165,24 @@ std::vector<std::string> collect_units(const std::string &dir, std::error_code &
 
     for (const auto &entry : fs::directory_iterator(dir, ec)) {
         std::string name = entry.path().filename().string();
+        bool regular = entry.is_regular_file(ec);
 
-        if ((name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0) ||
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        bool suffixed =
+            (name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0) ||
             (name.size() > 6 && name.compare(name.size() - 6, 6, ".timer") == 0) ||
             (name.size() > 7 && name.compare(name.size() - 7, 7, ".socket") == 0) ||
             (name.size() > 7 && name.compare(name.size() - 7, 7, ".target") == 0) ||
             (name.size() > 6 && name.compare(name.size() - 6, 6, ".mount") == 0) ||
-            (name.size() > 5 && name.compare(name.size() - 5, 5, ".swap") == 0)) {
+            (name.size() > 5 && name.compare(name.size() - 5, 5, ".swap") == 0);
+
+        /* dinit itself does not require a filename suffix.  Load an
+         * extensionless regular file as a service; `type = internal` turns it
+         * into a target during parsing. */
+        if (regular && (suffixed || name.find('.') == std::string::npos)) {
             paths.push_back(entry.path().string());
         }
     }

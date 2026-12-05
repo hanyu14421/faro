@@ -32,6 +32,9 @@ std::string disk_suffix(const std::string &units_dir, const std::string &norm)
 {
     std::error_code ec;
 
+    if (fs::exists(units_dir + "/" + norm, ec)) {
+        return "";
+    }
     for (const char *suffix : k_kinds) {
         if (fs::exists(units_dir + "/" + norm + suffix, ec)) {
             return suffix;
@@ -45,6 +48,9 @@ std::string link_for(const std::string &dir, const std::string &units_dir,
 {
     std::error_code ec;
 
+    if (fs::exists(link_name(dir, norm), ec)) {
+        return norm;
+    }
     for (const char *suffix : k_kinds) {
         std::string name = norm + suffix;
 
@@ -80,9 +86,18 @@ std::string Manager::full_unit_name(const std::string &name) const
     int idx = index_of(norm);
 
     if (idx >= 0) {
-        const UnitFile &f = units_[static_cast<size_t>(idx)].file;
+        const Unit &u = units_[static_cast<size_t>(idx)];
+        const UnitFile &f = u.file;
 
-        return f.name + kind_suffix(f.kind);
+        if (u.generated) {
+            return f.name + kind_suffix(f.kind);
+        }
+        /* Use the on-disk name: dinit service files may have no suffix. */
+        return base_name(f.path);
+    }
+    std::error_code ec;
+    if (fs::exists(units_dir_ + "/" + norm, ec)) {
+        return norm;
     }
     return norm + disk_suffix(units_dir_, norm);
 }
@@ -200,6 +215,10 @@ int Manager::unmask_unit(const std::string &name, std::string &err)
     std::error_code ec;
     bool removed = false;
 
+    if (fs::exists(mask_link(norm), ec)) {
+        fs::remove(mask_link(norm), ec);
+        removed = true;
+    }
     for (const char *suffix : k_kinds) {
         std::string link = mask_link(norm + suffix);
 
@@ -329,13 +348,15 @@ bool Manager::start_boot(std::string &err)
     std::vector<std::string> names;
 
     for (const auto &entry : fs::directory_iterator(units_dir_ + "/boot.d", ec)) {
+        if (!entry.is_regular_file(ec)) {
+            ec.clear();
+            continue;
+        }
         std::string file = entry.path().filename().string();
 
-        std::string base = strip_unit_suffix(file);
-
-        if (base != file) {
-            names.push_back(base);
-        }
+        /* boot.d may contain dinit's extensionless names as well as
+         * faro's .service/.target names. */
+        names.push_back(strip_unit_suffix(file));
     }
     if (ec && ec != std::make_error_code(std::errc::no_such_file_or_directory)) {
         err = "cannot read boot.d: " + ec.message();

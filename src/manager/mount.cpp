@@ -1078,8 +1078,12 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
             } else if (opt == "faro-mount-failure=continue") {
                 u.file.mount.failure_action = MountFailureAction::Continue;
             } else if (starts_with(opt, "faro-mount-failure=")) {
-                note("WARN", path + ":" + std::to_string(line_no) +
-                                ": ignoring invalid mount failure action: " + opt);
+                /* Fail closed: a typo in an emergency policy must not
+                 * silently downgrade the mount to "continue". */
+                note("ERR", path + ":" + std::to_string(line_no) +
+                                ": invalid mount failure action " + opt +
+                                "; treating the mount as emergency");
+                u.file.mount.failure_action = MountFailureAction::Emergency;
             }
         }
         u.file.mount.auto_start = !has_option(options, "noauto");

@@ -217,6 +217,9 @@ The generated `local-fs.target` and `faro-boot.target` are not backed by
 unit files.  Their dependency lists are kept as unit names, not raw indices,
 and are preserved across `reload`, so a reload does not silently drop the
 boot barrier or the mounts already attached to it.
+A stopped service may change its `Type=` on reload; the runtime service type
+is updated and any one-shot completion marker from the old definition is
+discarded.
 
 Local entries start with the boot transaction. Entries with `_netdev` or a
 network filesystem type (`nfs`, `nfs4`, `cifs`, `smbfs`, `9p`, ...) are held

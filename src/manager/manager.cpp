@@ -302,11 +302,25 @@ bool Manager::reload(std::string &err)
         if (it != old.end()) {
             u = *it;
             previous_type = type_name(it->file.spec.type);
-            if (u.svc.state != FARO_STOPPED && it->file.spec.type != file.spec.type) {
+            SvcType old_type = it->file.spec.type;
+            bool type_changed = old_type != file.spec.type;
+
+            if (u.svc.state != FARO_STOPPED && type_changed) {
                 note("WARN", "unit " + file.name + ": Type= change ignored while running");
-                file.spec.type = it->file.spec.type;
+                file.spec.type = old_type;
+                type_changed = false;
             }
             u.file = std::move(file);
+            if (type_changed) {
+                /* A stopped unit may switch type.  The runtime type and the
+                 * one-shot completion marker belong to the old definition;
+                 * carrying either across would misclassify the new service. */
+                u.svc.type = u.file.spec.type == SvcType::Scripted ? FARO_TYPE_SCRIPTED
+                            : u.file.spec.type == SvcType::BgProcess ? FARO_TYPE_BGPROCESS
+                            : u.file.spec.type == SvcType::Triggered ? FARO_TYPE_TRIGGERED
+                                                                     : FARO_TYPE_PROCESS;
+                u.completed_one_shot = false;
+            }
         } else {
             u.file = std::move(file);
             u.id = next_id_++;
@@ -315,6 +329,10 @@ bool Manager::reload(std::string &err)
                               : u.file.spec.type == SvcType::BgProcess ? FARO_TYPE_BGPROCESS
                               : u.file.spec.type == SvcType::Triggered ? FARO_TYPE_TRIGGERED
                                                                        : FARO_TYPE_PROCESS);
+        }
+        if (u.completed_one_shot &&
+            (u.file.spec.type != SvcType::Scripted || u.file.spec.remain_after_exit)) {
+            u.completed_one_shot = false;
         }
         (void)previous_type;
         u.log_path = log_dir_ + "/" + (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log";

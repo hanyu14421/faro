@@ -140,6 +140,7 @@ docs/              specification and compatibility notes
 - [`docs/COMPAT.md`](docs/COMPAT.md) — supported / unsupported directives
 - [`docs/EARLY-BOOT.md`](docs/EARLY-BOOT.md) — early boot stages
 - [`docs/BOOT-LAYERS.md`](docs/BOOT-LAYERS.md) — planned bootstrap / mount-manager split
+- [`docs/DINIT-BOOT-REFERENCE.md`](docs/DINIT-BOOT-REFERENCE.md) — bare-metal dinit PID 1 reference
 - [`docs/PROVENANCE.md`](docs/PROVENANCE.md) — where the ideas come from
 
 ## Licence

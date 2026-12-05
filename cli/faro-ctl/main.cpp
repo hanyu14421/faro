@@ -165,6 +165,7 @@ int main(int argc, char **argv)
                 "usage: faro-ctl [--socket PATH] COMMAND [UNIT] [VALUE]\n"
                 "commands: start stop restart release pin unpin wake status is-started reload\n"
                 "          is-failed list catlog signal setenv unsetenv shutdown version\n"
+                "          shutdown poweroff halt reboot\n"
                 "          subscribe  (streams unit/manager events until EOF)\n");
             return 0;
         } else if (cmd.empty()) {
@@ -183,6 +184,11 @@ int main(int argc, char **argv)
     }
 
     std::string request = build_request(cmd, unit);
+
+    if (cmd == "poweroff" || cmd == "halt" || cmd == "reboot") {
+        request = "{\"req\":\"1\",\"cmd\":\"shutdown\",\"action\":" +
+                  faro::quote(cmd) + "}";
+    }
     if (!extra_key.empty()) {
         std::string inner = request.substr(0, request.size() - 1);
 

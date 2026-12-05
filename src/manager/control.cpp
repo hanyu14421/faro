@@ -40,6 +40,20 @@ int signal_from_text(const std::string &text)
     return std::atoi(text.c_str());
 }
 
+
+ShutdownAction action_from(const Fields &f, const std::string &cmd)
+{
+    std::string a = f.count("action") != 0 ? f.at("action") : cmd;
+
+    if (a == "reboot" || a == "soft-reboot") {
+        return ShutdownAction::Reboot;
+    }
+    if (a == "halt" || a == "halt-system") {
+        return ShutdownAction::Halt;
+    }
+    return ShutdownAction::PowerOff;
+}
+
 bool is_read_only(const std::string &cmd)
 {
     return cmd == "ping" || cmd == "hello" || cmd == "version" || cmd == "help" ||
@@ -461,8 +475,8 @@ void Control::handle_line(int fd, const std::string &line)
         reply_ok(fd, req);
         return;
     }
-    if (cmd == "shutdown") {
-        mgr_.shutdown();
+    if (cmd == "shutdown" || cmd == "reboot" || cmd == "poweroff" || cmd == "halt") {
+        mgr_.shutdown(action_from(f, cmd));
         reply_ok(fd, req);
         return;
     }
@@ -602,8 +616,8 @@ void Control::handle_line(int fd, const std::string &line)
         reply_ok(fd, req);
         return;
     }
-    if (cmd == "shutdown") {
-        mgr_.shutdown();
+    if (cmd == "shutdown" || cmd == "reboot" || cmd == "poweroff" || cmd == "halt") {
+        mgr_.shutdown(action_from(f, cmd));
         reply_ok(fd, req);
         return;
     }

@@ -518,8 +518,9 @@ int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, st
     return 0;
 }
 
-void Manager::shutdown()
+void Manager::shutdown(ShutdownAction action)
 {
+    shutdown_action_ = action;
     shutting_down_ = true;
     for (size_t i = 0; i < units_.size(); i++) {
         if (units_[i].svc.state != FARO_STOPPED) {

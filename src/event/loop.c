@@ -15,6 +15,9 @@
 
 static const int k_signals[] = {
     SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGUSR1, SIGUSR2, SIGQUIT,
+#ifdef SIGPWR
+    SIGPWR,
+#endif
 };
 
 uint64_t faro_now_ns(void)

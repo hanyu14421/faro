@@ -16,6 +16,7 @@
 namespace faro {
 
 enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4, Reload = 5 };
+enum class ShutdownAction { PowerOff, Halt, Reboot };
 
 struct Unit {
     UnitFile file;
@@ -98,7 +99,8 @@ public:
     void set_env(const std::string &name, const std::string &value);
     void unset_env(const std::string &name);
 
-    void shutdown();
+    void shutdown(ShutdownAction action = ShutdownAction::PowerOff);
+    ShutdownAction shutdown_action() const { return shutdown_action_; }
     bool finished() const;
     bool is_shutting_down() const { return shutting_down_; }
 
@@ -176,6 +178,7 @@ private:
     std::map<std::string, std::string> shadow_;
     uint64_t event_seq_ = 0;
     bool shutting_down_ = false;
+    ShutdownAction shutdown_action_ = ShutdownAction::PowerOff;
 };
 
 }  // namespace faro

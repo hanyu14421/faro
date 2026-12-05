@@ -241,9 +241,17 @@ Behaviour matrix:
 |---|---|---|---|
 | start/stop units | yes | yes | yes |
 | early boot stages | yes | mount/sysctl skipped | skipped |
-| `shutdown`, `reboot` | yes | refused | refused |
+| `shutdown`, `reboot` | yes, then reboot(2) | yes, manager exits | yes, manager exits |
 | reaping orphans | yes | yes | children only |
 | cgroup placement | yes | yes | yes |
+
+When PID 1 finishes a shutdown, it does not return to the kernel. After all
+units stop it runs the first executable of `/etc/faro/shutdown-hook` and
+`/usr/lib/faro/shutdown-hook` (argument `poweroff`, `halt` or `reboot`),
+`sync()`s, and calls `reboot(2)` with `RB_POWER_OFF`, `RB_HALT_SYSTEM` or
+`RB_AUTOBOOT`. `SIGINT` requests reboot; `SIGTERM`/`SIGPWR` request poweroff.
+In a container or when not PID 1 the manager just exits; `--shutdown-on-exit`
+suppresses the system call for test harnesses.
 
 `faro-ctl environment` prints the probe snapshot (implemented).
 

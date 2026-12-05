@@ -5,7 +5,9 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -22,6 +24,7 @@ faro_loop *g_loop = nullptr;
 faro::Manager *g_mgr = nullptr;
 bool g_shutting_down = false;
 bool g_done = false;
+faro::ShutdownAction g_action = faro::ShutdownAction::PowerOff;
 
 void make_dir(const std::string &path)
 {
@@ -47,6 +50,71 @@ void tick_cb(void *user)
     }
 }
 
+const char *action_name(faro::ShutdownAction action)
+{
+    switch (action) {
+    case faro::ShutdownAction::Halt:
+        return "halt";
+    case faro::ShutdownAction::Reboot:
+        return "reboot";
+    case faro::ShutdownAction::PowerOff:
+        break;
+    }
+    return "poweroff";
+}
+
+void run_shutdown_hook(faro::ShutdownAction action)
+{
+    const char *candidates[] = {"/etc/faro/shutdown-hook", "/usr/lib/faro/shutdown-hook"};
+
+    for (const char *path : candidates) {
+        if (access(path, X_OK) != 0) {
+            continue;
+        }
+        pid_t pid = fork();
+
+        if (pid == 0) {
+            execl(path, path, action_name(action), static_cast<char *>(nullptr));
+            _exit(127);
+        }
+        if (pid > 0) {
+            int status = 0;
+
+            (void)waitpid(pid, &status, 0);
+            std::fprintf(stderr, "faro: shutdown hook %s exited %d\n", path, status);
+        }
+        return;
+    }
+}
+
+/* Called only after all services have stopped and the control socket is gone.
+ * As PID 1 faro must never return to the kernel: it either reboots or spins. */
+void finish_machine(faro::ShutdownAction action, bool is_pid1, bool in_container,
+                    bool shutdown_on_exit)
+{
+    if (!is_pid1 || in_container || shutdown_on_exit) {
+        return;
+    }
+    sync();
+    run_shutdown_hook(action);
+    sync();
+
+    int cmd = RB_POWER_OFF;
+
+    if (action == faro::ShutdownAction::Reboot) {
+        cmd = RB_AUTOBOOT;
+    } else if (action == faro::ShutdownAction::Halt) {
+        cmd = RB_HALT_SYSTEM;
+    }
+    std::fprintf(stderr, "faro: PID 1 shutdown: %s\n", action_name(action));
+    if (reboot(cmd) != 0) {
+        std::fprintf(stderr, "faro: reboot(2) failed: %s\n", std::strerror(errno));
+    }
+    for (;;) {
+        (void)sleep(60);
+    }
+}
+
 void on_signal(int signo, void *user)
 {
     (void)user;
@@ -57,11 +125,21 @@ void on_signal(int signo, void *user)
             g_mgr->advance();
         }
         break;
-    case SIGTERM:
     case SIGINT:
+        g_action = faro::ShutdownAction::Reboot;
         g_shutting_down = true;
         if (g_mgr != nullptr) {
-            g_mgr->shutdown();
+            g_mgr->shutdown(g_action);
+        }
+        break;
+    case SIGTERM:
+#ifdef SIGPWR
+    case SIGPWR:
+#endif
+        g_action = faro::ShutdownAction::PowerOff;
+        g_shutting_down = true;
+        if (g_mgr != nullptr) {
+            g_mgr->shutdown(g_action);
         }
         break;
     case SIGHUP:
@@ -223,6 +301,8 @@ int main(int argc, char **argv)
         (void)faro_loop_run_once(&loop, 16);
     }
 
+    faro::ShutdownAction action = mgr.shutdown_action();
+
     control.close_listener();
     g_mgr = nullptr;
     g_loop = nullptr;
@@ -232,5 +312,8 @@ int main(int argc, char **argv)
     if (shutdown_on_exit) {
         std::printf("faro: all units stopped%s\n", supervise ? " (supervise)" : "");
     }
+    faro::EnvProbe shutdown_probe = faro::probe_environment();
+
+    finish_machine(action, is_pid1, shutdown_probe.in_container, shutdown_on_exit);
     return 0;
 }

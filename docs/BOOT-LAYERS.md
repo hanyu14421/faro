@@ -1,6 +1,7 @@
 # Early boot: planned two-layer split
 
-Status: design note. The current code still runs one `faro_boot_run()`
+Status: design note. See `DINIT-BOOT-REFERENCE.md` for the bare-metal dinit
+service graph this plan was checked against. The current code still runs one `faro_boot_run()`
 sequence (S0–S9). This document fixes the boundary before the code is split,
 so the mount manager can grow without turning bootstrap into a mount library.
 

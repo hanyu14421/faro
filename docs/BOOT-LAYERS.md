@@ -109,8 +109,9 @@ Per-mount policy, defaulting to the fstab intent:
 - A boot.d device manager that fstab needs sets `faro-before-local-fs = yes`;
   it starts before the barrier and local mounts wait for it, so the barrier
   does not deadlock on `/dev/disk/by-*` links.
-- Planned: `MountFailureAction=emergency|continue|ignore`, default `emergency`
-  for units required by `local-fs.target`, `continue` otherwise.
+- `faro-mount-failure = emergency|continue`, default `emergency` for
+  critical mount units and `continue` otherwise. There is no `ignore`:
+  every failed mount remains marked failed.
 - On `mount(2)` failure: record errno, retry once with `LazyUnmount` cleanup of
   a stale mount point, then apply the policy.
 - On `umount` `EBUSY`: optional `fuser -k` equivalent is **not** built in;

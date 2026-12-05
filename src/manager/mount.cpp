@@ -150,7 +150,8 @@ bool has_remount_options(const std::string &options)
         if (opt.empty() || opt == "defaults" || opt == "auto" || opt == "noauto" ||
             opt == "nofail" || opt == "user" || opt == "nouser" || opt == "owner" ||
             opt == "group" || opt == "users" || opt == "_netdev" ||
-            starts_with(opt, "faro-mount-critical") || starts_with(opt, "x-systemd.")) {
+            starts_with(opt, "faro-mount-critical") ||
+            starts_with(opt, "faro-mount-failure") || starts_with(opt, "x-systemd.")) {
             continue;
         }
         return true;
@@ -172,7 +173,7 @@ bool parse_mount_options(const std::string &options, MountArgs &args)
         if (opt == "defaults" || opt == "auto" || opt == "noauto" || opt == "nofail" ||
             opt == "user" || opt == "nouser" || opt == "owner" || opt == "group" ||
             opt == "users" || opt == "_netdev" || starts_with(opt, "faro-mount-critical") ||
-            starts_with(opt, "x-systemd.")) {
+            starts_with(opt, "faro-mount-failure") || starts_with(opt, "x-systemd.")) {
             continue;
         }
         if (opt == "ro") {
@@ -1065,6 +1066,16 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         u.file.mount.network = has_option(options, "_netdev") || is_network_fstype(fstype);
         u.file.mount.critical = has_option(options, "faro-mount-critical") ||
                                 has_option(options, "faro-mount-critical=yes");
+        for (const std::string &opt : split_commas(options)) {
+            if (opt == "faro-mount-failure=emergency") {
+                u.file.mount.failure_action = MountFailureAction::Emergency;
+            } else if (opt == "faro-mount-failure=continue") {
+                u.file.mount.failure_action = MountFailureAction::Continue;
+            } else if (starts_with(opt, "faro-mount-failure=")) {
+                note("WARN", path + ":" + std::to_string(line_no) +
+                                ": ignoring invalid mount failure action: " + opt);
+            }
+        }
         u.file.mount.auto_start = !has_option(options, "noauto");
         u.file.spec.description = "generated from " + path;
         u.log_path = log_dir_ + "/" + name + ".log";
@@ -1134,7 +1145,7 @@ int Manager::ensure_local_fs_target()
         if (!nw) {
             target.file.spec.wants_names.push_back(mkey);
         }
-        if (u.file.mount.critical) {
+        if (mount_is_emergency(u.file.mount)) {
             bool in_ms = false;
             for (int dep : target.milestones) {
                 if (dep == static_cast<int>(i)) {

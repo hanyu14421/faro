@@ -8,6 +8,8 @@
 
 namespace faro {
 
+enum class MountFailureAction { Default, Emergency, Continue };
+
 enum class Severity { Info, Warning, Error };
 
 struct Diag {
@@ -74,9 +76,16 @@ struct MountSpec {
     bool auto_start = false;           // fstab entry without noauto
     bool network = false;              // _netdev or a network filesystem type
     bool critical = false;             // failure must fail local-fs.target
+    MountFailureAction failure_action = MountFailureAction::Default;
     int timeout_sec = 30;              // kill the mount helper after this delay
     int device_wait_sec = 5;           // wait for UUID=/LABEL= symlinks to appear
 };
+
+inline bool mount_is_emergency(const MountSpec &m)
+{
+    return m.failure_action == MountFailureAction::Emergency ||
+           (m.failure_action == MountFailureAction::Default && m.critical);
+}
 
 struct SwapSpec {
     std::string what;        // device or swap file

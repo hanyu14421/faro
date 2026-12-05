@@ -135,6 +135,16 @@ UnitFile parse_unit_file(const std::string &path)
             } else if (key == "faro-mount-critical") {
                 uf.mount.critical = bool_value(val);
                 continue;
+            } else if (key == "faro-mount-failure") {
+                if (val == "emergency") {
+                    uf.mount.failure_action = MountFailureAction::Emergency;
+                } else if (val == "continue") {
+                    uf.mount.failure_action = MountFailureAction::Continue;
+                } else {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.MOUNT_FAILURE", e.line, key,
+                             "faro-mount-failure must be emergency or continue");
+                }
+                continue;
             } else if (key == "faro-mount-auto") {
                 uf.mount.auto_start = bool_value(val);
                 continue;

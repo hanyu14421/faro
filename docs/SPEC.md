@@ -206,7 +206,8 @@ Mount units have no process; `where=` is the mount point.
 | `faro-mount-auto = yes` | start during boot without a `boot.d` link (fstab entries default to this unless `noauto`) |
 | `faro-mount-timeout =` | seconds before the mount helper is killed (default 30; `0` disables) |
 | `faro-mount-device-wait =` | seconds the helper retries a missing `/dev/disk/by-*` link (default 5; `0` disables) |
-| `faro-mount-critical = yes` | failure fails `local-fs.target`; fstab accepts `faro-mount-critical` or `faro-mount-critical=yes` |
+| `faro-mount-critical = yes` | legacy shorthand for `faro-mount-failure = emergency`; fstab accepts `faro-mount-critical` or `faro-mount-critical=yes` |
+| `faro-mount-failure =` | `emergency` fails `local-fs.target` and the boot transaction; `continue` records the failed unit but lets boot proceed. An explicit action wins over `faro-mount-critical`; fstab accepts `faro-mount-failure=emergency|continue` |
 
 `faro --fstab FILE` imports `/etc/fstab`. Each non-swap entry with an
 absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
@@ -229,9 +230,11 @@ This is the localmount/netmount split, not a per-mount timeout.
 
 Faro maintains an in-memory `local-fs.target` for the local fstab graph.
 It `wants` every local auto mount, so it waits for each attempt to finish.
-Mounts with `faro-mount-critical` are also `milestones`: if such a mount
-fails, `local-fs.target` fails and boot.d units do not start. A non-critical
-mount failure is logged and left failed, but does not block the target.
+Mounts with an emergency failure action are also `milestones`: if such a
+mount fails, `local-fs.target` fails and boot.d units do not start. A
+`continue` mount failure is logged and left failed, but does not block the
+target. There is deliberately no `ignore`: a failed mount stays visible as
+a failed unit; `continue` is the way to keep booting.
 A failed critical mount records the boot transaction failure. PID 1 enters
 the same recovery path used by early root failures: it starts
 `/etc/faro/emergency-shell` when that executable exists, otherwise it keeps

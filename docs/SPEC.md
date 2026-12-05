@@ -69,7 +69,7 @@ Three relationship kinds, all names normalised by dropping `.service`:
   the dependent. A later stop does not propagate.
 - `after` / `before` — ordering only, never activation: a unit waits while an
   ordered dependency is still activating, but an inactive unit is not pulled in.
-- `Before=` — the reverse ordering; it is resolved into `After=` on the target at load time.
+- `before` — the reverse ordering; it is resolved into `after` on the target at load time.
 
 Activation is explicit and cascading: starting a unit starts what it requires
 and wants, in dependency order. Units pulled in only for another unit are
@@ -146,7 +146,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `start-timeout =`, `stop-timeout =` | supported |
 | `term-signal =` | supported (stop signal, falls back to `faro-kill-signal` then `SIGTERM`) |
 | `nice =` | supported (`-20..19`) |
-| `run-in-cgroup =` | recognised; placement lands in M4 |
+| `run-in-cgroup =` | supported; joins an existing cgroup v2 leaf, never creates or limits one |
 | `pid-file =` | required for `bgprocess` |
 | `chain-to =`, `always-chain =` | supported |
 | `options =` | accepted as a hint, no effect |
@@ -225,7 +225,7 @@ The generated `local-fs.target` and `faro-boot.target` are not backed by
 unit files.  Their dependency lists are kept as unit names, not raw indices,
 and are preserved across `reload`, so a reload does not silently drop the
 boot barrier or the mounts already attached to it.
-A stopped service may change its `Type=` on reload; the runtime service type
+A stopped service may change its `type` on reload; the runtime service type
 is updated and any one-shot completion marker from the old definition is
 discarded.
 
@@ -282,9 +282,11 @@ When faro is PID 1 it follows the dinit root sequence: remount `/` read-only
 and rshared, optionally run the distribution `fsck.<type>` for the root block
 device when fstab passno is not zero, then remount `/` read-write. The
 `fastboot`/`fsck.mode=skip` command line and `forcefsck`/`fsck.mode=force`,
-`fsckfix`/`fsck.repair=yes`, `fsck.repair=no` are honoured. A fsck exit status
-of 2 (reboot requested) or 4 (uncorrected errors) fails the boot stage; other
-non-zero statuses are left to the distribution checker, as dinit does.
+`fsckfix`/`fsck.repair=yes`, `fsck.repair=no` are honoured. Root fsck accepts
+only exit status 0 (clean) and 1 (corrected). Status 2 (reboot requested),
+4 (uncorrected errors), every other nonzero status, a signal termination and
+an exec failure all fail the boot stage; an unknown fsck result is never
+treated as clean.
 
 A mount target nested under another mount target gets an implicit hard
 dependency on its nearest parent mount (systemd does the same), so
@@ -371,8 +373,8 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.UNIT.OPEN` | error | file cannot be read |
 | `FARO.E.UNIT.TYPE` | error | unknown or unimplemented `type` |
 | `FARO.E.UNIT.EXEC` | error | `command` missing |
-| `FARO.E.UNIT.ENV` | error | `Environment=` without `=` |
-| `FARO.E.UNIT.RESTART` | error | unknown `Restart=` |
+| `FARO.E.UNIT.ENV` | error | environment assignment without `=` |
+| `FARO.E.UNIT.RESTART` | error | unknown `restart` value |
 | `FARO.E.UNIT.KIND` | error | a key belongs to a different unit kind |
 | `FARO.E.MOUNT.WHAT` | error | mount unit without `what=` |
 | `FARO.E.MOUNT.WHERE` | error | mount unit without an absolute `where=` |
@@ -382,30 +384,30 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.TIMER.EMPTY` | error | timer without any trigger |
 | `FARO.E.TIMER.EXEC` | error | `command =` inside a timer |
 | `FARO.E.TIMER.CALENDAR` | error | `faro-on-calendar` outside the supported subset |
-| `FARO.E.SOCKET.EMPTY` | error | socket without any `Listen` directive |
-| `FARO.E.SOCKET.ACCEPT` | error | `Accept=yes` with multiple or non-stream listeners |
+| `FARO.E.SOCKET.EMPTY` | error | socket without any listener |
+| `FARO.E.SOCKET.ACCEPT` | error | `faro-accept = yes` with multiple or non-stream listeners |
 | `FARO.E.SOCKET.EXEC` | error | `command =` inside a socket |
 | `FARO.E.SOCKET.MANY` | error | more than 4 listen sockets in one unit |
-| `FARO.E.SOCKET.USER` | error | `SocketUser=` cannot be resolved |
-| `FARO.E.SOCKET.GROUP` | error | `SocketGroup=` cannot be resolved |
-| `FARO.E.UNIT.CONDITION` | error | `failure-conditions=` not one of none/process-stops/process-fails |
-| `FARO.E.UNIT.NICE` | error | `Nice=` outside -20..19 |
-| `FARO.E.UNIT.NOTIFYACCESS` | error | `NotifyAccess=` not `main` or `all` |
-| `FARO.W.UNIT.WATCHDOG` | warning | `WatchdogSec=` on a non-notify service |
-| `FARO.E.UNIT.KILLMODE` | error | unknown `KillMode=` |
+| `FARO.E.SOCKET.USER` | error | `faro-socket-user` cannot be resolved |
+| `FARO.E.SOCKET.GROUP` | error | `faro-socket-group` cannot be resolved |
+| `FARO.E.UNIT.CONDITION` | error | `failure-conditions =` not one of none/process-stops/process-fails |
+| `FARO.E.UNIT.NICE` | error | `nice` outside -20..19 |
+| `FARO.E.UNIT.NOTIFYACCESS` | error | `faro-notify-access` not `main` or `all` |
+| `FARO.W.UNIT.WATCHDOG` | warning | `faro-watchdog-sec` on a non-notify service |
+| `FARO.E.UNIT.KILLMODE` | error | unknown `faro-kill-mode` |
 | `FARO.E.UNIT.MISSING_DEP` | error | dependency name not found |
 | `FARO.E.UNIT.CYCLE` | error | dependency cycle |
 | `FARO.E.UNIT.DUPLICATE` | error | two units with the same name |
 | `FARO.E.SANDBOX.UNSUPPORTED` | error | any sandbox directive; never fixable |
 | `FARO.W.UNIT.UNKNOWN` | warning | unknown key |
-| `FARO.W.SOCKET.V6ONLY` | warning | `BindIPv6Only=` not default/both/ipv6-only |
-| `FARO.E.SOCKET.SYMLINK` | error | `Symlinks=` with a non-unix listener |
+| `FARO.W.SOCKET.V6ONLY` | warning | `faro-bind-ipv6-only` not default/both/ipv6-only |
+| `FARO.E.SOCKET.SYMLINK` | error | `faro-symlinks` with a non-unix listener |
 | `FARO.W.TIMER.PERSISTENT` | warning | `faro-persistent` without a calendar trigger |
 | `FARO.W.UNIT.NOT_IN_M0` | warning | known dinit directive, later milestone |
 | `FARO.W.UNIT.SECTION` | warning | unknown section |
 
-`check` is read-only by default; `fix` (M3) proposes, never deletes, and never
-touches a sandbox directive.
+`check` is read-only. `fix` is proposed but not implemented; it must never
+delete units and must never touch a sandbox directive.
 
 ## 6. Environment
 
@@ -415,23 +417,23 @@ touches a sandbox directive.
   start; `!import` re-seeds from the inherited environment.
 - `setenv`/`unsetenv` change the manager environment and affect only services
   started afterwards. Running services keep what they were spawned with.
-- Service environment order: manager environment, then `Environment=`, then
-  `EnvironmentFile=` (last file wins, `!clear` empties the service copy). This
+- Service environment order: manager environment, then `faro-environment`,
+  then `env-file` (last file wins, `!clear` empties the service copy). This
   matches systemd: files override inline settings, and duplicate names are
   collapsed so the child never sees two PATH entries.
 - `$VAR` and `${VAR}` are expanded in every `Exec*` argument after the
   service environment is assembled; `$$` is a literal dollar. Unknown names
   expand to empty. The dinit-style forms `${VAR:-word}`, `${VAR-word}`,
   `${VAR:+word}` and `${VAR+word}` are supported (word is literal, not
-  re-expanded). `Environment=` and environment-file values are taken literally.
+  re-expanded). `faro-environment` and environment-file values are taken literally.
 - `PATH` defaults to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
   when the manager or unit does not provide one. Command lookup uses the
   service's own final `PATH`, not the manager's inherited environment, so
   `faro-environment = PATH=/opt/bin` works for a bare `command = mycmd`.
 - A command that cannot be found exits 127; the unit sees the usual
   `FARO.E.UNIT.EXEC` failure path.
-- `User=`/`Group=`: setgid, then supplementary groups, then setuid, in that
-  order. Numeric IDs skip name lookup and keep the numeric group.
+- `run-as`/`faro-group`: setgid, then supplementary groups, then setuid, in
+  that order. Numeric IDs skip name lookup and keep the numeric group.
 
 ## 7. Logging
 
@@ -439,16 +441,16 @@ Text only. One file per unit under the log directory
 (`<log-dir>/<unit>.log`), opened append, mode 0640, service stdout/stderr
 redirected there. The manager never parses the stream to decide state.
 
-Planned (M3): ring buffer per unit for `catlog` tail, size cap with rotation,
-rate limiting with a dropped-line counter, and a `short` display format. A
-binary journal format is permanently out of scope.
+Planned, not implemented: ring buffer per unit for `catlog` tail, size cap with
+rotation, rate limiting with a dropped-line counter, and a `short` display
+format. A binary journal format is permanently out of scope.
 
 Disk failure must never take a service down: write errors are counted and
 logged, the service keeps running.
 
 ## 8. cgroups
 
-Placement only, implemented in M3:
+Placement only, implemented:
 
 - `run-in-cgroup=PATH` — join an **existing** cgroup-v2 leaf directory. `PATH`
   may be absolute or relative to `/sys/fs/cgroup`.
@@ -545,22 +547,22 @@ faro-persistent = yes               # catch up a missed calendar run (calendar o
 
 - The timer's state is `STARTED` while armed, `STOPPED` after `stop`; firing a
   one-shot leaves it `STARTED` with no pending arm ("elapsed") unless
-  `RemainAfterElapse=no`, in which case the timer deactivates.
+  `faro-remain-after-elapse = no`, in which case the timer deactivates.
 - Firing sets the target's `target=STARTED`; the manager's normal activation
   pass starts it with all dependency rules intact. A target that is already
   running is not restarted.
 - Only one loop timer is armed per unit, at the earliest of the triggers.
-- `OnUnitActiveSec=` repeats while the target is active, counting from the
+- `faro-on-unit-active =` repeats while the target is active, counting from the
   moment it became active (and from the last fire when it triggers against an
   already-running target).
-- `OnUnitInactiveSec=` only counts after the target has actually run and then
-  stopped; a target that never started does not arm it. The reference instant
-  is the moment the manager observes the target reaching `STOPPED`.
-- `AccuracySec=` may delay the wake-up by up to that value, never advance it
-  (default 0, exact). This matches systemd; the nominal onset is remembered
+- `faro-on-unit-inactive =` only counts after the target has actually run and
+  then stopped; a target that never started does not arm it. The reference
+  instant is the moment the manager observes the target reaching `STOPPED`.
+- `faro-accuracy-sec =` may delay the wake-up by up to that value, never advance
+  it (default 0, exact). This matches systemd; the nominal onset is remembered
   separately so calendar expressions do not re-fire in a loop.
-- `RandomizedDelaySec=` adds a uniform delay in `[0, value]` to each arm, which
-  spreads fleets that share the same schedule.
+- `faro-randomized-delay-sec =` adds a uniform delay in `[0, value]` to each
+  arm, which spreads fleets that share the same schedule.
 - `faro-on-calendar` grammar: `[Weekday] [YYYY-MM-DD] HH:MM[:SS]`, where each field
   accepts `*`, lists (`1,15`), ranges (`1..15`, `Mon..Fri`), and steps (`*/5`,
   `0/15`). Weekday names are `Mon`..`Sun` (or `1`..`7`, Monday first). The
@@ -570,7 +572,7 @@ faro-persistent = yes               # catch up a missed calendar run (calendar o
   Bad expressions are a load error (`FARO.E.TIMER.CALENDAR`), visible in
   `faro-check`.
 - Calendar time is wall clock (including DST); monotonic triggers use the
-  monotonic clock. `Persistent=` records the last nominal onset under
+  monotonic clock. `faro-persistent =` records the last nominal onset under
   `<state-dir>/timers/<unit>` (default state dir `/var/lib/faro`, override with
   `--state-dir`) and runs the target once at startup if an occurrence was
   missed. An unwritable state dir degrades to a warning, never to a failed
@@ -607,33 +609,34 @@ faro-symlinks = /run/www.sock           # extra aliases for unix listeners
 faro-accept = no                        # default
 ```
 
-- `Accept=no`: the socket unit keeps the listening fd and watches it; on the
-  first connection it starts the service, which takes over `accept()`. The
-  parent never reads from the socket. Re-triggering only happens when the
+- `faro-accept = no`: the socket unit keeps the listening fd and watches it;
+  on the first connection it starts the service, which takes over `accept()`.
+  The parent never reads from the socket. Re-triggering only happens when the
   service is `STOPPED`.
-- `Accept=yes`: exactly one stream listener. The manager keeps accepting while
-  the service runs and queues up to 64 connected fds; the service is started
-  with the **connected** fd, one connection at a time (inetd semantics, no
-  hidden parallel instances). The queue is drained as services exit, so a
-  burst of clients does not overflow the kernel backlog; when the queue is full
-  the listener is temporarily removed from the loop.
+- `faro-accept = yes`: exactly one stream listener. The manager keeps accepting
+  while the service runs and queues up to 64 connected fds; the service is
+  started with the **connected** fd, one connection at a time (inetd semantics,
+  no hidden parallel instances). The queue is drained as services exit, so a
+  burst of clients does not overflow the kernel backlog; when the queue is
+  full the listener is temporarily removed from the loop.
 - Up to 4 listeners per unit (fd 3,4,5,6). All are opened before the unit is
   considered started; any bind failure rolls back and leaves `failed=1`.
 - Unix socket paths are unlinked before bind (stale-socket recovery) and
-  again when the socket unit stops. `SocketMode`/`SocketUser`/`SocketGroup`
-  are applied after bind; a failing `chmod`/`chown` rolls the unit back
-  (`FARO.E.SOCKET.USER` / `FARO.E.SOCKET.GROUP` at load time for bad names).
-- `ListenNetlink=` takes `protocol [group-mask]`, e.g. `route 0x1`,
+  again when the socket unit stops. `faro-socket-mode` / `faro-socket-user` /
+  `faro-socket-group` are applied after bind; a failing `chmod`/`chown` rolls
+  the unit back (`FARO.E.SOCKET.USER` / `FARO.E.SOCKET.GROUP` at load time for
+  bad names).
+- `faro-listen-netlink =` takes `protocol [group-mask]`, e.g. `route 0x1`,
   `kobject_uevent`, `audit 0x4`; `nl_pid` is left 0 so the kernel assigns a
   unique port id. Binding groups needs privileges, exactly as with raw netlink.
-- `BindIPv6Only=default` leaves the kernel default alone; `both` sets
+- `faro-bind-ipv6-only = default` leaves the kernel default alone; `both` sets
   `IPV6_V6ONLY=0`, `ipv6-only` sets it to 1.
-- `FileDescriptorName=` is repeated once per passed fd in `LISTEN_FDNAMES`
-  (colon-separated), defaulting to the unit name.
-- `Symlinks=` creates aliases to the bound unix path after bind and removes
-  them on stop; it is a load error for non-unix listeners.
+- `faro-file-descriptor-name =` is repeated once per passed fd in
+  `LISTEN_FDNAMES` (colon-separated), defaulting to the unit name.
+- `faro-symlinks =` creates aliases to the bound unix path after bind and
+  removes them on stop; it is a load error for non-unix listeners.
 - Sequence-packet listeners are unix-only (`SOCK_SEQPACKET`, connection
-  oriented, `Accept=no`).
+  oriented, `faro-accept = no`).
 
 ## 13. Failure conditions
 
@@ -648,7 +651,7 @@ dinit's three values:
 
 An operator-initiated stop (`stop`, `restart`, shutdown) is never a failure.
 Dependency failure propagation is unchanged: a failed `depends-on` still fails
-its dependents. The flag feeds `Restart=on-failure` and `is-failed`. A failed
+its dependents. The flag feeds `restart = on-failure` and `is-failed`. A failed
 start (spawn error, failed `faro-exec-start-pre`, `start-timeout` expiry) is retried
 under the same restart policy and limit, not just a failed main process.
 

@@ -5,6 +5,8 @@ and service supervisor for Linux, written from scratch in C and C++.
 
 > keeps the light on
 
+English | [简体中文](README.zh-CN.md)
+
 Faro is not another systemd. It takes dinit's process and dependency model,
 uses dinit's flat unit-file syntax and a handful of good ideas from systemd's
 runtime behaviour, and refuses the parts we consider wrong: no sandboxing, no
@@ -28,42 +30,47 @@ M0 — the kernel of the supervisor is in place:
 - `failure-conditions=none|process-stops|process-fails` (dinit semantics)
 - `type = notify` readiness (`$NOTIFY_SOCKET`, `READY=1`, `STATUS=`, `MAINPID=`),
   `faro-notify-access`, `faro-watchdog-sec` (`WATCHDOG=1`), no libsystemd link
-- `smooth-recovery=`, `KillMode=`, `SendSIGKILL=`, `FinalKillSignal=`,
-  `SuccessExitStatus=`, `RestartPreventExitStatus=`/`RestartForceExitStatus=`
+- `smooth-recovery`, `faro-kill-mode`, `faro-send-sigkill`,
+  `faro-final-kill-signal`, `faro-success-exit-status`,
+  `faro-restart-prevent-exit-status` / `faro-restart-force-exit-status`
 - `subscribe`: line-JSON event stream with a snapshot and a monotonic `seq`
-- socket units: `faro-listen-stream`/`faro-listen-datagram`/`faro-listen-fifo`, `faro-accept = yes|no`,
-  fd 3 + `LISTEN_FDS`/`LISTEN_PID` passing
+- socket units: `faro-listen-stream`/`faro-listen-datagram`/`faro-listen-fifo`,
+  `faro-accept = yes|no`, fd 3 + `LISTEN_FDS`/`LISTEN_PID` passing, backlog,
+  reuse-port, free-bind, IPv6-only, credentials, descriptor name, symlinks and
+  socket ownership/mode
 - mount units: `type = mount` with `what`/`where`/`fstype`/`options`, plus
   `/etc/fstab` import via `--fstab` (`noauto` respected); `UUID=`/`LABEL=`/
   `PARTUUID=`/`PARTLABEL=` resolve through `/dev/disk/by-*` at mount time,
   fstab `/` options are applied with `MS_REMOUNT` before other mounts, nested
   mounts get implicit parent dependencies, `faro-requires-mounts-for` mirrors
-  systemd, mounts run in a child helper with a timeout, local fstab mounts
-  aggregate into `local-fs.target`, and `faro-mount-critical` failures block
-  boot; shutdown stops dependents before unmounting
+  systemd, mounts run in a child helper with a timeout, and local fstab mounts
+  aggregate into `local-fs.target`. Mount failure policy is explicit:
+  `faro-mount-failure = emergency|continue`; the last action wins over
+  `faro-mount-critical`; invalid values fail closed as `emergency`, so a typo
+  can never silently downgrade boot to `continue`
 - swap units: `type = swap` with `what`/`options` (`pri`, `discard`), also
   generated from fstab swap entries, with the same `UUID=`/`LABEL=` device
   resolution; swap files automatically require their containing mount, and
   `swapon(2)`/`swapoff(2)` run without external tools
-- timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and
-  `faro-on-calendar` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
+- timer units: `faro-on-boot`, `faro-on-startup`, `faro-on-active`,
+  `faro-on-unit-active`, `faro-on-unit-inactive`, and `faro-on-calendar`
+  (weekday/date/lists/ranges/steps, or `HH:MM`), with accuracy,
+  randomized-delay, remain-after-elapse and persistent semantics
 - early boot S0–S8 as PID 1 (proc/sys/dev/run, root-ro/fsck-root/root-rw,
   machine-id, random-seed, hostname) with per-stage COMPLETE records and a
-  recovery mode that never exits
+  recovery mode that never exits; root fsck treats only 0/1 as success, and
+  reboot-required, uncorrectable, unknown, signalled or exec-failed results
+  fail the boot stage
+- shutdown stops dependents before unmounting, retries busy mounts with
+  `MNT_DETACH`, keeps failed mounts visible and counts units left for kernel
+  cleanup, performs a real `swapoff` for active swap, and runs an optional
+  shutdown hook before the final reboot/poweroff syscall
 - cgroup placement: join an existing v2 leaf (`run-in-cgroup=`, `--cgroup-path`),
   never create or limit
 - host/container/cgroup probe, `faro-ctl environment`
 - unit linter with stable diagnostic codes (`faro-check`)
 - self-written event loop: epoll + signalfd + monotonic timers + defer queue
 - text logs only, one file per unit
-
-- timers: monotonic and `faro-on-calendar` (weekday/date/lists/ranges/steps),
-  `OnStartupSec`, `OnUnitActiveSec`, `AccuracySec`, `RandomizedDelaySec`,
-  `RemainAfterElapse`, `Persistent`
-- socket activation: unix/TCP/UDP/FIFO/netlink/seqpacket, `Accept=yes|no`
-  with a bounded connection queue, fd passing, `ReusePort`, `FreeBind`,
-  `BindIPv6Only`, `PassCredentials`, `FileDescriptorName`, `Symlinks`,
-  socket ownership
 
 See `docs/SPEC.md` for the full behaviour contract.
 
@@ -130,10 +137,12 @@ faro-environment = LANG=C
 include/faro/      C ABI headers of the core kernel
 src/event/         event loop, child reaping
 src/core/          service state machine, spawning
-src/unit/          INI reader, unit model and parser
+src/unit/          dinit flat-syntax parser and unit model
 src/ipc/           JSON helpers
-src/manager/       supervisor, control server, entry point
+src/manager/       supervisor, control, mount/swap/timer/socket, entry point
 src/log/           text logging
+src/boot/          early boot stages
+src/env/           host/container/cgroup detection
 cli/faro-ctl/      control client
 cli/faro-check/    unit linter
 data/examples/     example units
@@ -142,14 +151,17 @@ docs/              specification and compatibility notes
 
 ## Documentation
 
+- [`docs/README.md`](docs/README.md) — documentation index and maintenance rules
 - [`docs/SPEC.md`](docs/SPEC.md) — behaviour contract
 - [`docs/ARCH.md`](docs/ARCH.md) — architecture and source layout
 - [`docs/IPC.md`](docs/IPC.md) — control protocol
 - [`docs/COMPAT.md`](docs/COMPAT.md) — supported / unsupported directives
 - [`docs/EARLY-BOOT.md`](docs/EARLY-BOOT.md) — early boot stages
-- [`docs/BOOT-LAYERS.md`](docs/BOOT-LAYERS.md) — planned bootstrap / mount-manager split
+- [`docs/BOOT-LAYERS.md`](docs/BOOT-LAYERS.md) — bootstrap / mount-manager boundary
 - [`docs/DINIT-BOOT-REFERENCE.md`](docs/DINIT-BOOT-REFERENCE.md) — bare-metal dinit PID 1 reference
 - [`docs/PROVENANCE.md`](docs/PROVENANCE.md) — where the ideas come from
+- [`docs/STYLE.md`](docs/STYLE.md) — code style and build rules
+- [`README.zh-CN.md`](README.zh-CN.md) — Chinese entry point
 
 ## Licence
 

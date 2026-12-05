@@ -20,6 +20,30 @@ struct Graph {
     std::map<std::string, std::vector<std::string>> edges;
 };
 
+std::string resolve_key(const Graph &g, const std::string &name)
+{
+    if (g.units.count(name) != 0) {
+        return name;
+    }
+    std::string norm = faro::strip_unit_suffix(name);
+
+    if (name != norm) {
+        /* An explicit suffix that is not present is a genuinely missing
+         * dependency; do not silently fall back to another kind. */
+        return "";
+    }
+    static const char *const kinds[] = {".service", ".target", ".socket", ".timer",
+                                        ".mount", ".swap"};
+    for (const char *suffix : kinds) {
+        std::string key = norm + suffix;
+
+        if (g.units.count(key) != 0) {
+            return key;
+        }
+    }
+    return "";
+}
+
 int visit(const std::string &name, Graph &g, std::map<std::string, int> &state,
           std::vector<std::string> &stack, std::vector<std::string> &cycle)
 {
@@ -59,8 +83,21 @@ bool add_paths(const std::string &path, std::vector<std::string> &out)
     if (fs::is_directory(path, ec)) {
         for (const auto &entry : fs::directory_iterator(path, ec)) {
             std::string name = entry.path().filename().string();
+            bool regular = entry.is_regular_file(ec);
 
-            if (name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0) {
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            bool suffixed =
+                (name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0) ||
+                (name.size() > 6 && name.compare(name.size() - 6, 6, ".timer") == 0) ||
+                (name.size() > 7 && name.compare(name.size() - 7, 7, ".socket") == 0) ||
+                (name.size() > 7 && name.compare(name.size() - 7, 7, ".target") == 0) ||
+                (name.size() > 6 && name.compare(name.size() - 6, 6, ".mount") == 0) ||
+                (name.size() > 5 && name.compare(name.size() - 5, 5, ".swap") == 0);
+
+            if (regular && (suffixed || name.find('.') == std::string::npos)) {
                 out.push_back(entry.path().string());
             }
         }
@@ -143,28 +180,32 @@ int main(int argc, char **argv)
                     errors++;
                 }
             }
-            if (g.units.count(uf.name) != 0) {
+            if (g.units.count(uf.name + faro::kind_suffix(uf.kind)) != 0) {
                 std::printf("%s: ERROR FARO.E.UNIT.DUPLICATE: duplicate unit name %s\n",
                             file.c_str(), uf.name.c_str());
                 errors++;
                 continue;
             }
-            g.units[uf.name] = std::move(uf);
+            g.units[uf.name + faro::kind_suffix(uf.kind)] = std::move(uf);
         }
     }
 
     for (auto &kv : g.units) {
+        const std::string &key = kv.first;
         auto &uf = kv.second;
         const auto &spec = uf.spec;
 
         auto link = [&](const std::vector<std::string> &names) {
             for (const auto &n : names) {
-                g.edges[uf.name].push_back(n);
-                if (g.units.count(n) == 0) {
+                std::string dep = resolve_key(g, n);
+
+                if (dep.empty()) {
                     std::printf("%s: ERROR FARO.E.UNIT.MISSING_DEP [%s]: required unit not found\n",
                                 uf.path.c_str(), n.c_str());
                     errors++;
+                    continue;
                 }
+                g.edges[key].push_back(dep);
             }
         };
         link(spec.requires_names);

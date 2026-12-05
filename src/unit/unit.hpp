@@ -3,6 +3,7 @@
 #pragma once
 
 #include <string>
+#include <sys/resource.h>
 #include <utility>
 #include <vector>
 
@@ -93,10 +94,18 @@ struct SwapSpec {
     bool auto_start = false;
 };
 
+struct RlimitSpec {
+    int resource = -1;
+    rlim_t soft = 0;
+    rlim_t hard = 0;
+};
+
 struct ServiceSpec {
     std::string name;
     std::string description;
     SvcType type = SvcType::Process;
+
+    std::vector<RlimitSpec> rlimits;
 
     std::vector<std::string> exec_start;
     std::vector<std::string> exec_start_pre;

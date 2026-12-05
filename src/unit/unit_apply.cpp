@@ -2,11 +2,74 @@
 // SPDX-License-Identifier: MIT
 #include "unit/unit_internal.hpp"
 
+#include <cerrno>
 #include <cstdlib>
 
 namespace faro {
 
 using namespace unit_detail;
+
+static int rlimit_resource_for(const std::string &name)
+{
+    static const struct {
+        const char *name;
+        int resource;
+    } k_map[] = {
+        {"nofile", RLIMIT_NOFILE},
+        {"core", RLIMIT_CORE},
+        {"data", RLIMIT_DATA},
+        {"fsize", RLIMIT_FSIZE},
+        {"stack", RLIMIT_STACK},
+        {"cpu", RLIMIT_CPU},
+        {"as", RLIMIT_AS},
+        {"nproc", RLIMIT_NPROC},
+        {"memlock", RLIMIT_MEMLOCK},
+        {"locks", RLIMIT_LOCKS},
+        {"msgqueue", RLIMIT_MSGQUEUE},
+        {"nice", RLIMIT_NICE},
+        {"rtprio", RLIMIT_RTPRIO},
+        {"rttime", RLIMIT_RTTIME},
+        {"sigpending", RLIMIT_SIGPENDING},
+    };
+
+    for (const auto &m : k_map) {
+        if (name == m.name) {
+            return m.resource;
+        }
+    }
+    return -1;
+}
+
+static bool rlimit_value(const std::string &text, rlim_t *out)
+{
+    if (text == "unlimited" || text == "infinity") {
+        *out = RLIM_INFINITY;
+        return true;
+    }
+    if (text.empty() || text[0] == '-') {
+        return false;
+    }
+    errno = 0;
+    char *end = nullptr;
+    unsigned long long value = std::strtoull(text.c_str(), &end, 10);
+
+    if (errno != 0 || end == text.c_str() || *end != '\0') {
+        return false;
+    }
+    *out = static_cast<rlim_t>(value);
+    return true;
+}
+
+static bool parse_rlimit(const std::string &value, rlim_t *soft, rlim_t *hard)
+{
+    size_t colon = value.find(':');
+
+    if (colon == std::string::npos) {
+        return rlimit_value(value, soft) && rlimit_value(value, hard);
+    }
+    return rlimit_value(value.substr(0, colon), soft) &&
+           rlimit_value(value.substr(colon + 1), hard);
+}
 
 void apply_ini(UnitFile &uf, const Ini &ini)
 {
@@ -222,6 +285,30 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                 uf.spec.chain_to = strip_unit_suffix(e.value);
             } else if (key == "AlwaysChain") {
                 uf.spec.always_chain = (e.value == "yes" || e.value == "true");
+            } else if (key.compare(0, 7, "rlimit-") == 0) {
+                int resource = rlimit_resource_for(key.substr(7));
+                rlim_t soft = 0;
+                rlim_t hard = 0;
+
+                if (resource < 0) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.RLIMIT", e.line, key,
+                             "unknown rlimit resource: " + key.substr(7));
+                } else if (!parse_rlimit(e.value, &soft, &hard)) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.RLIMIT", e.line, key,
+                             "rlimit expects soft[:hard], a number or unlimited");
+                } else if (soft == RLIM_INFINITY && hard != RLIM_INFINITY) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.RLIMIT", e.line, key,
+                             "unlimited soft limit requires an unlimited hard limit");
+                } else if (soft != RLIM_INFINITY && hard != RLIM_INFINITY && soft > hard) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.RLIMIT", e.line, key,
+                             "soft limit is greater than hard limit");
+                } else {
+                    RlimitSpec rl;
+                    rl.resource = resource;
+                    rl.soft = soft;
+                    rl.hard = hard;
+                    uf.spec.rlimits.push_back(rl);
+                }
             } else if (key == "stop-timeout") {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,
                          "stop-timeout= is recognised but not implemented in M0");

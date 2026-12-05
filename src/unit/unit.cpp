@@ -243,9 +243,8 @@ UnitFile parse_unit_file(const std::string &path)
         } else if (key == "options") {
             add_diag(uf, Severity::Info, "FARO.I.UNIT.OPTIONS", e.line, key,
                      "options= is accepted as a hint and has no effect");
-        } else if (key.compare(0, 6, "rlimit") == 0) {
-            add_diag(uf, Severity::Warning, "FARO.W.UNIT.RLIMIT", e.line, key,
-                     "rlimit keys are recognised but not applied yet");
+        } else if (key.compare(0, 7, "rlimit-") == 0) {
+            add(e.line, "Service", key, scalar_value(val));
         } else if (key == "log-type" || key == "log-file") {
             add_diag(uf, Severity::Warning, "FARO.W.UNIT.LOG", e.line, key,
                      "faro always writes plain text to <log-dir>/<unit>.log");

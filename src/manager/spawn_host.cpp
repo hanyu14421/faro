@@ -1028,6 +1028,12 @@ void Manager::stop_unit(int idx)
         u.svc.state = FARO_STOPPED;
         u.svc.failed = 0;
         u.stage = Stage::None;
+        /* A stopped triggered target must wait for a new trigger.  Clearing
+         * the latch here covers explicit stop, release and dependency
+         * cascade, not just faro-ctl untrigger. */
+        if (u.file.spec.type == SvcType::Triggered) {
+            u.triggered = false;
+        }
         release_dependencies(idx);
         return;
     }

@@ -16,6 +16,7 @@
 #define FAIL_FILE "/run/faro/boot-failure.log"
 
 static char g_err[256];
+static char g_early_stage_log[256];
 
 static void fail(const char *stage, const char *reason)
 {
@@ -57,13 +58,25 @@ typedef int (*stage_fn)(void);
 
 static void record(const char *stage)
 {
-    if (access("/run", F_OK) != 0) {
+    if (!is_mounted("/run")) {
+        /* S0-S3 run before the runtime directory exists.  Keep their records
+         * in memory and flush them once /run is available, so the on-disk
+         * record really covers every completed stage. */
+        size_t used = strlen(g_early_stage_log);
+        if (used < sizeof(g_early_stage_log)) {
+            snprintf(g_early_stage_log + used,
+                     sizeof(g_early_stage_log) - used, "%s COMPLETE\n", stage);
+        }
         return;
     }
     (void)mkdir_p("/run/faro", 0755);
     FILE *f = fopen(STAGE_FILE, "ae");
     if (f == NULL) {
         return;
+    }
+    if (g_early_stage_log[0] != '\0') {
+        fputs(g_early_stage_log, f);
+        g_early_stage_log[0] = '\0';
     }
     fprintf(f, "%s COMPLETE\n", stage);
     fclose(f);

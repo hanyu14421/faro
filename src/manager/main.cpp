@@ -269,7 +269,7 @@ void on_signal(int signo, void *user)
 void usage()
 {
     std::printf("usage: faro [--units DIR] [--log-dir DIR] [--socket PATH]\n"
-                "            [--environment FILE] [--cgroup-path PATH] [--state-dir DIR]\n"
+                "            [--environment FILE] [--fstab FILE] [--cgroup-path PATH] [--state-dir DIR]\n"
                 "            [--shutdown-on-exit] [--supervise] [--early-boot]\n"
                 "            [--version]\n");
 }
@@ -282,6 +282,8 @@ int main(int argc, char **argv)
     std::string log_dir = "/var/log/faro";
     std::string socket_path = "/run/faro/control.sock";
     std::string env_path = "/etc/faro/environment";
+    std::string fstab_path;
+    bool fstab_given = false;
     std::string cgroup_path;
     std::string state_dir = "/var/lib/faro";
     bool shutdown_on_exit = false;
@@ -299,6 +301,9 @@ int main(int argc, char **argv)
             socket_path = argv[++i];
         } else if (arg == "--environment" && i + 1 < argc) {
             env_path = argv[++i];
+        } else if (arg == "--fstab" && i + 1 < argc) {
+            fstab_path = argv[++i];
+            fstab_given = true;
         } else if (arg == "--cgroup-path" && i + 1 < argc) {
             cgroup_path = argv[++i];
         } else if (arg == "--state-dir" && i + 1 < argc) {
@@ -326,6 +331,10 @@ int main(int argc, char **argv)
     bool verified_pid1 = false;
     bool is_pid1 = faro_boot_is_pid1(&verified_pid1);
 
+    if (!fstab_given && is_pid1) {
+        fstab_path = "/etc/fstab";
+    }
+
     if ((is_pid1 && !supervise) || early_boot) {
         char boot_err[256] = {0};
         faro::EnvProbe probe = faro::probe_environment();
@@ -352,6 +361,11 @@ int main(int argc, char **argv)
     std::string err;
 
     if (!mgr.load(err)) {
+        std::fprintf(stderr, "faro: %s\n", err.c_str());
+        faro_loop_fini(&loop);
+        return 1;
+    }
+    if (!fstab_path.empty() && !mgr.load_fstab(fstab_path, err)) {
         std::fprintf(stderr, "faro: %s\n", err.c_str());
         faro_loop_fini(&loop);
         return 1;

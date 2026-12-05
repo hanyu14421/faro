@@ -571,6 +571,9 @@ int Manager::start_unit(int idx)
     if (u.file.kind == UnitKind::Socket) {
         return start_socket(idx);
     }
+    if (u.file.kind == UnitKind::Mount) {
+        return start_mount(idx);
+    }
     if (u.svc.state != FARO_STOPPED &&
         !(u.smooth_restarting && u.svc.state == FARO_STARTING)) {
         return 0;
@@ -684,6 +687,7 @@ void Manager::finalize_scripted(int idx)
             u.svc.state = FARO_STOPPED;
             chain_after_exit(idx);
             u.svc.target = FARO_STOPPED;
+            release_dependencies(idx);
         }
         return;
     }
@@ -695,6 +699,7 @@ void Manager::finalize_scripted(int idx)
         u.svc.target = FARO_STOPPED;
         note("ERR", "unit " + std::string(u.svc.name) + ": script exited with status " +
                         std::to_string(u.main_status));
+        release_dependencies(idx);
     }
 }
 
@@ -748,6 +753,7 @@ void Manager::fail_start(int idx, const std::string &why)
             note("ERR", "unit " + std::string(u.svc.name) + ": restart limit reached");
         }
         u.svc.target = FARO_STOPPED;
+        release_dependencies(idx);
     }
 }
 
@@ -905,7 +911,76 @@ void Manager::release_stopped(int idx, int status)
         u.svc.target = FARO_STARTED;
         (void)start_unit(idx);
         advance();
+        return;
     }
+    if (u.svc.target == FARO_STOPPED) {
+        release_dependencies(idx);
+    }
+}
+
+/* Drop units that were activated solely for this unit.  A dependency stays
+ * alive if any other active unit still names it in its dependency vectors. */
+void Manager::release_dependencies(int idx)
+{
+    if (releasing_) {
+        return;
+    }
+    releasing_ = true;
+    std::vector<int> pending;
+    pending.push_back(idx);
+
+    for (size_t p = 0; p < pending.size(); p++) {
+        int parent = pending[p];
+
+        if (parent < 0 || parent >= static_cast<int>(units_.size())) {
+            continue;
+        }
+        Unit &u = units_[static_cast<size_t>(parent)];
+        std::vector<int> deps = u.reqs;
+
+        deps.insert(deps.end(), u.wants.begin(), u.wants.end());
+        deps.insert(deps.end(), u.milestones.begin(), u.milestones.end());
+        for (int dep : deps) {
+            if (dep < 0 || dep >= static_cast<int>(units_.size()) || dep == parent) {
+                continue;
+            }
+            Unit &d = units_[static_cast<size_t>(dep)];
+
+            if (!d.auto_pulled || d.svc.target != FARO_STARTED) {
+                continue;
+            }
+            bool needed = false;
+
+            for (size_t j = 0; j < units_.size(); j++) {
+                if (static_cast<int>(j) == dep || units_[j].svc.state == FARO_STOPPED ||
+                    units_[j].svc.target != FARO_STARTED) {
+                    continue;
+                }
+                const Unit &other = units_[j];
+
+                if (std::find(other.reqs.begin(), other.reqs.end(), dep) != other.reqs.end() ||
+                    std::find(other.wants.begin(), other.wants.end(), dep) != other.wants.end() ||
+                    std::find(other.milestones.begin(), other.milestones.end(), dep) !=
+                        other.milestones.end()) {
+                    needed = true;
+                    break;
+                }
+            }
+            if (needed) {
+                continue;
+            }
+            d.auto_pulled = false;
+            d.svc.target = FARO_STOPPED;
+            note("INFO", "unit " + std::string(u.svc.name) + ": releasing " +
+                             std::string(d.svc.name));
+            stop_unit(dep);
+            if (d.file.kind == UnitKind::Mount || d.file.kind == UnitKind::Target ||
+                d.file.kind == UnitKind::Timer || d.file.kind == UnitKind::Socket) {
+                pending.push_back(dep);
+            }
+        }
+    }
+    releasing_ = false;
 }
 
 void Manager::stop_unit(int idx)
@@ -917,6 +992,7 @@ void Manager::stop_unit(int idx)
         u.svc.state = FARO_STOPPED;
         u.svc.failed = 0;
         u.stage = Stage::None;
+        release_dependencies(idx);
         return;
     }
     if (u.file.kind == UnitKind::Timer) {
@@ -927,11 +1003,16 @@ void Manager::stop_unit(int idx)
         stop_socket(idx);
         return;
     }
+    if (u.file.kind == UnitKind::Mount) {
+        stop_mount(idx);
+        return;
+    }
     cancel_start_timer(idx);
     cancel_restart_timer(idx);
     u.smooth_restarting = false;
     if (u.svc.state == FARO_STOPPED) {
         u.svc.target = FARO_STOPPED;
+        release_dependencies(idx);
         return;
     }
     u.svc.target = FARO_STOPPED;
@@ -1138,6 +1219,7 @@ void Manager::handle_child(pid_t pid, int status)
             chain_after_exit(idx);
         }
         u.svc.target = FARO_STOPPED;
+        release_dependencies(idx);
     }
 }
 

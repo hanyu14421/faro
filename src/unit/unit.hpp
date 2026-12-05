@@ -24,7 +24,7 @@ enum class NotifyAccess { Main, All };
 enum class RestartPolicy { No, OnFailure, Always, OnSuccess, OnAbnormal, OnAbort };
 enum class FailureConditions { None, ProcessStops, ProcessFails };
 enum class KillMode { ControlGroup, Mixed, Process };
-enum class UnitKind { Service, Timer, Socket, Target };
+enum class UnitKind { Service, Timer, Socket, Target, Mount };
 
 struct TimerSpec {
     double on_boot_sec = -1;          // seconds since manager start, one-shot
@@ -63,6 +63,16 @@ struct SocketSpec {
     V6Only v6_only = V6Only::Default;  // BindIPv6Only=
     std::string file_descriptor_name;  // FileDescriptorName= for LISTEN_FDNAMES
     std::vector<std::string> symlinks; // Symlinks= aliases for unix sockets
+};
+
+struct MountSpec {
+    std::string what;                  // device, path, "none"
+    std::string where;                 // absolute mount point
+    std::string fstype;                // empty = let the kernel decide
+    std::string options;               // comma-separated mount options
+    bool lazy = false;                 // use MNT_DETACH on stop
+    bool auto_start = false;           // fstab entry without noauto
+    int timeout_sec = 0;               // reserved; blocking mount for now
 };
 
 struct ServiceSpec {
@@ -127,6 +137,7 @@ struct UnitFile {
     ServiceSpec spec;
     TimerSpec timer;
     SocketSpec socket;
+    MountSpec mount;
     std::vector<Diag> diags;
 
     bool ok() const;

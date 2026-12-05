@@ -101,16 +101,25 @@ int Manager::index_of(const std::string &name) const
     bool want_socket = name.size() > 7 && name.compare(name.size() - 7, 7, ".socket") == 0;
     bool want_service = name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0;
     bool want_target = name.size() > 7 && name.compare(name.size() - 7, 7, ".target") == 0;
+    bool want_mount = name.size() > 6 && name.compare(name.size() - 6, 6, ".mount") == 0;
     int service = -1;
     int timer = -1;
     int sock = -1;
     int target = -1;
+    int mount = -1;
 
     for (size_t i = 0; i < units_.size(); i++) {
         if (units_[i].file.name != norm) {
             continue;
         }
-        if (units_[i].file.kind == UnitKind::Timer) {
+        if (units_[i].file.kind == UnitKind::Mount) {
+            if (want_mount) {
+                return static_cast<int>(i);
+            }
+            if (mount < 0) {
+                mount = static_cast<int>(i);
+            }
+        } else if (units_[i].file.kind == UnitKind::Timer) {
             if (want_timer) {
                 return static_cast<int>(i);
             }
@@ -135,6 +144,9 @@ int Manager::index_of(const std::string &name) const
             service = static_cast<int>(i);
         }
     }
+    if (want_mount && mount >= 0) {
+        return mount;
+    }
     if (want_target && target >= 0) {
         return target;
     }
@@ -149,6 +161,9 @@ int Manager::index_of(const std::string &name) const
     }
     if (target >= 0) {
         return target;
+    }
+    if (mount >= 0) {
+        return mount;
     }
     return timer;
 }
@@ -328,6 +343,9 @@ bool Manager::reload(std::string &err)
     }
 
     resolve_deps(err);
+    if (!fstab_path_.empty()) {
+        (void)load_fstab(fstab_path_, err);
+    }
     note("INFO", "reload complete: " + std::to_string(units_.size()) + " unit(s)");
     return true;
 }
@@ -457,6 +475,7 @@ int Manager::start(const std::string &name, std::string &err)
         return -1;
     }
     u.svc.target = FARO_STARTED;
+    u.auto_pulled = false;
     u.svc.failed = 0;
     u.restart_count = 0;
     u.start_times.clear();
@@ -509,6 +528,7 @@ int Manager::trigger_unit(const std::string &name, bool on, std::string &err)
     }
     u.triggered = on;
     if (on) {
+        u.auto_pulled = false;
         if (u.svc.state == FARO_STARTING) {
             u.svc.state = FARO_STARTED;
         }
@@ -534,6 +554,7 @@ int Manager::restart_service(const std::string &name, std::string &err)
         return -1;
     }
     units_[idx].restart_after_stop = true;
+    units_[idx].auto_pulled = false;
     stop_unit(idx);
     if (units_[idx].svc.state == FARO_STOPPED) {
         units_[idx].restart_after_stop = false;
@@ -621,9 +642,70 @@ void Manager::shutdown(ShutdownAction action)
 {
     shutdown_action_ = action;
     shutting_down_ = true;
-    for (size_t i = 0; i < units_.size(); i++) {
-        if (units_[i].svc.state != FARO_STOPPED) {
-            stop_unit(static_cast<int>(i));
+    /* Do not stop everything at once: mounts must stay alive until the
+     * services that use them are gone.  advance_shutdown() walks the
+     * dependency graph from leaves to roots. */
+    advance_shutdown();
+}
+
+void Manager::advance_shutdown()
+{
+    for (int iter = 0; iter < 64; iter++) {
+        bool running = false;
+        bool progress = false;
+
+        for (size_t i = 0; i < units_.size(); i++) {
+            Unit &u = units_[i];
+
+            if (u.svc.state == FARO_STOPPED) {
+                continue;
+            }
+            running = true;
+            if (u.svc.target == FARO_STOPPED) {
+                continue;
+            }
+            bool needed = false;
+
+            for (size_t j = 0; j < units_.size(); j++) {
+                if (i == j || units_[j].svc.state == FARO_STOPPED ||
+                    units_[j].svc.target == FARO_STOPPED) {
+                    continue;
+                }
+                const Unit &other = units_[j];
+
+                if (std::find(other.reqs.begin(), other.reqs.end(), static_cast<int>(i)) !=
+                        other.reqs.end() ||
+                    std::find(other.wants.begin(), other.wants.end(), static_cast<int>(i)) !=
+                        other.wants.end() ||
+                    std::find(other.milestones.begin(), other.milestones.end(),
+                              static_cast<int>(i)) != other.milestones.end() ||
+                    std::find(other.after.begin(), other.after.end(), static_cast<int>(i)) !=
+                        other.after.end()) {
+                    needed = true;
+                    break;
+                }
+            }
+            if (!needed) {
+                u.svc.target = FARO_STOPPED;
+                stop_unit(static_cast<int>(i));
+                progress = true;
+            }
+        }
+        if (!running) {
+            return;
+        }
+        if (!progress) {
+            /* A dependency cycle must not keep PID 1 alive forever.  Stop the
+             * remaining units unconditionally; the kernel will clean up any
+             * truly unkillable process after PID 1 exits. */
+            for (size_t i = 0; i < units_.size(); i++) {
+                if (units_[i].svc.state != FARO_STOPPED &&
+                    units_[i].svc.target != FARO_STOPPED) {
+                    units_[i].svc.target = FARO_STOPPED;
+                    stop_unit(static_cast<int>(i));
+                }
+            }
+            return;
         }
     }
 }
@@ -641,6 +723,7 @@ bool Manager::finished() const
 void Manager::advance()
 {
     if (shutting_down_) {
+        advance_shutdown();
         publish_events();
         return;
     }
@@ -666,7 +749,10 @@ void Manager::advance()
                     if (d.svc.failed != 0) {
                         broken = true;
                     } else {
-                        d.svc.target = FARO_STARTED;
+                        if (d.svc.target != FARO_STARTED) {
+                            d.svc.target = FARO_STARTED;
+                            d.auto_pulled = true;
+                        }
                         blocked = true;
                         changed = true;
                     }
@@ -679,7 +765,10 @@ void Manager::advance()
                  * attempt finishes (success or failure); failure does not
                  * block the waiter. */
                 if (d.svc.state == FARO_STOPPED && d.svc.failed == 0) {
-                    d.svc.target = FARO_STARTED;
+                    if (d.svc.target != FARO_STARTED) {
+                        d.svc.target = FARO_STARTED;
+                        d.auto_pulled = true;
+                    }
                     changed = true;
                 }
                 if (d.svc.state != FARO_STARTED && d.svc.failed == 0) {
@@ -695,7 +784,10 @@ void Manager::advance()
                         broken = true;
                     } else {
                         if (d.svc.state == FARO_STOPPED) {
-                            d.svc.target = FARO_STARTED;
+                            if (d.svc.target != FARO_STARTED) {
+                                d.svc.target = FARO_STARTED;
+                                d.auto_pulled = true;
+                            }
                         }
                         blocked = true;
                         changed = true;

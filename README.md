@@ -33,6 +33,9 @@ M0 — the kernel of the supervisor is in place:
 - `subscribe`: line-JSON event stream with a snapshot and a monotonic `seq`
 - socket units: `faro-listen-stream`/`faro-listen-datagram`/`faro-listen-fifo`, `faro-accept = yes|no`,
   fd 3 + `LISTEN_FDS`/`LISTEN_PID` passing
+- mount units: `type = mount` with `what`/`where`/`fstype`/`options`, plus
+  `/etc/fstab` import via `--fstab` (`noauto` respected); shutdown stops
+  dependents before unmounting
 - timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and
   `faro-on-calendar` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
 - early boot S0–S8 as PID 1 (proc/sys/dev/run, root-rw, machine-id, random-seed,

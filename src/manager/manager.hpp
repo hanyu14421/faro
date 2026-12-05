@@ -59,6 +59,7 @@ struct Unit {
     std::vector<uint64_t> start_times;
     bool restart_after_stop = false;
     bool triggered = false;
+    bool auto_pulled = false;  // activated only because another unit depends on it
     Stage stage = Stage::None;
     size_t step = 0;
     pid_t main_pid = 0;
@@ -77,6 +78,8 @@ public:
     bool load(std::string &err);
     bool reload(std::string &err);
     bool load_environment(const std::string &path, std::string &err);
+    bool load_fstab(const std::string &path, std::string &err);
+    void start_fstab_mounts();
 
     int index_of(const std::string &name) const;
     int index_of_id(uint64_t id) const;
@@ -112,6 +115,7 @@ public:
     bool is_shutting_down() const { return shutting_down_; }
 
     void advance();
+    void advance_shutdown();
     void on_sigchld();
     void handle_child(pid_t pid, int status);
 
@@ -154,6 +158,8 @@ private:
     int socket_owner_of(int service_idx) const;
     int start_timer(int idx);
     int start_socket(int idx);
+    int start_mount(int idx);
+    void stop_mount(int idx);
     void stop_socket(int idx);
     void stop_timer(int idx);
     void arm_start_timer(int idx);
@@ -175,6 +181,7 @@ private:
     void cancel_stop_timer(int idx);
     int stop_signal_of(const Unit &u) const;
     void release_stopped(int idx, int status);
+    void release_dependencies(int idx);
     std::string boot_link(const std::string &unit_file_name) const;
     std::string mask_link(const std::string &unit_file_name) const;
     bool is_masked(const std::string &unit_file_name) const;
@@ -184,6 +191,7 @@ private:
     std::string units_dir_;
     std::string log_dir_;
     std::string state_dir_;  // persistent timer state
+    std::string fstab_path_; // imported at load and after reload
     std::vector<Unit> units_;
     std::map<pid_t, ChildInfo> children_;
     std::vector<std::pair<std::string, std::string>> env_;
@@ -193,6 +201,7 @@ private:
     std::map<std::string, std::string> shadow_;
     uint64_t event_seq_ = 0;
     bool shutting_down_ = false;
+    bool releasing_ = false;
     ShutdownAction shutdown_action_ = ShutdownAction::PowerOff;
     uint64_t next_id_ = 1;
 };

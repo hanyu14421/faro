@@ -265,6 +265,8 @@ const char *kind_name(UnitKind kind)
         return "socket";
     case UnitKind::Target:
         return "target";
+    case UnitKind::Mount:
+        return "mount";
     case UnitKind::Service:
         break;
     }
@@ -280,6 +282,8 @@ const char *kind_suffix(UnitKind kind)
         return ".socket";
     case UnitKind::Target:
         return ".target";
+    case UnitKind::Mount:
+        return ".mount";
     case UnitKind::Service:
         break;
     }
@@ -335,7 +339,7 @@ std::string base_name(const std::string &path)
 
 std::string strip_unit_suffix(const std::string &name)
 {
-    static const char *const k_suffixes[] = {".service", ".socket", ".timer", ".target"};
+    static const char *const k_suffixes[] = {".service", ".socket", ".timer", ".target", ".mount"};
 
     for (const char *suffix : k_suffixes) {
         size_t n = std::strlen(suffix);
@@ -518,6 +522,8 @@ UnitFile parse_unit_file(const std::string &path)
         uf.kind = UnitKind::Socket;
     } else if (ends_with(base_name(path), ".target")) {
         uf.kind = UnitKind::Target;
+    } else if (ends_with(base_name(path), ".mount")) {
+        uf.kind = UnitKind::Mount;
     }
 
     if (!in) {
@@ -587,11 +593,53 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.kind = UnitKind::Timer;
             } else if (t == "socket") {
                 uf.kind = UnitKind::Socket;
+            } else if (t == "mount") {
+                uf.kind = UnitKind::Mount;
             } else {
                 add_diag(uf, Severity::Error, "FARO.E.UNIT.TYPE", e.line, key,
                          "unsupported service type: " + t);
             }
             continue;
+        }
+        if (uf.kind == UnitKind::Mount) {
+            if (key == "what") {
+                uf.mount.what = scalar_value(val);
+                continue;
+            } else if (key == "where") {
+                uf.mount.where = scalar_value(val);
+                continue;
+            } else if (key == "fstype" || key == "fs-type") {
+                uf.mount.fstype = scalar_value(val);
+                continue;
+            } else if (key == "options" || key == "faro-mount-options") {
+                uf.mount.options = scalar_value(val);
+                continue;
+            } else if (key == "faro-mount-lazy") {
+                uf.mount.lazy = bool_value(val);
+                continue;
+            } else if (key == "faro-mount-timeout") {
+                uf.mount.timeout_sec = parse_int(val, 0);
+                continue;
+            } else if (key == "faro-mount-auto") {
+                uf.mount.auto_start = bool_value(val);
+                continue;
+            } else if (key == "faro-mount-noauto") {
+                uf.mount.auto_start = !bool_value(val);
+                continue;
+            } else if (key == "faro-description") {
+                uf.spec.description = scalar_value(val);
+                continue;
+            } else if (key == "faro-group") {
+                add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
+                         "group is not meaningful for a mount unit");
+                continue;
+            } else if (key.compare(0, 5, "faro-") == 0) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.EXT", e.line, key,
+                         "unknown faro extension key");
+                continue;
+            }
+            /* Common dinit keys (depends-on, after, restart, ...) fall
+             * through to the normal handlers below. */
         }
         if (key == "command") {
             append_or_add(e.line, "Service", "ExecStart", val, e.append);
@@ -1173,6 +1221,22 @@ UnitFile parse_unit_file(const std::string &path)
         if (!uf.spec.exec_start.empty()) {
             add_diag(uf, Severity::Error, "FARO.E.SOCKET.EXEC", 0, "ExecStart",
                      "ExecStart= is not valid in a .socket unit; put it in the service");
+        }
+    } else if (uf.kind == UnitKind::Mount) {
+        if (uf.mount.what.empty()) {
+            add_diag(uf, Severity::Error, "FARO.E.MOUNT.WHAT", 0, "what",
+                     "mount unit needs what=");
+        }
+        if (uf.mount.where.empty()) {
+            add_diag(uf, Severity::Error, "FARO.E.MOUNT.WHERE", 0, "where",
+                     "mount unit needs where=");
+        } else if (uf.mount.where[0] != '/') {
+            add_diag(uf, Severity::Error, "FARO.E.MOUNT.WHERE", 0, "where",
+                     "where= must be an absolute path");
+        }
+        if (!uf.spec.exec_start.empty()) {
+            add_diag(uf, Severity::Error, "FARO.E.MOUNT.EXEC", 0, "command",
+                     "command= is not valid in a .mount unit");
         }
     } else if (uf.kind == UnitKind::Service && uf.spec.exec_start.empty() &&
                uf.spec.type != SvcType::Triggered) {

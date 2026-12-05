@@ -69,10 +69,14 @@ Three relationship kinds, all names normalised by dropping `.service`:
 - `Before=` — the reverse ordering; it is resolved into `After=` on the target at load time.
 
 Activation is explicit and cascading: starting a unit starts what it requires
-and wants, in dependency order. Stopping a hard dependency stops the dependents
-that require it.
+and wants, in dependency order. Units pulled in only for another unit are
+marked as dependency activations and released when their last active dependent
+stops; a unit started explicitly (or from `boot.d`) stays until explicitly
+stopped. This release is recursive, so `app -> cache -> tmpfiles` collapses
+from the leaves when `app` stops.
 
-`release` and `pin` are the two ways to say "the user, not the graph, decides":
+Automatic release is the default for dependency activations. `pin` is the way
+to say "the user, not the graph, decides":
 
 - `pin UNIT` — stop it now and forbid automatic or explicit starts until unpinned.
 - `unpin UNIT` — allow starts again.
@@ -98,7 +102,7 @@ start of a line or preceded by whitespace; double quotes and backslashes
 protect values and command arguments.
 
 File suffixes keep faro's naming convention: `.service`, `.timer`, `.socket`,
-`.target`. A `.service` is a process unit by default; `type =` selects the
+`.target`, `.mount`. A `.service` is a process unit by default; `type =` selects the
 dinit service type. `type = timer` and `type = socket` are faro extensions for
 the scheduler and socket kinds.
 
@@ -111,7 +115,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 |---|---|
 | `type = process\|scripted\|internal` | supported; `internal` is a target (no process) |
 | `type = notify` | faro extension value; waits for `READY=1` |
-| `type = triggered\|bgprocess` | not implemented (`FARO.E.UNIT.TYPE`) |
+| `type = triggered\|bgprocess` | supported; `bgprocess` adopts `pid-file` after the launcher exits |
 | `command =` | required for `process`/`scripted`; argv is split honouring quotes and backslashes |
 | `stop-command =` | supported for `scripted` with `faro-remain-after-exit = yes` (replaces signalling) |
 | `working-dir =` | supported |
@@ -129,8 +133,8 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `term-signal =` | supported (stop signal, falls back to `faro-kill-signal` then `SIGTERM`) |
 | `nice =` | supported (`-20..19`) |
 | `run-in-cgroup =` | recognised; placement lands in M4 |
-| `pid-file =` | only meaningful for `bgprocess`, not implemented |
-| `chain-to =` | not implemented |
+| `pid-file =` | required for `bgprocess` |
+| `chain-to =`, `always-chain =` | supported |
 | `options =` | accepted as a hint, no effect |
 | `rlimit-*` | recognised, not applied yet |
 | `log-type =`, `log-file =` | accepted; faro always writes plain text to `<log-dir>/<unit>.log` |
@@ -170,6 +174,25 @@ dropped. `MAINPID=` is accepted only for a process that is the sender, a
 descendant of the old main pid, or a child already owned by this unit, and
 never for pid 1 or the manager. A `type = notify` service that exits before
 `READY=1`, or exceeds `start-timeout` while waiting, fails the start.
+
+### Mount keys
+
+A mount unit uses `type = mount`; the file suffix `.mount` also selects it.
+Mount units have no process; `where=` is the mount point.
+
+| key | status |
+|---|---|
+| `what =` | source device, path or `none` |
+| `where =` | absolute mount point; created if missing |
+| `fstype =` | filesystem type; empty lets the kernel decide |
+| `options =` | comma-separated mount options; standard `ro/rw/nosuid/nodev/noexec/...` map to `MS_*` flags, everything else becomes filesystem data |
+| `faro-mount-lazy = yes` | use `MNT_DETACH` when stopping |
+| `faro-mount-auto = yes` | start during boot without a `boot.d` link (fstab entries default to this unless `noauto`) |
+
+`faro --fstab FILE` imports `/etc/fstab`. Each non-swap entry with an
+absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
+loaded but not started. The fstab is imported again after `reload`.
+Generated names use systemd-style escaping (`/mnt/data` → `mnt-data.mount`).
 
 ### Timer keys
 
@@ -218,6 +241,9 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.UNIT.ENV` | error | `Environment=` without `=` |
 | `FARO.E.UNIT.RESTART` | error | unknown `Restart=` |
 | `FARO.E.UNIT.KIND` | error | a key belongs to a different unit kind |
+| `FARO.E.MOUNT.WHAT` | error | mount unit without `what=` |
+| `FARO.E.MOUNT.WHERE` | error | mount unit without an absolute `where=` |
+| `FARO.E.MOUNT.EXEC` | error | `command=` used in a `.mount` unit |
 | `FARO.E.TIMER.EMPTY` | error | timer without any trigger |
 | `FARO.E.TIMER.EXEC` | error | `command =` inside a timer |
 | `FARO.E.TIMER.CALENDAR` | error | `faro-on-calendar` outside the supported subset |
@@ -336,7 +362,10 @@ seconds, sends `SIGKILL`, and syncs (the same last-resort sweep as OpenRC and
 systemd-shutdown). It then runs the first executable of `/etc/faro/shutdown-hook` and
 `/usr/lib/faro/shutdown-hook` (argument `poweroff`, `halt` or `reboot`),
 `sync()`s, and calls `reboot(2)` with `RB_POWER_OFF`, `RB_HALT_SYSTEM` or
-`RB_AUTOBOOT`. `SIGINT` requests reboot; `SIGTERM`/`SIGPWR` request poweroff.
+`RB_AUTOBOOT`. `SIGINT` requests reboot; `SIGTERM`/`SIGPWR` request poweroff. Shutdown is
+ordered: faro repeatedly stops units with no running dependents, so services
+stop before the mounts and targets they depend on; mount units try a normal
+unmount and fall back to a lazy detach if a mount is still busy.
 In a container the manager still stops all units but skips the shutdown hook
 and global unmount, then notifies the container supervisor through
 `$NOTIFY_SOCKET` with `EXIT_STATUS=0`, `X_SYSTEMD_SHUTDOWN=<action>` and
@@ -356,7 +385,8 @@ A stage ends `COMPLETE` or `FATAL`; `FATAL` enters recovery, and PID 1 never
 exits. Stage progress is recorded under `/run/faro/boot-stage` so a restart can
 resume instead of repeating.
 
-Stages S0–S9 are described in `docs/EARLY-BOOT.md`.
+Stages S0–S9 are described in `docs/EARLY-BOOT.md`. Additional filesystems
+from `/etc/fstab` are mounted as `.mount` units after the manager starts.
 
 ## 11. Timer units
 
@@ -523,7 +553,8 @@ manager environment file, host/container probe, text logs, checker.
 Implemented additionally: cgroup placement, early boot stages S0–S8, timer
 units (monotonic triggers + the `faro-on-calendar` subset below).
 
-Implemented additionally: socket units (socket activation, both modes).
+Implemented additionally: socket units (socket activation, both modes),
+mount units and `/etc/fstab` import, target units, bgprocess/triggered/chain-to.
 
 Deliberately deferred: nothing from the first-version scope; remaining gaps are
 listed in COMPAT.md.

@@ -20,7 +20,7 @@ bool make_directory(const std::string &path)
     return !ec;
 }
 
-const char *k_kinds[] = {".service", ".timer", ".target"};
+const char *k_kinds[] = {".service", ".timer", ".target", ".socket", ".mount"};
 
 std::string link_name(const std::string &dir, const std::string &unit_file_name)
 {
@@ -257,10 +257,10 @@ bool Manager::start_boot(std::string &err)
     for (const auto &entry : fs::directory_iterator(units_dir_ + "/boot.d", ec)) {
         std::string file = entry.path().filename().string();
 
-        if (file.size() > 8 && file.compare(file.size() - 8, 8, ".service") == 0) {
-            names.push_back(file.substr(0, file.size() - 8));
-        } else if (file.size() > 6 && file.compare(file.size() - 6, 6, ".timer") == 0) {
-            names.push_back(file.substr(0, file.size() - 6));
+        std::string base = strip_unit_suffix(file);
+
+        if (base != file) {
+            names.push_back(base);
         }
     }
     if (ec && ec != std::make_error_code(std::errc::no_such_file_or_directory)) {
@@ -268,6 +268,7 @@ bool Manager::start_boot(std::string &err)
         return false;
     }
     std::sort(names.begin(), names.end());
+    start_fstab_mounts();
 
     for (const auto &name : names) {
         int idx = index_of(name);
@@ -277,6 +278,7 @@ bool Manager::start_boot(std::string &err)
             continue;
         }
         units_[static_cast<size_t>(idx)].svc.target = FARO_STARTED;
+        units_[static_cast<size_t>(idx)].auto_pulled = false;
     }
     advance();
     return true;

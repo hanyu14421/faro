@@ -182,11 +182,19 @@ touches a sandbox directive.
   start; `!import` re-seeds from the inherited environment.
 - `setenv`/`unsetenv` change the manager environment and affect only services
   started afterwards. Running services keep what they were spawned with.
-- Service environment order: manager environment, then `EnvironmentFile=`
-  (last file wins, `!clear` empties the service copy), then `Environment=`.
-- No variable substitution of `$VAR` inside unit files in M0.
-- `PATH` is inherited, never injected or "corrected". A command that cannot be
-  found fails with `FARO.E.EXEC.NOT_FOUND`.
+- Service environment order: manager environment, then `Environment=`, then
+  `EnvironmentFile=` (last file wins, `!clear` empties the service copy). This
+  matches systemd: files override inline settings, and duplicate names are
+  collapsed so the child never sees two PATH entries.
+- `$VAR` and `${VAR}` are expanded in every `Exec*` argument after the
+  service environment is assembled; `$$` is a literal dollar. Unknown names
+  expand to empty. `Environment=` and environment-file values are taken literally.
+- `PATH` defaults to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
+  when the manager or unit does not provide one. Command lookup uses the
+  service's own final `PATH`, not the manager's inherited environment, so
+  `Environment=PATH=/opt/bin` works for a bare `ExecStart=mycmd`.
+- A command that cannot be found exits 127; the unit sees the usual
+  `FARO.E.UNIT.EXEC` failure path.
 - `User=`/`Group=`: setgid, then supplementary groups, then setuid, in that
   order. Numeric IDs skip name lookup and keep the numeric group.
 

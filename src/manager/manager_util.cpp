@@ -119,6 +119,17 @@ bool deliberate_signal(int status)
            sig == SIGUSR1 || sig == SIGUSR2;
 }
 
+void env_set(std::vector<std::pair<std::string, std::string>> &into,
+             const std::string &name, const std::string &value)
+{
+    into.erase(std::remove_if(into.begin(), into.end(),
+                              [&](const std::pair<std::string, std::string> &kv) {
+                                  return kv.first == name;
+                              }),
+               into.end());
+    into.emplace_back(name, value);
+}
+
 void load_env_file(Manager &mgr, const std::string &path,
                    std::vector<std::pair<std::string, std::string>> &into)
 {
@@ -142,7 +153,7 @@ void load_env_file(Manager &mgr, const std::string &path,
             mgr.note("WARN", "bad environment file line: " + path);
             continue;
         }
-        into.emplace_back(line.substr(0, eq), line.substr(eq + 1));
+        env_set(into, line.substr(0, eq), line.substr(eq + 1));
     }
 }
 

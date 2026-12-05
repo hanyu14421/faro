@@ -37,6 +37,17 @@ Manager::Manager(faro_loop *loop, std::string units_dir, std::string log_dir,
             env_.emplace_back(item.substr(0, eq), item.substr(eq + 1));
         }
     }
+    bool has_path = false;
+
+    for (const auto &kv : env_) {
+        if (kv.first == "PATH") {
+            has_path = true;
+            break;
+        }
+    }
+    if (!has_path) {
+        env_.emplace_back("PATH", FARO_DEFAULT_PATH);
+    }
 }
 
 Manager::~Manager() = default;

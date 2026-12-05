@@ -29,6 +29,8 @@ bool deliberate_signal(int status);
 bool exit_is_failure(const ServiceSpec &spec, int status);
 bool status_list_match(const std::vector<std::string> &list, int status);
 bool restart_wanted(const ServiceSpec &spec, bool failed, int status);
+void env_set(std::vector<std::pair<std::string, std::string>> &into,
+             const std::string &name, const std::string &value);
 void load_env_file(Manager &mgr, const std::string &path,
                    std::vector<std::pair<std::string, std::string>> &into);
 std::vector<std::string> collect_units(const std::string &dir, std::error_code &ec);

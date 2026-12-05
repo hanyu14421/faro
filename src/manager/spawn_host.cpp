@@ -1,6 +1,7 @@
 // Faro — process lifecycle: spawn chains, exit handling, stop/restart.
 // SPDX-License-Identifier: MIT
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -19,6 +20,77 @@ namespace faro {
 namespace {
 
 constexpr uint64_t k_ns_per_sec = 1000000000ull;
+
+std::string env_get(const std::vector<std::pair<std::string, std::string>> &env,
+                    const std::string &name)
+{
+    for (const auto &kv : env) {
+        if (kv.first == name) {
+            return kv.second;
+        }
+    }
+    return std::string();
+}
+
+std::string expand_vars(const std::string &in,
+                        const std::vector<std::pair<std::string, std::string>> &env)
+{
+    std::string out;
+    size_t i = 0;
+
+    while (i < in.size()) {
+        if (in[i] != '$') {
+            out.push_back(in[i++]);
+            continue;
+        }
+        if (i + 1 < in.size() && in[i + 1] == '$') {
+            out.push_back('$');
+            i += 2;
+            continue;
+        }
+        if (i + 1 < in.size() && in[i + 1] == '{') {
+            size_t close = in.find('}', i + 2);
+
+            if (close == std::string::npos) {
+                out.push_back('$');
+                i++;
+                continue;
+            }
+            std::string name = in.substr(i + 2, close - i - 2);
+            out += env_get(env, name);
+            i = close + 1;
+            continue;
+        }
+        size_t start = i + 1;
+
+        if (start < in.size() &&
+            (std::isalpha(static_cast<unsigned char>(in[start])) || in[start] == '_')) {
+            size_t end = start + 1;
+
+            while (end < in.size() &&
+                   (std::isalnum(static_cast<unsigned char>(in[end])) || in[end] == '_')) {
+                end++;
+            }
+            out += env_get(env, in.substr(start, end - start));
+            i = end;
+            continue;
+        }
+        out.push_back('$');
+        i++;
+    }
+    return out;
+}
+
+bool has_env(const std::vector<std::pair<std::string, std::string>> &env,
+             const std::string &name)
+{
+    for (const auto &kv : env) {
+        if (kv.first == name) {
+            return true;
+        }
+    }
+    return false;
+}
 
 }  // namespace
 
@@ -72,11 +144,6 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     }
 
     std::vector<std::string> argv_store = cmd;
-    std::vector<char *> argv;
-    for (auto &s : argv_store) {
-        argv.push_back(s.data());
-    }
-    argv.push_back(nullptr);
 
     std::vector<int> pass_fds;
     std::string pass_names;
@@ -107,7 +174,7 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
 
     std::vector<std::pair<std::string, std::string>> env_pairs = env_;
     for (const auto &kv : spec.env) {
-        env_pairs.push_back(kv);
+        detail::env_set(env_pairs, kv.first, kv.second);
     }
     for (const auto &f : spec.env_files) {
         detail::load_env_file(*this, f, env_pairs);
@@ -135,6 +202,23 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
         env_pairs.emplace_back("LISTEN_FDS", std::to_string(pass_fds.size()));
         env_pairs.emplace_back("LISTEN_FDNAMES", pass_names);
     }
+
+    if (!has_env(env_pairs, "PATH")) {
+        env_pairs.emplace_back("PATH", FARO_DEFAULT_PATH);
+    }
+    for (auto &arg : argv_store) {
+        arg = expand_vars(arg, env_pairs);
+    }
+    if (argv_store.empty() || argv_store[0].empty()) {
+        fail_start(idx, "command expands to an empty argv[0]");
+        return -1;
+    }
+
+    std::vector<char *> argv;
+    for (auto &arg : argv_store) {
+        argv.push_back(arg.data());
+    }
+    argv.push_back(nullptr);
 
     std::vector<std::string> env_store;
     std::vector<char *> envp;

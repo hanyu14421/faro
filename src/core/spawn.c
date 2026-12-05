@@ -18,6 +18,45 @@ extern char **environ;
 #include "faro/loop.h"
 #include "faro/spawn.h"
 
+/* Resolve argv[0] using the service's own PATH, not the manager's environ.
+ * execvpe(3) consults the calling process environment, which is wrong when a
+ * unit overrides PATH. */
+static _Noreturn void exec_with_path(char *const *argv, char *const *envp)
+{
+    const char *path = FARO_DEFAULT_PATH;
+    char candidate[1024];
+
+    for (char *const *e = envp; e != NULL && *e != NULL; e++) {
+        if (strncmp(*e, "PATH=", 5) == 0) {
+            path = *e + 5;
+            break;
+        }
+    }
+
+    const char *part = path;
+
+    for (;;) {
+        const char *end = strchr(part, ':');
+        size_t len = end != NULL ? (size_t)(end - part) : strlen(part);
+
+        if (len == 0) {
+            (void)snprintf(candidate, sizeof(candidate), "%s", argv[0]);
+        } else if (len + strlen(argv[0]) + 2 <= sizeof(candidate)) {
+            (void)snprintf(candidate, sizeof(candidate), "%.*s/%s", (int)len, part, argv[0]);
+        } else {
+            candidate[0] = '\0';
+        }
+        if (candidate[0] != '\0' && access(candidate, X_OK) == 0) {
+            execve(candidate, argv, envp);
+        }
+        if (end == NULL) {
+            break;
+        }
+        part = end + 1;
+    }
+    _exit(127);
+}
+
 static _Noreturn void child_run(const struct faro_spawn_spec *spec)
 {
     sigset_t empty;
@@ -114,7 +153,7 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec)
         if (strchr(argv[0], '/') != NULL) {
             execve(argv[0], argv, envp);
         } else {
-            execvpe(argv[0], argv, envp);
+            exec_with_path(argv, envp);
         }
     }
     _exit(127);

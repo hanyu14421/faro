@@ -12,6 +12,9 @@ extern "C" {
 
 #include "faro/service.h"
 
+/* Sane PATH for PID 1, which usually inherits an empty environment. */
+#define FARO_DEFAULT_PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 struct faro_spawn_spec {
     char *const *argv;         /* NULL-terminated, argv[0] required */
     const char *cwd;           /* NULL = inherit */

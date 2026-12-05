@@ -13,6 +13,13 @@ project('faro', ['c', 'cpp'],
 cc = meson.get_compiler('c')
 cxx = meson.get_compiler('cpp')
 
+# C23 where the compiler has it (GCC 9+ understands -std=c2x), C18 otherwise.
+# Only features GCC 11 already accepts are used (attributes, [[noreturn]]);
+# nullptr/constexpr/typeof stay out so musl-gcc builds keep working.
+if cc.has_argument('-std=c2x')
+  add_project_arguments('-std=c2x', language: 'c')
+endif
+
 c_warn_candidates = [
   '-Wshadow', '-Wstrict-prototypes', '-Wmissing-prototypes',
   '-Wold-style-definition', '-Wvla', '-Wformat=2', '-Wundef',

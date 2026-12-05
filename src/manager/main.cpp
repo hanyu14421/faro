@@ -42,7 +42,9 @@ void tick_cb(void *user)
         g_done = true;
         return;
     }
-    (void)faro_loop_add_timer(g_loop, faro_now_ns() + 250000000ull, tick_cb, nullptr);
+    if (faro_loop_add_timer(g_loop, faro_now_ns() + 250000000ull, tick_cb, nullptr) < 0) {
+        std::fprintf(stderr, "faro: tick timer table is full\n");
+    }
 }
 
 void on_signal(int signo, void *user)
@@ -209,7 +211,9 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "faro: %s\n", err.c_str());
     }
 
-    (void)faro_loop_add_timer(&loop, faro_now_ns() + 250000000ull, tick_cb, nullptr);
+    if (faro_loop_add_timer(&loop, faro_now_ns() + 250000000ull, tick_cb, nullptr) < 0) {
+        std::fprintf(stderr, "faro: cannot arm the manager tick\n");
+    }
 
     while (!g_done) {
         (void)faro_loop_run_once(&loop, 16);

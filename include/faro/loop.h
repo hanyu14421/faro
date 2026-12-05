@@ -10,6 +10,8 @@ extern "C" {
 
 #include <stdint.h>
 
+#include "faro/attrs.h"
+
 #define FARO_MAX_FDS    128
 #define FARO_MAX_TIMERS 64
 #define FARO_DEFER_MAX  128
@@ -66,18 +68,18 @@ struct faro_loop {
 int faro_loop_init(struct faro_loop *l, faro_signal_cb cb, void *user);
 void faro_loop_fini(struct faro_loop *l);
 
-int faro_loop_add_fd(struct faro_loop *l, int fd, unsigned events,
-                     faro_fd_cb cb, void *user);
+FARO_NODISCARD int faro_loop_add_fd(struct faro_loop *l, int fd, unsigned events,
+                                   faro_fd_cb cb, void *user);
 int faro_loop_del_fd(struct faro_loop *l, int fd);
 
 /* One-shot timer. Returns a slot token, or -1 when the table is full. */
-int faro_loop_add_timer(struct faro_loop *l, uint64_t deadline_ns,
-                        faro_timer_cb cb, void *user);
+FARO_NODISCARD int faro_loop_add_timer(struct faro_loop *l, uint64_t deadline_ns,
+                                      faro_timer_cb cb, void *user);
 /* Cancels a timer and returns the user pointer it held (NULL when absent),
  * so the owner can release its tag. */
 void *faro_loop_cancel_timer(struct faro_loop *l, int slot);
 
-int faro_loop_defer(struct faro_loop *l, faro_work_cb cb, void *user);
+FARO_NODISCARD int faro_loop_defer(struct faro_loop *l, faro_work_cb cb, void *user);
 
 /* Runs one iteration: wait (bounded), dispatch fd events, fire due timers in
  * deadline order, then run a bounded batch of deferred work.

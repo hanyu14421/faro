@@ -200,6 +200,12 @@ absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
 loaded but not started. The fstab is imported again after `reload`.
 Generated names use systemd-style escaping (`/mnt/data` → `mnt-data.mount`).
 
+Local entries start with the boot transaction. Entries with `_netdev` or a
+network filesystem type (`nfs`, `nfs4`, `cifs`, `smbfs`, `9p`, ...) are held
+until `network.target` or `network-online.target` reaches `STARTED`; without
+such a target they remain stopped and can be started with `faro-ctl`.
+This is the localmount/netmount split, not a per-mount timeout.
+
 Mount points must be absolute and must not contain `.` or `..` components.
 Faro does not try to resolve symlinks when matching mount units; a lexical
 rewrite of `/a/link/../mnt` could disagree with the kernel, which resolves
@@ -209,9 +215,11 @@ and paths crossing symlinks are passed to the kernel as written.
 Device identifiers are resolved at mount time, not at load time, so a device
 that appears late can still be used. `UUID=`/`LABEL=`/`PARTUUID=`/
 `PARTLABEL=` map to `/dev/disk/by-uuid`, `by-label`, `by-partuuid` and
-`by-partlabel`. These links are normally created by udev; a machine without
-udev must use an explicit `/dev/...` path. A missing link is retried for
-`faro-mount-device-wait` seconds, then the mount fails with `ENOENT`.
+`by-partlabel`. These links are normally created by a udev-compatible device
+manager (systemd-udevd or eudev; BusyBox mdev needs explicit by-* rules); a
+machine without one must use an explicit `/dev/...` path. A missing link is
+retried for `faro-mount-device-wait` seconds, then the mount fails with
+`ENOENT`.
 
 The `/` entry is not turned into a unit: the kernel already mounted root,
 so faro records its options and applies them with `MS_REMOUNT` after early

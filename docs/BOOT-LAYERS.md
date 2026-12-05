@@ -76,6 +76,9 @@ manager subsystem, not a boot stage.
 
 - `/etc/fstab` is translated into mount units at load time (a generator step),
   not mounted by bootstrap.
+- Local entries are activated by the boot transaction. `_netdev` and network
+  filesystem types wait for `network.target` / `network-online.target`, which
+  mirrors dinit's `early-fs-fstab` + `netmount` split.
 - Lines that cannot be represented (unknown helper, malformed field count) are
   diagnostics; the boot continues.
 - The root entry is not turned into a mount unit; its options are applied as

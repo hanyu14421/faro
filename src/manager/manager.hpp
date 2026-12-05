@@ -84,6 +84,7 @@ public:
     bool load_environment(const std::string &path, std::string &err);
     bool load_fstab(const std::string &path, std::string &err);
     void start_fstab_mounts();
+    void start_fstab_network_mounts();
     void start_fstab_swaps();
 
     int index_of(const std::string &name) const;

@@ -125,6 +125,23 @@ bool has_option(const std::string &options, const char *name)
     return false;
 }
 
+/* Filesystem types that cannot be mounted before the network is up.  This is
+ * the localmount/netmount split from the dinit/OpenRC boot graph. */
+bool is_network_fstype(const std::string &fstype)
+{
+    static const char *const k_network_fs[] = {
+        "9p", "afs", "ceph", "cifs", "davfs", "glusterfs", "ncpfs",
+        "nfs", "nfs4", "smb3", "smbfs", "fuse.sshfs",
+    };
+
+    for (size_t i = 0; i < sizeof(k_network_fs) / sizeof(k_network_fs[0]); i++) {
+        if (fstype == k_network_fs[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Options that change mount flags/data.  Boot policy words are ignored so a
  * root entry of just "defaults" does not cause a pointless remount. */
 bool has_remount_options(const std::string &options)
@@ -132,7 +149,8 @@ bool has_remount_options(const std::string &options)
     for (const std::string &opt : split_commas(options)) {
         if (opt.empty() || opt == "defaults" || opt == "auto" || opt == "noauto" ||
             opt == "nofail" || opt == "user" || opt == "nouser" || opt == "owner" ||
-            opt == "group" || opt == "users" || starts_with(opt, "x-systemd.")) {
+            opt == "group" || opt == "users" || opt == "_netdev" ||
+            starts_with(opt, "x-systemd.")) {
             continue;
         }
         return true;
@@ -153,7 +171,7 @@ bool parse_mount_options(const std::string &options, MountArgs &args)
         }
         if (opt == "defaults" || opt == "auto" || opt == "noauto" || opt == "nofail" ||
             opt == "user" || opt == "nouser" || opt == "owner" || opt == "group" ||
-            opt == "users" || starts_with(opt, "x-systemd.")) {
+            opt == "users" || opt == "_netdev" || starts_with(opt, "x-systemd.")) {
             continue;
         }
         if (opt == "ro") {
@@ -1040,6 +1058,7 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         u.file.mount.where = where;
         u.file.mount.fstype = fstype;
         u.file.mount.options = options;
+        u.file.mount.network = has_option(options, "_netdev") || is_network_fstype(fstype);
         u.file.mount.auto_start = !has_option(options, "noauto");
         u.file.spec.description = "generated from " + path;
         u.log_path = log_dir_ + "/" + name + ".log";
@@ -1050,7 +1069,9 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
     return true;
 }
 
-/* fstab entries that are not noauto are mounted as part of boot. */
+/* fstab entries that are not noauto are mounted as part of boot.  Network
+ * filesystems are deferred until network.target or network-online.target,
+ * matching the localmount/netmount split. */
 void Manager::start_fstab_mounts()
 {
     remount_root();
@@ -1058,7 +1079,20 @@ void Manager::start_fstab_mounts()
         Unit &u = units_[i];
 
         if (u.file.kind == UnitKind::Mount && u.file.mount.auto_start &&
-            u.svc.state == FARO_STOPPED && u.svc.failed == 0) {
+            !u.file.mount.network && u.svc.state == FARO_STOPPED && u.svc.failed == 0) {
+            u.svc.target = FARO_STARTED;
+            u.auto_pulled = false;
+        }
+    }
+}
+
+void Manager::start_fstab_network_mounts()
+{
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
+        if (u.file.kind == UnitKind::Mount && u.file.mount.auto_start &&
+            u.file.mount.network && u.svc.state == FARO_STOPPED && u.svc.failed == 0) {
             u.svc.target = FARO_STARTED;
             u.auto_pulled = false;
         }

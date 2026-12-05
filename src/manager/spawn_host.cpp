@@ -563,6 +563,10 @@ int Manager::start_unit(int idx)
         } else {
             u.svc.state = FARO_STARTED;
         }
+        if (u.svc.state == FARO_STARTED &&
+            (u.key == "network.target" || u.key == "network-online.target")) {
+            start_fstab_network_mounts();
+        }
         return 0;
     }
     if (u.file.kind == UnitKind::Timer) {

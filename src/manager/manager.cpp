@@ -252,6 +252,15 @@ bool Manager::load(std::string &err)
     return true;
 }
 
+bool Manager::boot_transaction_failed(std::string &reason) const
+{
+    if (boot_failure_.empty()) {
+        return false;
+    }
+    reason = boot_failure_;
+    return true;
+}
+
 bool Manager::reload(std::string &err)
 {
     std::error_code ec;

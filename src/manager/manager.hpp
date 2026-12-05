@@ -122,6 +122,7 @@ public:
     ShutdownAction shutdown_action() const { return shutdown_action_; }
     bool finished() const;
     bool is_shutting_down() const { return shutting_down_; }
+    bool boot_transaction_failed(std::string &reason) const;
 
     void advance();
     void advance_shutdown();
@@ -228,6 +229,7 @@ private:
     std::map<std::string, std::string> shadow_;
     uint64_t event_seq_ = 0;
     bool shutting_down_ = false;
+    std::string boot_failure_;
     bool releasing_ = false;
     std::vector<int> release_queue_;
     ShutdownAction shutdown_action_ = ShutdownAction::PowerOff;

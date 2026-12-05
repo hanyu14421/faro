@@ -29,7 +29,30 @@ faro_loop *g_loop = nullptr;
 faro::Manager *g_mgr = nullptr;
 bool g_shutting_down = false;
 bool g_done = false;
+bool g_recovery_entered = false;
 faro::ShutdownAction g_action = faro::ShutdownAction::PowerOff;
+
+void enter_recovery(const std::string &reason)
+{
+    if (g_recovery_entered) {
+        return;
+    }
+    g_recovery_entered = true;
+    std::fprintf(stderr, "faro: entering recovery: %s\n", reason.c_str());
+
+    const char *shell = "/etc/faro/emergency-shell";
+
+    if (access(shell, X_OK) == 0) {
+        pid_t pid = fork();
+
+        if (pid == 0) {
+            execl(shell, shell, static_cast<char *>(nullptr));
+            _exit(127);
+        }
+    }
+    std::fprintf(stderr, "faro: recovery mode: control socket accepts repair commands; "
+                         "PID 1 stays alive\n");
+}
 
 void make_dir(const std::string &path)
 {
@@ -46,6 +69,13 @@ void tick_cb(void *user)
         return;
     }
     g_mgr->advance();
+    if (!g_recovery_entered) {
+        std::string reason;
+
+        if (g_mgr->boot_transaction_failed(reason)) {
+            enter_recovery(reason);
+        }
+    }
     if ((g_shutting_down || g_mgr->is_shutting_down()) && g_mgr->finished()) {
         g_done = true;
         return;
@@ -328,6 +358,7 @@ int main(int argc, char **argv)
     }
 
     bool recovery = false;
+    std::string recovery_reason;
     bool verified_pid1 = false;
     bool is_pid1 = faro_boot_is_pid1(&verified_pid1);
 
@@ -340,8 +371,8 @@ int main(int argc, char **argv)
         faro::EnvProbe probe = faro::probe_environment();
 
         if (faro_boot_run(probe.in_container, boot_err, sizeof(boot_err)) != 0) {
-            std::fprintf(stderr, "faro: entering recovery: %s\n", boot_err);
             recovery = true;
+            recovery_reason = boot_err;
         } else {
             std::printf("faro: early boot stages complete%s\n",
                         probe.in_container ? " (container)" : "");
@@ -399,18 +430,7 @@ int main(int argc, char **argv)
     mgr.set_event_sink([&control](const std::string &line) { control.publish(line); });
 
     if (recovery) {
-        const char *shell = "/etc/faro/emergency-shell";
-
-        if (access(shell, X_OK) == 0) {
-            pid_t pid = fork();
-
-            if (pid == 0) {
-                execl(shell, shell, static_cast<char *>(nullptr));
-                _exit(127);
-            }
-        }
-        std::fprintf(stderr, "faro: recovery mode: boot root not started, control socket "
-                             "accepts repair commands; PID 1 stays alive\n");
+        enter_recovery(recovery_reason);
     } else if (!mgr.start_boot(err)) {
         std::fprintf(stderr, "faro: %s\n", err.c_str());
     }

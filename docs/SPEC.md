@@ -232,6 +232,10 @@ It `wants` every local auto mount, so it waits for each attempt to finish.
 Mounts with `faro-mount-critical` are also `milestones`: if such a mount
 fails, `local-fs.target` fails and boot.d units do not start. A non-critical
 mount failure is logged and left failed, but does not block the target.
+A failed critical mount records the boot transaction failure. PID 1 enters
+the same recovery path used by early root failures: it starts
+`/etc/faro/emergency-shell` when that executable exists, otherwise it keeps
+the control socket available, and it never reboots in a loop.
 `noauto` entries are never pulled by the target. The `/` entry is not part
 of this policy; root recovery is handled by the early root stages.
 `faro-mount-critical` on a network entry is currently ignored by this

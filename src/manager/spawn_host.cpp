@@ -758,6 +758,13 @@ void Manager::fail_start(int idx, const std::string &why)
     cancel_start_timer(idx);
     close_notify(idx);
     note("ERR", "unit " + std::string(u.svc.name) + " failed to start: " + why);
+    if (boot_failure_.empty()) {
+        if (u.file.kind == UnitKind::Mount && u.file.mount.critical) {
+            boot_failure_ = "critical mount " + u.key + " failed: " + why;
+        } else if (u.key == "local-fs.target") {
+            boot_failure_ = "local-fs.target failed: " + why;
+        }
+    }
     if (wanted && retry && restart_allowed(idx)) {
         u.restart_count++;
         u.svc.target = FARO_STARTED;

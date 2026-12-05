@@ -102,6 +102,10 @@ Per-mount policy, defaulting to the fstab intent:
   are recorded but do not block the target. Both generated targets keep
   their dependency names across `reload`, so their graph does not disappear
   when the units directory is re-read.
+- Implemented now: a failed critical mount also marks the boot transaction
+  failed. `main` enters recovery, starts `/etc/faro/emergency-shell` if it
+  exists, and otherwise keeps the control socket available; boot.d services
+  stay unstarted.
 - A boot.d device manager that fstab needs sets `faro-before-local-fs = yes`;
   it starts before the barrier and local mounts wait for it, so the barrier
   does not deadlock on `/dev/disk/by-*` links.

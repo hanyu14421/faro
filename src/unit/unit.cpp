@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "unit/unit_internal.hpp"
 
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -170,7 +171,30 @@ UnitFile parse_unit_file(const std::string &path)
             if (key == "what") {
                 uf.swap.what = scalar_value(val);
                 continue;
-            } else if (key == "options") {
+            } else if (key == "oom-score-adj") {
+            int v = parse_int(scalar_value(val), uf.spec.oom_score_adj);
+
+            if (v < -1000 || v > 1000) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.OOMADJ", e.line, key,
+                         "oom-score-adj must be between -1000 and 1000");
+            } else {
+                uf.spec.oom_score_adj = v;
+            }
+        } else if (key == "capabilities" || key == "securebits" ||
+                   key == "ioprio") {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
+                     key + "= is recognised but not applied by faro");
+        } else if (key == "socket-listen" || key == "socket-permissions" ||
+                   key == "socket-uid" || key == "socket-gid") {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
+                     key + "= is recognised; use a .socket unit with ListenStream=");
+        } else if (key == "load-options" || key == "inittab-id" ||
+                   key == "inittab-line" || key == "log-buffer-size") {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
+                     key + "= is recognised but only relevant to dinit's own loader");
+        } else if (key == "consumer-of") {
+            uf.spec.consumer_of = strip_unit_suffix(scalar_value(val));
+        } else if (key == "options") {
                 uf.swap.options = scalar_value(val);
                 continue;
             } else if (key == "faro-swap-auto") {
@@ -226,12 +250,16 @@ UnitFile parse_unit_file(const std::string &path)
             add(e.line, "Service", "smooth-recovery", val);
         } else if (key == "depends-on") {
             add(e.line, "Unit", "Requires", val);
+        } else if (key == "prepared-by") {
+            add(e.line, "Unit", "PreparedBy", scalar_value(val));
         } else if (key == "waits-for") {
             add(e.line, "Unit", "Wants", val);
         } else if (key == "waits-for.d") {
             add(e.line, "Unit", "WantsD", scalar_value(val));
         } else if (key == "depends-on.d") {
             add(e.line, "Unit", "RequiresD", scalar_value(val));
+        } else if (key == "depends-ms.d") {
+            add(e.line, "Unit", "MilestonesD", scalar_value(val));
         } else if (key == "depends-ms") {
             add(e.line, "Unit", "Milestones", val);
         } else if (key == "after") {
@@ -245,16 +273,80 @@ UnitFile parse_unit_file(const std::string &path)
         } else if (key == "always-chain") {
             add(e.line, "Service", "AlwaysChain", val);
         } else if (key == "ready-notification") {
-            add_diag(uf, Severity::Warning, "FARO.W.UNIT.READY_PIPE", e.line, key,
-                     "ready-notification pipe is not implemented; start is not gated on it");
+            std::string rv = scalar_value(val);
+            if (rv.compare(0, 7, "pipefd:") == 0) {
+                const std::string num = rv.substr(7);
+                char *end = nullptr;
+                long fd = std::strtol(num.c_str(), &end, 10);
+                if (num.empty() || end == nullptr || *end != '\0' || fd < 0 || fd > 1023) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.READY_PIPE", e.line, key,
+                             "ready-notification pipefd expects an fd number 0..1023");
+                } else {
+                    uf.spec.ready_pipe_fd = static_cast<int>(fd);
+                }
+            } else if (rv.compare(0, 8, "pipevar:") == 0 && rv.size() > 8) {
+                uf.spec.ready_pipe_var = rv.substr(8);
+            } else {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.READY_PIPE", e.line, key,
+                         "ready-notification expects pipefd:N or pipevar:NAME");
+            }
+        } else if (key == "oom-score-adj") {
+            int v = parse_int(scalar_value(val), uf.spec.oom_score_adj);
+
+            if (v < -1000 || v > 1000) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.OOMADJ", e.line, key,
+                         "oom-score-adj must be between -1000 and 1000");
+            } else {
+                uf.spec.oom_score_adj = v;
+            }
+        } else if (key == "capabilities" || key == "securebits" ||
+                   key == "ioprio") {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
+                     key + "= is recognised but not applied by faro");
+        } else if (key == "socket-listen" || key == "socket-permissions" ||
+                   key == "socket-uid" || key == "socket-gid") {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
+                     key + "= is recognised; use a .socket unit with ListenStream=");
+        } else if (key == "load-options" || key == "inittab-id" ||
+                   key == "inittab-line" || key == "log-buffer-size") {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
+                     key + "= is recognised but only relevant to dinit's own loader");
+        } else if (key == "consumer-of") {
+            uf.spec.consumer_of = strip_unit_suffix(scalar_value(val));
         } else if (key == "options") {
-            add_diag(uf, Severity::Info, "FARO.I.UNIT.OPTIONS", e.line, key,
-                     "options= is accepted as a hint and has no effect");
+            add(e.line, "Unit", "Options", val);
+        } else if (key == "rlimit-addrspace") {
+            add(e.line, "Service", "rlimit-as", scalar_value(val));
         } else if (key.compare(0, 7, "rlimit-") == 0) {
             add(e.line, "Service", key, scalar_value(val));
-        } else if (key == "log-type" || key == "log-file") {
+        } else if (key == "log-type") {
+            std::string lt = lower_copy(scalar_value(val));
+            if (lt == "none") {
+                uf.spec.log_none = true;
+            } else if (lt == "file") {
+                uf.spec.log_none = false;
+            } else {
+                add_diag(uf, Severity::Warning, "FARO.W.UNIT.LOG", e.line, key,
+                         "log-type=" + lt + " is not supported; faro writes a plain file");
+            }
+        } else if (key == "logfile" || key == "log-file") {
+            uf.spec.logfile = scalar_value(val);
+        } else if (key == "logfile-permissions") {
+            char *end = nullptr;
+            long mode = std::strtol(scalar_value(val).c_str(), &end, 8);
+            if (end == nullptr || *end != '\0' || mode < 0 || mode > 0777) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.LOGFILE", e.line, key,
+                         "logfile-permissions expects an octal mode");
+            } else {
+                uf.spec.logfile_mode = static_cast<int>(mode);
+            }
+        } else if (key == "logfile-uid") {
+            uf.spec.logfile_uid = parse_int(scalar_value(val), uf.spec.logfile_uid);
+        } else if (key == "logfile-gid") {
+            uf.spec.logfile_gid = parse_int(scalar_value(val), uf.spec.logfile_gid);
+        } else if (key == "log-buffer-size") {
             add_diag(uf, Severity::Warning, "FARO.W.UNIT.LOG", e.line, key,
-                     "faro always writes plain text to <log-dir>/<unit>.log");
+                     "log-buffer-size is not supported; faro writes a plain file");
         } else if (key == "faro-description") {
             add(e.line, "Unit", "Description", scalar_value(val));
         } else if (key == "faro-group") {

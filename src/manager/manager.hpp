@@ -54,6 +54,8 @@ struct Unit {
     int mount_timer = -1;
     bool smooth_restarting = false;
     int notify_fd = -1;
+    int ready_fd = -1;       // dinit ready-notification pipe
+    void *ready_tag = nullptr;
     int watchdog_timer = -1;
     std::string notify_socket;
     std::string notify_status;
@@ -146,6 +148,8 @@ public:
     void cancel_bg_poll(int idx);
     void handle_notify(int idx);
     void close_notify(int idx);
+    void close_ready(int idx);
+    void handle_ready(uint64_t unit_id);
     void arm_watchdog(int idx);
     void cancel_watchdog(int idx);
     void handle_watchdog(int idx);

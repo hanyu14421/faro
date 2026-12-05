@@ -34,14 +34,16 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
   `faro-success-exit-status`, `faro-restart-prevent-exit-status`,
   `faro-restart-force-exit-status`, `faro-failure-conditions`, `faro-kill-mode`,
   `faro-send-sigkill`.
-- Graph: `depends-on`, `waits-for`, `depends-ms`, `after`, `before`,
-  `waits-for.d`, `depends-on.d`, `faro-requires-mounts-for`;
+- Graph: `depends-on`, `waits-for`, `depends-ms`, `prepared-by`, `after`,
+  `before`,
+  `waits-for.d`, `depends-on.d`, `depends-ms.d`, `faro-requires-mounts-for`;
   `add-dep` / `rm-dep` at runtime.
 - dinit filenames: extensionless service files are loaded as services;
   `type = internal` makes a target. `.service`/`.target` suffixes remain valid.
 - Commands: `faro-exec-start-pre`, `faro-exec-start-post`, `faro-exec-reload`,
   `faro-exec-stop-post`; `chain-to`, `always-chain`.
-- Readiness: `$NOTIFY_SOCKET` with `READY=1`, `STATUS=`, `WATCHDOG=1`,
+- Readiness: `ready-notification = pipefd:N|pipevar:NAME`; `$NOTIFY_SOCKET`
+  with `READY=1`, `STATUS=`, `WATCHDOG=1`,
   `RELOADING=`, `STOPPING=`, `MAINPID=`, `ERRNO=`; `faro-notify-access`,
   `faro-watchdog-sec`; no libsystemd link.
 - Control: `faro-ctl` over line-delimited JSON; `hello`, `ping`, `version`,
@@ -76,7 +78,7 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
 | directive / feature | current behaviour |
 |---|---|
 | `log-type`, `log-file` | accepted; output is always plain text under `<log-dir>/<unit>.log` |
-| `options` | accepted as a hint; no dinit `starts-rwfs` side effect |
+| `options` | parsed flags; `starts-rwfs`/console/log ownership remain faro-managed |
 | `x-systemd.*` fstab options | ignored unless mapped to a real faro key |
 | automount / autofs | not implemented; mount units and fstab only |
 | `fuser -k`-style forced unmount | not built in; shutdown uses normal unmount then `MNT_DETACH` |
@@ -97,7 +99,7 @@ systemd-style unit file; it is not a second accepted syntax.
 | `env-file =` | `EnvironmentFile=` |
 | `depends-on =` | `Requires=` |
 | `waits-for =` | `Wants=` (now waits for startup to finish) |
-| `depends-ms =` | no direct equivalent |
+| `depends-ms =` | mapped to a milestone dependency |
 | `before` / `after` | `Before=` / `After=` |
 | `restart` (`always` / `on-failure`) | `Restart=always` / `Restart=on-failure` |
 | `restart-delay` | `RestartSec=` |

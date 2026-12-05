@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <pwd.h>
 #include <grp.h>
@@ -326,6 +327,8 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
 
     struct faro_spawn_spec sp;
     pid_t pid = 0;
+    int ready_read = -1;
+    int ready_write = -1;
     std::vector<faro_rlimit_spec> rlimit_store;
 
     for (const auto &rl : spec.rlimits) {
@@ -337,9 +340,36 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     }
 
     std::memset(&sp, 0, sizeof(sp));
+    sp.ready_pipe_fd = -1;
+    sp.ready_pipe_read_fd = -1;
+    sp.ready_pipe_write_fd = -1;
+    sp.ready_pipe_var = nullptr;
+    if (stage == Stage::Main &&
+        (spec.ready_pipe_fd >= 0 || !spec.ready_pipe_var.empty())) {
+        int rp[2];
+
+        if (pipe2(rp, O_CLOEXEC | O_NONBLOCK) != 0) {
+            fail_start(idx, "cannot create ready-notification pipe: " +
+                                std::string(std::strerror(errno)));
+            return -1;
+        }
+        ready_read = rp[0];
+        ready_write = rp[1];
+        sp.ready_pipe_fd = spec.ready_pipe_fd;
+        sp.ready_pipe_read_fd = ready_read;
+        sp.ready_pipe_write_fd = ready_write;
+        sp.ready_pipe_var = spec.ready_pipe_var.empty() ? nullptr
+                                                        : spec.ready_pipe_var.c_str();
+    }
     sp.argv = argv.data();
     sp.envp = envp.data();
-    sp.log_path = u.log_path.c_str();
+    sp.log_path = spec.log_none ? nullptr : u.log_path.c_str();
+    sp.log_mode = spec.logfile_mode;
+    sp.log_uid = spec.logfile_uid;
+    sp.log_gid = spec.logfile_gid;
+    sp.no_new_privs = spec.no_new_privs ? 1 : 0;
+    sp.oom_score_adj = spec.oom_score_adj;
+    sp.log_discard = spec.log_none ? 1 : 0;
     sp.cwd = spec.working_dir.empty() ? nullptr : spec.working_dir.c_str();
     sp.cgroup_path = cg.empty() ? nullptr : cg.c_str();
     sp.uid = uid;
@@ -356,8 +386,16 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     pid_t prev_pid = u.svc.pid;
     int rc = faro_spawn(&u.svc, &sp, &pid);
 
+    if (ready_write >= 0) {
+        (void)close(ready_write);
+    }
+    if (rc < 0 && ready_read >= 0) {
+        (void)close(ready_read);
+        ready_read = -1;
+    }
     if (rc < 0) {
         close_notify(idx);
+        close_ready(idx);
     }
     if (stage != Stage::Main) {
         // faro_spawn always records its child in svc.pid.  Auxiliary commands
@@ -381,6 +419,20 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
                 su.socket_conn_fd = -1;
                 su.socket_spawn_pending = false;
             }
+        }
+    }
+    if (rc >= 0 && ready_read >= 0) {
+        detail::ReadyTag *tag = new detail::ReadyTag{this, u.id};
+
+        u.ready_fd = ready_read;
+        u.ready_tag = tag;
+        if (faro_loop_add_fd(loop_, ready_read, FARO_EV_READ, detail::ready_cb, tag) < 0) {
+            (void)close(ready_read);
+            u.ready_fd = -1;
+            delete tag;
+            u.ready_tag = nullptr;
+            fail_start(idx, "cannot watch ready-notification pipe");
+            return -1;
         }
     }
     children_[pid] = ChildInfo{idx, stage};
@@ -419,8 +471,12 @@ void Manager::spawn_next(int idx)
         if (u.file.spec.type == SvcType::Notify) {
             u.svc.state = FARO_STARTING;
         } else if (u.svc.type == FARO_TYPE_PROCESS) {
-            u.svc.state = FARO_STARTED;
-            spawn_post(idx);
+            if (u.ready_fd >= 0) {
+                u.svc.state = FARO_STARTING;
+            } else {
+                u.svc.state = FARO_STARTED;
+                spawn_post(idx);
+            }
         } else if (u.svc.type == FARO_TYPE_BGPROCESS) {
             /* Wait for the launcher to exit and the pid-file to name the daemon. */
             u.svc.state = FARO_STARTING;
@@ -532,6 +588,7 @@ void Manager::finalize_bgprocess(int idx, int status)
     u.main_status = status;
     cancel_start_timer(idx);
     close_notify(idx);
+        close_ready(idx);
     if (!detail::success_status(status)) {
         fail_start(idx, "bgprocess launcher exited with status " + std::to_string(status));
         return;
@@ -598,6 +655,7 @@ int Manager::start_unit(int idx)
         return 0;
     }
     close_notify(idx);
+        close_ready(idx);
     cancel_bg_poll(idx);
     u.smooth_restarting = false;
     u.start_times.push_back(faro_now_ns());
@@ -768,6 +826,7 @@ void Manager::fail_start(int idx, const std::string &why)
     cancel_stop_timer(idx);
     cancel_start_timer(idx);
     close_notify(idx);
+        close_ready(idx);
     note("ERR", "unit " + std::string(u.svc.name) + " failed to start: " + why);
     if (boot_failure_.empty()) {
         if (u.file.kind == UnitKind::Mount && mount_is_emergency(u.file.mount)) {
@@ -930,6 +989,7 @@ void Manager::release_stopped(int idx, int status)
     u.stage = Stage::None;
     cancel_start_timer(idx);
     close_notify(idx);
+        close_ready(idx);
     u.svc.state = FARO_STOPPED;
     u.svc.failed = 0;
     u.svc.last_status = status;
@@ -940,6 +1000,20 @@ void Manager::release_stopped(int idx, int status)
     cancel_stop_timer(idx);
     if (u.restart_after_stop) {
         u.restart_after_stop = false;
+        for (const auto &prep_name : u.file.spec.prepared_names) {
+            int prep = index_of(prep_name);
+
+            if (prep < 0 || prep == idx) {
+                continue;
+            }
+            Unit &p = units_[static_cast<size_t>(prep)];
+
+            if (p.svc.state == FARO_STOPPED) {
+                p.completed_one_shot = false;
+                p.svc.target = FARO_STARTED;
+                (void)start_unit(prep);
+            }
+        }
         u.svc.target = FARO_STARTED;
         (void)start_unit(idx);
         advance();
@@ -1073,7 +1147,18 @@ void Manager::stop_unit(int idx)
         return;
     }
     u.svc.target = FARO_STOPPED;
-    if (u.svc.state == FARO_STARTED) {
+    if (u.svc.state == FARO_STARTING) {
+        int sig = u.file.spec.start_interruptible ? SIGINT : stop_signal_of(u);
+        int group = u.file.spec.signal_process_only ? 0 : 1;
+
+        if (u.svc.pid > 0) {
+            (void)faro_signal_service_mode(u.svc.pid, sig, group);
+        }
+        if (u.aux_pid > 0) {
+            (void)faro_signal_service_mode(u.aux_pid, sig, group);
+        }
+        u.svc.state = FARO_STOPPING;
+    } else if (u.svc.state == FARO_STARTED) {
         u.svc.state = FARO_STOPPING;
     }
 
@@ -1196,11 +1281,13 @@ void Manager::handle_child(pid_t pid, int status)
     if (u.file.spec.type == SvcType::Notify && stage == Stage::Main &&
         u.svc.state == FARO_STARTING) {
         close_notify(idx);
+        close_ready(idx);
         fail_start(idx, "main exited before READY=1");
         return;
     }
     if (stage == Stage::Main) {
         close_notify(idx);
+        close_ready(idx);
     }
     if (stage == Stage::Pre) {
         if (!ok) {

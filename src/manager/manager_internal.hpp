@@ -12,6 +12,11 @@
 namespace faro {
 namespace detail {
 
+struct ReadyTag {
+    Manager *mgr = nullptr;
+    uint64_t unit_id = 0;
+};
+
 struct NotifyTag {
     Manager *mgr = nullptr;
     uint64_t unit_id = 0;
@@ -46,6 +51,7 @@ void timer_unit_cb(void *user);
 void socket_cb(int fd, unsigned revents, void *user);
 void child_cb(pid_t pid, int status, void *user);
 void notify_cb(int fd, unsigned revents, void *user);
+void ready_cb(int fd, unsigned revents, void *user);
 void watchdog_cb(void *user);
 void bg_poll_cb(void *user);
 

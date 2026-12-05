@@ -149,8 +149,9 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `env-file =` | supported, repeatable |
 | `depends-on =` | hard dependency: pulled in and waited for; a failed dependency fails the dependent |
 | `waits-for =` | pulled in and waited until its start finishes; failure does not block |
-| `waits-for.d =`, `depends-on.d =` | directory of unit links expanded into `waits-for` / `depends-on` |
+| `waits-for.d =`, `depends-on.d =`, `depends-ms.d =` | directory of unit links expanded into `waits-for` / `depends-on` / `depends-ms` |
 | `depends-ms =` | must reach `STARTED`; failure fails the dependent |
+| `prepared-by =` | preparation units run before the service; restarting the service stops and reruns them |
 | `after =`, `before =` | activation ordering only |
 | `restart = yes\|no\|on-failure` | mapped to `always` / `no` / `on-failure` |
 | `restart-delay =` | supported |
@@ -162,9 +163,12 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `run-in-cgroup =` | supported; joins an existing cgroup v2 leaf, never creates or limits one |
 | `pid-file =` | required for `bgprocess` |
 | `chain-to =`, `always-chain =` | supported |
-| `options =` | accepted as a hint, no effect |
-| `rlimit-*` | supported: `soft[:hard]`, a number or `unlimited`; applied after dropping privileges |
-| `log-type =`, `log-file =` | accepted; faro always writes plain text to `<log-dir>/<unit>.log` |
+| `ready-notification = pipefd:N\|pipevar:NAME` | child writes one byte to signal readiness; otherwise the service stays `STARTING` |
+| `options =` | parsed flags: `starts-rwfs`, `starts-log`, `runs-on-console`, `starts-on-console`, `shares-console`, `pass-cs-fd`, `start-interruptible`, `skippable`, `signal-process-only`, `kill-all-on-stop`, `no-new-privs`, `unmask-intr`, `always-chain` |
+| `rlimit-*` | supported: `soft[:hard]`, a number or `unlimited`; applied after dropping privileges; `rlimit-addrspace` aliases `rlimit-as` |
+| `oom-score-adj =` | supported (`-1000..1000`) |
+| `log-type = none\|file`, `logfile =`, `logfile-uid =`, `logfile-gid =`, `logfile-permissions =` | supported; default `<log-dir>/<unit>.log`, mode 0640 |
+| `consumer-of =` | recognised; unit still logs to its own file |
 
 ### Faro extension keys
 
@@ -419,7 +423,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.W.TIMER.PERSISTENT` | warning | `faro-persistent` without a calendar trigger |
 | `FARO.W.UNIT.NOT_IN_M0` | warning | known dinit directive, later milestone |
 | `FARO.W.UNIT.DEPDIR` | warning | dependency directory is unreadable or empty path |
-| `FARO.W.UNIT.READY_PIPE` | warning | `ready-notification = pipefd:N` is not implemented |
+| `FARO.E.UNIT.READY_PIPE` | error | `ready-notification` is not `pipefd:N` or `pipevar:NAME` |
 | `FARO.W.UNIT.SECTION` | warning | unknown section |
 
 `check` is read-only. `fix` is proposed but not implemented; it must never

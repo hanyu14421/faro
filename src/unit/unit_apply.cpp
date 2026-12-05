@@ -139,6 +139,56 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                 add_dependency_dir(uf, e.line, key, e.value, uf.spec.wants_names);
             } else if (key == "RequiresD") {
                 add_dependency_dir(uf, e.line, key, e.value, uf.spec.requires_names);
+            } else if (key == "PreparedBy") {
+                for (const auto &n : split_list(e.value)) {
+                    std::string dep = strip_unit_suffix(n);
+                    uf.spec.prepared_names.push_back(dep);
+                    if (std::find(uf.spec.requires_names.begin(),
+                                  uf.spec.requires_names.end(),
+                                  dep) == uf.spec.requires_names.end()) {
+                        uf.spec.requires_names.push_back(dep);
+                    }
+                }
+            } else if (key == "MilestonesD") {
+                add_dependency_dir(uf, e.line, key, e.value, uf.spec.milestones_names);
+            } else if (key == "consumer-of") {
+                uf.spec.consumer_of = strip_unit_suffix(e.value);
+                add_diag(uf, Severity::Warning, "FARO.W.UNIT.LOG", e.line, key,
+                         "consumer-of is recognised but the unit still logs to its own file");
+            } else if (key == "Options") {
+                for (const auto &opt : split_list(e.value)) {
+                    std::string o = opt;
+                    if (o == "starts-rwfs") {
+                        uf.spec.starts_rwfs = true;
+                    } else if (o == "starts-log") {
+                        uf.spec.starts_log = true;
+                    } else if (o == "runs-on-console") {
+                        uf.spec.runs_on_console = true;
+                    } else if (o == "starts-on-console") {
+                        uf.spec.starts_on_console = true;
+                    } else if (o == "shares-console") {
+                        uf.spec.shares_console = true;
+                    } else if (o == "pass-cs-fd") {
+                        uf.spec.pass_cs_fd = true;
+                    } else if (o == "start-interruptible") {
+                        uf.spec.start_interruptible = true;
+                    } else if (o == "skippable") {
+                        uf.spec.skippable = true;
+                    } else if (o == "signal-process-only") {
+                        uf.spec.signal_process_only = true;
+                    } else if (o == "kill-all-on-stop") {
+                        uf.spec.kill_all_on_stop = true;
+                    } else if (o == "no-new-privs") {
+                        uf.spec.no_new_privs = true;
+                    } else if (o == "unmask-intr") {
+                        uf.spec.unmask_intr = true;
+                    } else if (o == "always-chain") {
+                        uf.spec.always_chain = true;
+                    } else {
+                        add_diag(uf, Severity::Warning, "FARO.W.UNIT.OPTIONS", e.line, key,
+                                 "unknown dinit option: " + o);
+                    }
+                }
             } else if (key == "Milestones") {
                 for (const auto &n : split_list(e.value)) {
                     uf.spec.milestones_names.push_back(strip_unit_suffix(n));

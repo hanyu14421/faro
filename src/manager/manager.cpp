@@ -244,7 +244,10 @@ bool Manager::load(std::string &err)
                           : u.file.spec.type == SvcType::BgProcess ? FARO_TYPE_BGPROCESS
                           : u.file.spec.type == SvcType::Triggered ? FARO_TYPE_TRIGGERED
                                                                    : FARO_TYPE_PROCESS);
-        u.log_path = log_dir_ + "/" + (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log";
+        u.log_path = u.file.spec.logfile.empty()
+                        ? log_dir_ + "/" +
+                              (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log"
+                        : u.file.spec.logfile;
         units_.push_back(std::move(u));
     }
 
@@ -345,7 +348,10 @@ bool Manager::reload(std::string &err)
             u.completed_one_shot = false;
         }
         (void)previous_type;
-        u.log_path = log_dir_ + "/" + (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log";
+        u.log_path = u.file.spec.logfile.empty()
+                        ? log_dir_ + "/" +
+                              (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log"
+                        : u.file.spec.logfile;
         units_.push_back(std::move(u));
     }
 
@@ -639,9 +645,33 @@ int Manager::restart_service(const std::string &name, std::string &err)
     }
     units_[idx].restart_after_stop = true;
     units_[idx].auto_pulled = false;
+    /* dinit prepared-by: restarting the dependent also restarts its
+     * preparation service.  Stopping it here makes the activation pass that
+     * follows restart it before the dependent comes back. */
+    for (const auto &prep_name : units_[idx].file.spec.prepared_names) {
+        int prep = index_of(prep_name);
+
+        if (prep >= 0 && prep != idx) {
+            stop_unit(prep);
+        }
+    }
     stop_unit(idx);
     if (units_[idx].svc.state == FARO_STOPPED) {
         units_[idx].restart_after_stop = false;
+        for (const auto &prep_name : units_[idx].file.spec.prepared_names) {
+            int prep = index_of(prep_name);
+
+            if (prep < 0 || prep == idx) {
+                continue;
+            }
+            Unit &p = units_[static_cast<size_t>(prep)];
+
+            if (p.svc.state == FARO_STOPPED) {
+                p.completed_one_shot = false;
+                p.svc.target = FARO_STARTED;
+                (void)start_unit(prep);
+            }
+        }
         units_[idx].svc.target = FARO_STARTED;
         (void)start_unit(idx);
         advance();
@@ -661,7 +691,8 @@ int Manager::signal_unit(const std::string &name, int signo, std::string &err)
         err = "unit is not running: " + name;
         return -1;
     }
-    if (faro_signal_service(units_[idx].svc.pid, signo) < 0) {
+    if (faro_signal_service_mode(units_[idx].svc.pid, signo,
+                                 units_[idx].file.spec.signal_process_only ? 0 : 1) < 0) {
         err = "cannot signal unit: " + name;
         return -1;
     }
@@ -835,18 +866,25 @@ void Manager::advance()
             bool broken = false;
             bool deps_ready = true;
             for (int dep : u.reqs) {
-                if (units_[static_cast<size_t>(dep)].svc.state != FARO_STARTED) {
+                Unit &d = units_[static_cast<size_t>(dep)];
+
+                if (d.svc.state != FARO_STARTED && !d.completed_one_shot) {
                     deps_ready = false;
                 }
             }
             for (int dep : u.milestones) {
-                if (units_[static_cast<size_t>(dep)].svc.state != FARO_STARTED) {
+                Unit &d = units_[static_cast<size_t>(dep)];
+
+                if (d.svc.state != FARO_STARTED && !d.completed_one_shot) {
                     deps_ready = false;
                 }
             }
             for (int dep : u.reqs) {
                 Unit &d = units_[static_cast<size_t>(dep)];
 
+                if (d.completed_one_shot) {
+                    continue;
+                }
                 if (d.svc.state != FARO_STARTED) {
                     if (d.svc.failed != 0) {
                         broken = true;
@@ -890,6 +928,9 @@ void Manager::advance()
                 Unit &d = units_[static_cast<size_t>(dep)];
 
                 /* dinit depends-ms: must start successfully before we do. */
+                if (d.completed_one_shot) {
+                    continue;
+                }
                 if (d.svc.state != FARO_STARTED) {
                     if (d.svc.failed != 0) {
                         broken = true;

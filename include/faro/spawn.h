@@ -26,6 +26,12 @@ struct faro_spawn_spec {
     char *const *argv;         /* NULL-terminated, argv[0] required */
     const char *cwd;           /* NULL = inherit */
     const char *log_path;      /* NULL = inherit stdout/stderr */
+    int log_mode;              /* -1 = default 0640 */
+    int log_uid;               /* -1 = unchanged */
+    int log_gid;               /* -1 = unchanged */
+    int no_new_privs;          /* 1 = set PR_SET_NO_NEW_PRIVS */
+    int oom_score_adj;         /* 0 = leave unchanged */
+    int log_discard;           /* 1 = send stdout/stderr to /dev/null */
     const char *cgroup_path;   /* NULL = no placement (M0: unused) */
     char *const *envp;         /* NULL = inherit environ */
     int uid;                   /* -1 = unchanged */
@@ -38,6 +44,13 @@ struct faro_spawn_spec {
      * child. The caller supplies LISTEN_FDS / LISTEN_FDNAMES. */
     int listen_fd_count;
     int listen_fds[4];
+    /* Dinit ready-notification: the child writes one byte to this pipe when
+     * it is ready.  pipefd >= 0 selects the child fd number; pipevar names an
+     * environment variable that receives an arbitrarily chosen fd. */
+    int ready_pipe_fd;
+    int ready_pipe_read_fd;
+    int ready_pipe_write_fd;
+    const char *ready_pipe_var;
 };
 
 /* Forks and execs the service. The child gets its own process group, resets
@@ -48,6 +61,7 @@ int faro_spawn(struct faro_service *svc, const struct faro_spawn_spec *spec,
 
 /* Sends the stop signal to the service process group. */
 int faro_signal_service(pid_t pid, int signo);
+int faro_signal_service_mode(pid_t pid, int signo, int group);
 
 #ifdef __cplusplus
 }

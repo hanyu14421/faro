@@ -124,6 +124,7 @@ struct ServiceSpec {
     std::vector<std::string> requires_mounts_for;
     std::vector<std::string> wants_names;      // dinit waits-for
     std::vector<std::string> milestones_names; // dinit depends-ms
+    std::vector<std::string> prepared_names;   // dinit prepared-by
     std::vector<std::string> after_names;
     std::vector<std::string> before_names;
 
@@ -154,8 +155,29 @@ struct ServiceSpec {
 
     std::string cgroup_path;
     std::string pid_file;
+    std::string logfile;
+    int logfile_uid = -1;
+    int logfile_gid = -1;
+    int logfile_mode = -1;
+    bool log_none = false;
+    int ready_pipe_fd = -1;      // dinit ready-notification = pipefd:N
+    std::string ready_pipe_var;  // dinit ready-notification = pipevar:NAME
     std::string chain_to;
     bool always_chain = false;
+    bool starts_rwfs = false;
+    bool starts_log = false;
+    bool runs_on_console = false;
+    bool starts_on_console = false;
+    bool shares_console = false;
+    bool pass_cs_fd = false;
+    bool start_interruptible = false;
+    bool skippable = false;
+    bool signal_process_only = false;
+    bool kill_all_on_stop = false;
+    bool no_new_privs = false;
+    bool unmask_intr = false;
+    int oom_score_adj = 0;
+    std::string consumer_of;
     std::string install_wanted_by;
 };
 

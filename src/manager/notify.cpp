@@ -1,6 +1,7 @@
 // Faro — readiness notification and watchdog (no libsystemd dependency).
 // SPDX-License-Identifier: MIT
 #include <cerrno>
+#include <fcntl.h>
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
@@ -67,6 +68,17 @@ std::string field_value(const std::string &line, size_t eq)
 }  // namespace
 
 namespace detail {
+
+void ready_cb(int fd, unsigned revents, void *user)
+{
+    ReadyTag *tag = static_cast<ReadyTag *>(user);
+
+    (void)fd;
+    if ((revents & (FARO_EV_READ | FARO_EV_HUP | FARO_EV_ERROR)) == 0) {
+        return;
+    }
+    tag->mgr->handle_ready(tag->unit_id);
+}
 
 void notify_cb(int fd, unsigned revents, void *user)
 {
@@ -143,6 +155,55 @@ int Manager::open_notify(int idx)
     u.notify_status.clear();
     u.notify_reloading = false;
     return 0;
+}
+
+void Manager::close_ready(int idx)
+{
+    Unit &u = units_[idx];
+
+    if (u.ready_fd < 0) {
+        return;
+    }
+    (void)faro_loop_del_fd(loop_, u.ready_fd);
+    (void)close(u.ready_fd);
+    u.ready_fd = -1;
+    delete static_cast<detail::ReadyTag *>(u.ready_tag);
+    u.ready_tag = nullptr;
+}
+
+void Manager::handle_ready(uint64_t unit_id)
+{
+    int idx = index_of_id(unit_id);
+
+    if (idx < 0) {
+        return;
+    }
+    Unit &u = units_[idx];
+
+    if (u.ready_fd < 0 || u.svc.state != FARO_STARTING) {
+        close_ready(idx);
+        return;
+    }
+    char buf[64];
+    ssize_t n = read(u.ready_fd, buf, sizeof(buf));
+
+    if (n > 0) {
+        close_ready(idx);
+        u.svc.state = FARO_STARTED;
+        u.svc.failed = 0;
+        spawn_post(idx);
+        return;
+    }
+    if (n == 0) {
+        close_ready(idx);
+        fail_start(idx, "ready-notification pipe closed without a byte");
+        return;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        return;
+    }
+    close_ready(idx);
+    fail_start(idx, "cannot read ready-notification pipe");
 }
 
 void Manager::close_notify(int idx)

@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -95,17 +96,52 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
         (void)setpriority(PRIO_PROCESS, 0, spec->nice_value);
     }
 
+    if (spec->log_path == NULL && spec->log_discard != 0) {
+        int nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+
+        if (nullfd >= 0) {
+            (void)dup2(nullfd, STDOUT_FILENO);
+            (void)dup2(nullfd, STDERR_FILENO);
+            close(nullfd);
+        }
+    }
     if (spec->log_path != NULL) {
         int fd = open(spec->log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
 
         if (fd < 0) {
             child_fail(status_fd, 126, errno);
         }
+        if (spec->log_mode >= 0) {
+            (void)fchmod(fd, (mode_t)spec->log_mode);
+        }
+        if (spec->log_uid >= 0 || spec->log_gid >= 0) {
+            (void)fchown(fd, (uid_t)spec->log_uid, (gid_t)spec->log_gid);
+        }
         if (dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0) {
             child_fail(status_fd, 126, errno);
         }
         if (fd > STDERR_FILENO) {
             (void)close(fd);
+        }
+    }
+
+    if (spec->oom_score_adj != 0) {
+        char adjbuf[32];
+        int adjfd;
+        int n = snprintf(adjbuf, sizeof(adjbuf), "%d", spec->oom_score_adj);
+
+        adjfd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+        if (adjfd >= 0) {
+            if (n > 0) {
+                (void)write(adjfd, adjbuf, (size_t)n);
+            }
+            close(adjfd);
+        }
+    }
+
+    if (spec->no_new_privs != 0) {
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+            child_fail(status_fd, 126, errno);
         }
     }
 
@@ -157,9 +193,32 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
     {
         char *const *argv = spec->argv;
         char *const *envp = (spec->envp != NULL) ? spec->envp : environ;
-        char *env_buf[258];
+        char *env_buf[260];
         char listen_pid[64];
+        char ready_env[160];
+        int ready_fd = -1;
         int env_n = 0;
+
+        if (spec->ready_pipe_read_fd >= 0) {
+            (void)close(spec->ready_pipe_read_fd);
+        }
+        if (spec->ready_pipe_write_fd >= 0) {
+            ready_fd = spec->ready_pipe_write_fd;
+
+            if (spec->ready_pipe_fd >= 0) {
+                if (ready_fd != spec->ready_pipe_fd &&
+                    dup2(ready_fd, spec->ready_pipe_fd) < 0) {
+                    child_fail(status_fd, 126, errno);
+                }
+                ready_fd = spec->ready_pipe_fd;
+            } else {
+                int flags = fcntl(ready_fd, F_GETFD);
+
+                if (flags < 0 || fcntl(ready_fd, F_SETFD, flags & ~FD_CLOEXEC) < 0) {
+                    child_fail(status_fd, 126, errno);
+                }
+            }
+        }
 
         for (int i = 0; i < spec->listen_fd_count; i++) {
             int target = 3 + i;
@@ -174,13 +233,23 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
                 (void)close(spec->listen_fds[i]);
             }
         }
-        if (spec->listen_fd_count > 0) {
+        if (spec->listen_fd_count > 0 || (ready_fd >= 0 && spec->ready_pipe_var != NULL &&
+                                          spec->ready_pipe_var[0] != '\0')) {
             while (envp[env_n] != NULL && env_n < 255) {
                 env_buf[env_n] = envp[env_n];
                 env_n++;
             }
-            (void)snprintf(listen_pid, sizeof(listen_pid), "LISTEN_PID=%ld", (long)getpid());
-            env_buf[env_n++] = listen_pid;
+            if (spec->listen_fd_count > 0) {
+                (void)snprintf(listen_pid, sizeof(listen_pid), "LISTEN_PID=%ld",
+                               (long)getpid());
+                env_buf[env_n++] = listen_pid;
+            }
+            if (ready_fd >= 0 && spec->ready_pipe_var != NULL &&
+                spec->ready_pipe_var[0] != '\0') {
+                (void)snprintf(ready_env, sizeof(ready_env), "%s=%d",
+                               spec->ready_pipe_var, ready_fd);
+                env_buf[env_n++] = ready_env;
+            }
             env_buf[env_n] = NULL;
             envp = env_buf;
         }
@@ -258,11 +327,16 @@ int faro_spawn(struct faro_service *svc, const struct faro_spawn_spec *spec,
 
 int faro_signal_service(pid_t pid, int signo)
 {
+    return faro_signal_service_mode(pid, signo, 1);
+}
+
+int faro_signal_service_mode(pid_t pid, int signo, int group)
+{
     if (pid <= 0) {
         return -EINVAL;
     }
-    /* The child leads its own process group; signal the group. */
-    if (kill(-pid, signo) == 0) {
+    /* The child leads its own process group; signal the group by default. */
+    if (group != 0 && kill(-pid, signo) == 0) {
         return 0;
     }
     if (kill(pid, signo) == 0) {

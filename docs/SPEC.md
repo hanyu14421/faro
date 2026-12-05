@@ -37,6 +37,12 @@ operation id, no cancel API (M0: `cancel` is intentionally absent).
 | `triggered` | target that stays `STARTING` until `faro-ctl trigger UNIT` is issued |
 | `internal` | a target: no process, no `command` |
 
+A `triggered` target is one-shot per activation: `trigger` moves it to
+`STARTED`; `untrigger`, an explicit stop, `release`, or a dependency cascade
+back to `STOPPED` clears the latch. A later `start` therefore returns to
+`STARTING` and waits for a new `trigger`. Reloading a stopped unit whose type
+changed also clears the latch.
+
 `chain-to` starts another unit when this unit exits successfully without a restart.
 `always-chain` does so even after a failed exit. `pid-file` is required for
 `bgprocess`.

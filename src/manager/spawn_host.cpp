@@ -438,6 +438,13 @@ int Manager::start_unit(int idx)
 {
     Unit &u = units_[idx];
 
+    if (u.file.kind == UnitKind::Target) {
+        u.svc.state = FARO_STARTED;
+        u.svc.target = FARO_STARTED;
+        u.svc.failed = 0;
+        u.stage = Stage::None;
+        return 0;
+    }
     if (u.file.kind == UnitKind::Timer) {
         return start_timer(idx);
     }
@@ -761,6 +768,13 @@ void Manager::stop_unit(int idx)
 {
     Unit &u = units_[idx];
 
+    if (u.file.kind == UnitKind::Target) {
+        u.svc.target = FARO_STOPPED;
+        u.svc.state = FARO_STOPPED;
+        u.svc.failed = 0;
+        u.stage = Stage::None;
+        return;
+    }
     if (u.file.kind == UnitKind::Timer) {
         stop_timer(idx);
         return;

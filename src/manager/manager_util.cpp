@@ -168,7 +168,8 @@ std::vector<std::string> collect_units(const std::string &dir, std::error_code &
 
         if ((name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0) ||
             (name.size() > 6 && name.compare(name.size() - 6, 6, ".timer") == 0) ||
-            (name.size() > 7 && name.compare(name.size() - 7, 7, ".socket") == 0)) {
+            (name.size() > 7 && name.compare(name.size() - 7, 7, ".socket") == 0) ||
+            (name.size() > 7 && name.compare(name.size() - 7, 7, ".target") == 0)) {
             paths.push_back(entry.path().string());
         }
     }

@@ -20,7 +20,7 @@ bool make_directory(const std::string &path)
     return !ec;
 }
 
-const char *k_kinds[] = {".service", ".timer"};
+const char *k_kinds[] = {".service", ".timer", ".target"};
 
 std::string link_name(const std::string &dir, const std::string &unit_file_name)
 {

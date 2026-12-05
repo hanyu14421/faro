@@ -238,6 +238,8 @@ const char *kind_name(UnitKind kind)
         return "timer";
     case UnitKind::Socket:
         return "socket";
+    case UnitKind::Target:
+        return "target";
     case UnitKind::Service:
         break;
     }
@@ -251,6 +253,8 @@ const char *kind_suffix(UnitKind kind)
         return ".timer";
     case UnitKind::Socket:
         return ".socket";
+    case UnitKind::Target:
+        return ".target";
     case UnitKind::Service:
         break;
     }
@@ -326,6 +330,8 @@ UnitFile parse_unit_file(const std::string &path)
         uf.kind = UnitKind::Timer;
     } else if (ends_with(base_name(path), ".socket")) {
         uf.kind = UnitKind::Socket;
+    } else if (ends_with(base_name(path), ".target")) {
+        uf.kind = UnitKind::Target;
     }
 
     if (!in) {
@@ -655,7 +661,7 @@ UnitFile parse_unit_file(const std::string &path)
             continue;
         }
 
-        if (uf.kind == UnitKind::Timer && sec == "Service") {
+        if ((uf.kind == UnitKind::Timer || uf.kind == UnitKind::Target) && sec == "Service") {
             add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
                      "[Service] is not valid in a .timer unit");
             continue;
@@ -724,7 +730,7 @@ UnitFile parse_unit_file(const std::string &path)
             add_diag(uf, Severity::Error, "FARO.E.SOCKET.EXEC", 0, "ExecStart",
                      "ExecStart= is not valid in a .socket unit; put it in the service");
         }
-    } else if (uf.spec.exec_start.empty()) {
+    } else if (uf.kind == UnitKind::Service && uf.spec.exec_start.empty()) {
         add_diag(uf, Severity::Error, "FARO.E.UNIT.EXEC", 0, "ExecStart",
                  "ExecStart= is required for this service type");
     }

@@ -100,9 +100,11 @@ int Manager::index_of(const std::string &name) const
     bool want_timer = name.size() > 6 && name.compare(name.size() - 6, 6, ".timer") == 0;
     bool want_socket = name.size() > 7 && name.compare(name.size() - 7, 7, ".socket") == 0;
     bool want_service = name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0;
+    bool want_target = name.size() > 7 && name.compare(name.size() - 7, 7, ".target") == 0;
     int service = -1;
     int timer = -1;
     int sock = -1;
+    int target = -1;
 
     for (size_t i = 0; i < units_.size(); i++) {
         if (units_[i].file.name != norm) {
@@ -122,9 +124,19 @@ int Manager::index_of(const std::string &name) const
             if (sock < 0) {
                 sock = static_cast<int>(i);
             }
+        } else if (units_[i].file.kind == UnitKind::Target) {
+            if (want_target) {
+                return static_cast<int>(i);
+            }
+            if (target < 0) {
+                target = static_cast<int>(i);
+            }
         } else if (service < 0) {
             service = static_cast<int>(i);
         }
+    }
+    if (want_target && target >= 0) {
+        return target;
     }
     if (want_service && service >= 0) {
         return service;

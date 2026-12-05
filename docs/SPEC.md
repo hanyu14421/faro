@@ -38,6 +38,12 @@ operation id, no cancel API (M0: `cancel` is intentionally absent).
 Not supported, by decision: `dbus`, `idle`, `forking`. `bgprocess`/`PIDFile` are
 recognised directives but not implemented.
 
+Unit kinds are `.service`, `.timer`, `.socket` and `.target`. A target has no
+process and no `[Service]` section: starting it pulls its `Requires=`/`Wants=`
+in dependency order, then marks the target `STARTED`; stopping it only changes
+the target to `STOPPED`, leaving already-started services alone. Targets can be
+enabled/masked like services.
+
 `ExecStartPre=` runs before the main command and must exit 0; a failure does not
 repeat that command, but the whole start may be retried by `Restart=`.
 `ExecStartPost=` runs after the main command is spawned; a failure fails the start.

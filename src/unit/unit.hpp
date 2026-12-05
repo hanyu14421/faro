@@ -24,7 +24,7 @@ enum class NotifyAccess { Main, All };
 enum class RestartPolicy { No, OnFailure, Always, OnSuccess, OnAbnormal, OnAbort };
 enum class FailureConditions { None, ProcessStops, ProcessFails };
 enum class KillMode { ControlGroup, Mixed, Process };
-enum class UnitKind { Service, Timer, Socket };
+enum class UnitKind { Service, Timer, Socket, Target };
 
 struct TimerSpec {
     double on_boot_sec = -1;          // seconds since manager start, one-shot

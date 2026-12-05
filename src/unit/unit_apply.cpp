@@ -2,12 +2,52 @@
 // SPDX-License-Identifier: MIT
 #include "unit/unit_internal.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <filesystem>
 
 namespace faro {
 
 using namespace unit_detail;
+
+namespace {
+
+namespace fs = std::filesystem;
+
+void add_dependency_dir(UnitFile &uf, int line, const std::string &key,
+                        const std::string &path, std::vector<std::string> &out)
+{
+    if (path.empty()) {
+        add_diag(uf, Severity::Warning, "FARO.W.UNIT.DEPDIR", line, key,
+                 "dependency directory path is empty");
+        return;
+    }
+    std::error_code ec;
+    fs::directory_iterator it(path, ec);
+
+    if (ec) {
+        add_diag(uf, Severity::Warning, "FARO.W.UNIT.DEPDIR", line, key,
+                 "cannot read dependency directory " + path + ": " + ec.message());
+        return;
+    }
+    for (const auto &entry : it) {
+        if (!entry.is_regular_file(ec)) {
+            ec.clear();
+            continue;
+        }
+        std::string name = strip_unit_suffix(entry.path().filename().string());
+
+        if (name.empty()) {
+            continue;
+        }
+        if (std::find(out.begin(), out.end(), name) == out.end()) {
+            out.push_back(name);
+        }
+    }
+}
+
+}  // namespace
 
 static int rlimit_resource_for(const std::string &name)
 {
@@ -95,6 +135,10 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                 for (const auto &n : split_list(e.value)) {
                     uf.spec.wants_names.push_back(strip_unit_suffix(n));
                 }
+            } else if (key == "WantsD") {
+                add_dependency_dir(uf, e.line, key, e.value, uf.spec.wants_names);
+            } else if (key == "RequiresD") {
+                add_dependency_dir(uf, e.line, key, e.value, uf.spec.requires_names);
             } else if (key == "Milestones") {
                 for (const auto &n : split_list(e.value)) {
                     uf.spec.milestones_names.push_back(strip_unit_suffix(n));

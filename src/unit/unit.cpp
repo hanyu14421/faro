@@ -228,6 +228,10 @@ UnitFile parse_unit_file(const std::string &path)
             add(e.line, "Unit", "Requires", val);
         } else if (key == "waits-for") {
             add(e.line, "Unit", "Wants", val);
+        } else if (key == "waits-for.d") {
+            add(e.line, "Unit", "WantsD", scalar_value(val));
+        } else if (key == "depends-on.d") {
+            add(e.line, "Unit", "RequiresD", scalar_value(val));
         } else if (key == "depends-ms") {
             add(e.line, "Unit", "Milestones", val);
         } else if (key == "after") {
@@ -240,6 +244,9 @@ UnitFile parse_unit_file(const std::string &path)
             add(e.line, "Service", "ChainTo", scalar_value(val));
         } else if (key == "always-chain") {
             add(e.line, "Service", "AlwaysChain", val);
+        } else if (key == "ready-notification") {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.READY_PIPE", e.line, key,
+                     "ready-notification pipe is not implemented; start is not gated on it");
         } else if (key == "options") {
             add_diag(uf, Severity::Info, "FARO.I.UNIT.OPTIONS", e.line, key,
                      "options= is accepted as a hint and has no effect");

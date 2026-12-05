@@ -577,6 +577,10 @@ void Manager::handle_mount_timeout(uint64_t unit_id)
     }
     Unit &u = units_[idx];
 
+    /* This callback owns the timer tag; stop cancel_mount_helper() from
+     * deleting it a second time.  The timer slot has already fired. */
+    u.mount_timer = -1;
+
     /* Keep the helper pid: after SIGKILL it may still return from mount(2)
      * and leave a mounted filesystem behind.  cleanup_mount_orphan() will
      * unmount it when the child is reaped. */

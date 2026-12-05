@@ -207,7 +207,7 @@ Mount units have no process; `where=` is the mount point.
 | `faro-mount-timeout =` | seconds before the mount helper is killed (default 30; `0` disables) |
 | `faro-mount-device-wait =` | seconds the helper retries a missing `/dev/disk/by-*` link (default 5; `0` disables) |
 | `faro-mount-critical = yes` | legacy shorthand for `faro-mount-failure = emergency`; fstab accepts `faro-mount-critical` or `faro-mount-critical=yes` |
-| `faro-mount-failure =` | `emergency` fails `local-fs.target` and the boot transaction; `continue` records the failed unit but lets boot proceed. An explicit action wins over `faro-mount-critical`; fstab accepts `faro-mount-failure=emergency|continue` |
+| `faro-mount-failure =` | `emergency` fails `local-fs.target` and the boot transaction; `continue` records the failed unit but lets boot proceed. The last action wins over earlier ones and over `faro-mount-critical`; fstab accepts `faro-mount-failure=emergency|continue`; an invalid value is treated as `emergency` (fail closed) and logged as an error |
 
 `faro --fstab FILE` imports `/etc/fstab`. Each non-swap entry with an
 absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are

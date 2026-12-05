@@ -11,6 +11,7 @@
  src/manager/    manager_internal.hpp  translation-unit-private declarations
  src/manager/    control.{cpp,hpp}     Unix socket protocol
  src/manager/    report.cpp            status/list JSON, env, pin
+ src/boot/       early boot stages S0–S8 (PID 1 only)
  src/env/        host/container/cgroup detection
  src/manager/cgroup.cpp  leaf validation for placement
  src/unit/       INI reader, unit model, parser

@@ -9,6 +9,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "boot/boot.h"
+#include "env/detect.hpp"
 #include "faro/loop.h"
 #include "manager/cgroup.hpp"
 #include "manager/control.hpp"
@@ -79,7 +81,8 @@ void on_signal(int signo, void *user)
 void usage()
 {
     std::printf("usage: faro [--units DIR] [--log-dir DIR] [--socket PATH]\n"
-                "            [--environment FILE] [--shutdown-on-exit] [--supervise]\n"
+                "            [--environment FILE] [--cgroup-path PATH]\n"
+                "            [--shutdown-on-exit] [--supervise] [--early-boot]\n"
                 "            [--version]\n");
 }
 
@@ -94,6 +97,7 @@ int main(int argc, char **argv)
     std::string cgroup_path;
     bool shutdown_on_exit = false;
     bool supervise = false;
+    bool early_boot = false;
 
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
@@ -112,6 +116,8 @@ int main(int argc, char **argv)
             shutdown_on_exit = true;
         } else if (arg == "--supervise") {
             supervise = true;
+        } else if (arg == "--early-boot") {
+            early_boot = true;
         } else if (arg == "--version") {
             std::printf("faro 0.1.0\n");
             return 0;
@@ -122,6 +128,23 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "faro: unknown argument: %s\n", arg.c_str());
             usage();
             return 2;
+        }
+    }
+
+    bool recovery = false;
+    bool verified_pid1 = false;
+    bool is_pid1 = faro_boot_is_pid1(&verified_pid1);
+
+    if ((is_pid1 && !supervise) || early_boot) {
+        char boot_err[256] = {0};
+        faro::EnvProbe probe = faro::probe_environment();
+
+        if (faro_boot_run(probe.in_container, boot_err, sizeof(boot_err)) != 0) {
+            std::fprintf(stderr, "faro: entering recovery: %s\n", boot_err);
+            recovery = true;
+        } else {
+            std::printf("faro: early boot stages complete%s\n",
+                        probe.in_container ? " (container)" : "");
         }
     }
 
@@ -169,7 +192,20 @@ int main(int argc, char **argv)
     std::printf("faro: control socket %s (proto %s)\n", socket_path.c_str(),
                 faro::Control::k_proto);
 
-    if (!mgr.start_boot(err)) {
+    if (recovery) {
+        const char *shell = "/etc/faro/emergency-shell";
+
+        if (access(shell, X_OK) == 0) {
+            pid_t pid = fork();
+
+            if (pid == 0) {
+                execl(shell, shell, static_cast<char *>(nullptr));
+                _exit(127);
+            }
+        }
+        std::fprintf(stderr, "faro: recovery mode: boot root not started, control socket "
+                             "accepts repair commands; PID 1 stays alive\n");
+    } else if (!mgr.start_boot(err)) {
         std::fprintf(stderr, "faro: %s\n", err.c_str());
     }
 

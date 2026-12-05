@@ -50,6 +50,7 @@ inc_src = include_directories('src')
 
 core_sources = files(
   'src/event/loop.c',
+  'src/boot/boot.c',
   'src/event/reap.c',
   'src/core/service.c',
   'src/core/spawn.c',

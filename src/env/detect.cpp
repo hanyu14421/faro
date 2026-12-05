@@ -45,6 +45,19 @@ std::string trim_copy(const std::string &s)
 
 EnvProbe probe_container(EnvProbe p)
 {
+    /* WSL first, like systemd: the Microsoft-patched kernel is authoritative
+     * even when the distribution also ships a $container or /run/systemd/
+     * container hint. See Microsoft/WSL#423 — the osrelease string is the
+     * officially supported detection method. */
+    std::string osrelease;
+
+    if (read_first_line("/proc/sys/kernel/osrelease", osrelease) && looks_like_wsl(osrelease)) {
+        p.in_container = true;
+        p.container_kind = "wsl";
+        p.container_evidence = "/proc/sys/kernel/osrelease";
+        return p;
+    }
+
     const char *env_container = std::getenv("container");
 
     if (env_container != nullptr && env_container[0] != '\0') {
@@ -113,6 +126,13 @@ int probe_cgroup_version(std::string &evidence)
 
 }  // namespace
 
+bool looks_like_wsl(const std::string &osrelease)
+{
+    return osrelease.find("Microsoft") != std::string::npos ||
+           osrelease.find("WSL") != std::string::npos;
+}
+
+
 EnvProbe probe_environment()
 {
     EnvProbe p;
@@ -127,7 +147,7 @@ EnvProbe probe_environment()
             p.pid1_evidence = "getpid()==1, /proc/1/comm mismatch";
         }
     } else {
-        p.pid1_evidence = "getpid()!=" + std::to_string(getpid());
+        p.pid1_evidence = "pid " + std::to_string(getpid()) + " != 1";
     }
 
     p = probe_container(p);

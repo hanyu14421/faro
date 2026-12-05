@@ -16,6 +16,10 @@ struct EnvProbe {
     std::string cgroup_evidence;
 };
 
+/* True when the kernel release string names a Microsoft/WSL kernel. Kept
+ * pure so it can be tested without a WSL host. */
+bool looks_like_wsl(const std::string &osrelease);
+
 EnvProbe probe_environment();
 
 }  // namespace faro

@@ -197,10 +197,14 @@ or the administrator, not to PID 1 (see dinit's position).
 The manager must know what kind of world it booted into:
 
 1. PID 1? `getpid() == 1` and `/proc/1/comm` matches our own name.
-2. Container? in order: `$container`, `/run/systemd/container`,
+2. WSL? `/proc/sys/kernel/osrelease` containing `Microsoft` or `WSL`
+   (the method Microsoft documents, and what systemd uses). Checked before
+   every other container hint, so WSL wins over a distribution-supplied
+   `$container`; kind is `wsl`.
+3. Container? in order: `$container`, `/run/systemd/container`,
    `/run/.containerenv`, `/.dockerenv`, `/proc/1/cgroup` non-root entries,
    cgroup namespace (a cgroup path with `/` beyond the root slice).
-3. cgroup version: presence of `/sys/fs/cgroup/cgroup.controllers`.
+4. cgroup version: presence of `/sys/fs/cgroup/cgroup.controllers`.
 
 Behaviour matrix:
 

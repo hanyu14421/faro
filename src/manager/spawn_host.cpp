@@ -554,6 +554,7 @@ int Manager::start_unit(int idx)
 {
     Unit &u = units_[idx];
 
+    u.completed_one_shot = false;
     if (u.file.kind == UnitKind::Target) {
         u.svc.target = FARO_STARTED;
         u.svc.failed = 0;
@@ -691,10 +692,15 @@ void Manager::finalize_scripted(int idx)
             u.svc.state = FARO_STARTED;
             u.svc.target = FARO_STARTED;
         } else {
+            u.completed_one_shot = (u.svc.target == FARO_STARTED);
             u.svc.state = FARO_STOPPED;
             chain_after_exit(idx);
             u.svc.target = FARO_STOPPED;
             release_dependencies(idx);
+            if (u.completed_one_shot) {
+                /* Let a waiter blocked only on this one-shot continue. */
+                advance();
+            }
         }
         return;
     }

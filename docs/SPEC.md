@@ -61,6 +61,9 @@ Three relationship kinds, all names normalised by dropping `.service`:
 - `depends-on` — hard. If a required unit cannot start, the dependent fails;
   stopping the dependency also stops the dependent.
 - `waits-for` — pull in and wait until the dependency's start attempt finishes
+  A scripted unit that has already completed successfully counts as a
+  finished start; it is not pulled in again and does not keep the waiter
+  blocked.
   (success or failure); failure does not fail the dependent.
 - `depends-ms` — milestone: the dependency must reach `STARTED`; failure fails
   the dependent. A later stop does not propagate.

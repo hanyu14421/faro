@@ -834,7 +834,13 @@ void Manager::advance()
 
                 /* dinit waits-for: pull the unit in and wait until its start
                  * attempt finishes (success or failure); failure does not
-                 * block the waiter. */
+                 * block the waiter.  A scripted unit has no long-lived
+                 * process: a successful run leaves it STOPPED with a
+                 * generation, which is a completed start, not an idle unit
+                 * that must be pulled again. */
+                if (d.completed_one_shot) {
+                    continue;
+                }
                 if (u.gate_wants && !deps_ready) {
                     break;
                 }

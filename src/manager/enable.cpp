@@ -291,8 +291,8 @@ bool Manager::start_boot(std::string &err)
         /* Boot units wait for the local-fs barrier.  Mount and swap units
          * are already pulled by the barrier (or handled separately), and
          * adding a reverse edge to them would create a dependency cycle. */
-        if (local_fs >= 0 && idx != local_fs && u.file.kind != UnitKind::Mount &&
-            u.file.kind != UnitKind::Swap) {
+        if (local_fs >= 0 && idx != local_fs && !u.file.spec.before_local_fs &&
+            u.file.kind != UnitKind::Mount && u.file.kind != UnitKind::Swap) {
             bool already = false;
             for (int dep : u.reqs) {
                 if (dep == local_fs) {

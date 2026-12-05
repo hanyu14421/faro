@@ -91,7 +91,10 @@ unit to start, like dinit; `disable` removes the link but leaves a running
 service alone. Boot.d units other than mount/swap units are given
 `local-fs.target` as a hard dependency, so a critical local mount failure
 prevents them from starting; mount/swap units are already covered by the
-barrier or handled separately.
+barrier or handled separately. A boot.d service that creates devices needed
+by fstab, such as a udev implementation, should set
+`faro-before-local-fs = yes`; it is exempted from the hard barrier and every
+local fstab mount is ordered after it, avoiding a dependency cycle.
 
 `mask` creates `<units>/mask.d/<name>.service -> /dev/null`; the loader refuses
 to load masked names entirely, so they cannot be started by command, by
@@ -161,6 +164,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `faro-notify-access = main\|all` | who may send readiness messages |
 | `faro-watchdog-sec =` | missed `WATCHDOG=1` sends `SIGABRT` to the main process |
 | `faro-remain-after-exit = yes` | keep `STARTED` for `scripted` |
+| `faro-before-local-fs = yes` | boot service may start before the local-fs barrier; local fstab mounts wait for it |
 | `faro-success-exit-status =` | numeric codes and signal names |
 | `faro-restart-prevent-exit-status =`, `faro-restart-force-exit-status =` | supported |
 | `faro-kill-signal =` | initial stop signal |

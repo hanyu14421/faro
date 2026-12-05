@@ -1095,6 +1095,15 @@ int Manager::ensure_local_fs_target()
     }
 
     Unit &target = units_[static_cast<size_t>(idx)];
+    std::vector<int> early;
+    for (size_t i = 0; i < units_.size(); i++) {
+        const Unit &u = units_[i];
+
+        if (u.file.spec.before_local_fs && u.file.kind != UnitKind::Mount &&
+            u.file.kind != UnitKind::Swap && static_cast<int>(i) != idx) {
+            early.push_back(static_cast<int>(i));
+        }
+    }
     for (size_t i = 0; i < units_.size(); i++) {
         Unit &u = units_[i];
 
@@ -1122,6 +1131,18 @@ int Manager::ensure_local_fs_target()
             }
             if (!in_ms) {
                 target.milestones.push_back(static_cast<int>(i));
+            }
+        }
+        for (int dep : early) {
+            bool in_after = false;
+            for (int a : u.after) {
+                if (a == dep) {
+                    in_after = true;
+                    break;
+                }
+            }
+            if (!in_after) {
+                u.after.push_back(dep);
             }
         }
     }

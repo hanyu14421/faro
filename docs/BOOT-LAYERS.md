@@ -98,6 +98,9 @@ Per-mount policy, defaulting to the fstab intent:
   `local-fs.target`; `faro-mount-critical` entries are milestones whose
   failure fails the target and therefore blocks boot.d units. Other mount
   failures are recorded but do not block the target.
+- A boot.d device manager that fstab needs sets `faro-before-local-fs = yes`;
+  it starts before the barrier and local mounts wait for it, so the barrier
+  does not deadlock on `/dev/disk/by-*` links.
 - Planned: `MountFailureAction=emergency|continue|ignore`, default `emergency`
   for units required by `local-fs.target`, `continue` otherwise.
 - On `mount(2)` failure: record errno, retry once with `LazyUnmount` cleanup of

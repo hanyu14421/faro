@@ -115,6 +115,7 @@ struct ServiceSpec {
     double start_limit_interval_sec = 0.0;  // 0 = lifetime limit (legacy)
     int start_limit_burst = 0;              // 0 = use restart_limit
     bool remain_after_exit = false;
+    bool before_local_fs = false;      // boot service may start before local-fs barrier
     bool smooth_recovery = false;
     NotifyAccess notify_access = NotifyAccess::Main;
     int watchdog_sec = 0;

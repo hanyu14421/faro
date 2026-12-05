@@ -793,6 +793,8 @@ UnitFile parse_unit_file(const std::string &path)
             add(e.line, "Service", "WatchdogSec", val);
         } else if (key == "faro-remain-after-exit") {
             add(e.line, "Service", "RemainAfterExit", val);
+        } else if (key == "faro-before-local-fs") {
+            add(e.line, "Service", "BeforeLocalFS", val);
         } else if (key == "faro-success-exit-status") {
             add(e.line, "Service", "SuccessExitStatus", val);
         } else if (key == "faro-restart-prevent-exit-status") {
@@ -1022,6 +1024,8 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.spec.smooth_recovery = (e.value == "yes" || e.value == "true");
             } else if (key == "RemainAfterExit") {
                 uf.spec.remain_after_exit = (e.value == "yes" || e.value == "true");
+            } else if (key == "BeforeLocalFS") {
+                uf.spec.before_local_fs = (e.value == "yes" || e.value == "true");
             } else if (key == "NotifyAccess") {
                 if (e.value == "main") {
                     uf.spec.notify_access = NotifyAccess::Main;

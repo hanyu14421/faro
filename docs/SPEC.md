@@ -156,7 +156,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `pid-file =` | required for `bgprocess` |
 | `chain-to =`, `always-chain =` | supported |
 | `options =` | accepted as a hint, no effect |
-| `rlimit-*` | recognised, not applied yet |
+| `rlimit-*` | supported: `soft[:hard]`, a number or `unlimited`; applied after dropping privileges |
 | `log-type =`, `log-file =` | accepted; faro always writes plain text to `<log-dir>/<unit>.log` |
 
 ### Faro extension keys
@@ -398,6 +398,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SOCKET.GROUP` | error | `faro-socket-group` cannot be resolved |
 | `FARO.E.UNIT.CONDITION` | error | `failure-conditions =` not one of none/process-stops/process-fails |
 | `FARO.E.UNIT.NICE` | error | `nice` outside -20..19 |
+| `FARO.E.UNIT.RLIMIT` | error | unknown rlimit resource, bad value, or soft > hard |
 | `FARO.E.UNIT.NOTIFYACCESS` | error | `faro-notify-access` not `main` or `all` |
 | `FARO.W.UNIT.WATCHDOG` | warning | `faro-watchdog-sec` on a non-notify service |
 | `FARO.E.UNIT.KILLMODE` | error | unknown `faro-kill-mode` |

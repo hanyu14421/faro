@@ -153,6 +153,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `faro-exec-start-post =` | runs after the main command starts; failure fails the start |
 | `faro-exec-reload =` | run by `faro-ctl reload UNIT` without changing state |
 | `faro-exec-stop-post =` | runs after stop, before `STOPPED`; failure is a warning |
+| `faro-requires-mounts-for =` | whitespace-separated paths; require the deepest mount unit containing each path (systemd `RequiresMountsFor`) |
 | `faro-notify = yes` | same as `type = notify` |
 | `faro-notify-access = main\|all` | who may send readiness messages |
 | `faro-watchdog-sec =` | missed `WATCHDOG=1` sends `SIGABRT` to the main process |
@@ -197,10 +198,20 @@ Mount units have no process; `where=` is the mount point.
 absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
 loaded but not started. The fstab is imported again after `reload`.
 Generated names use systemd-style escaping (`/mnt/data` → `mnt-data.mount`).
+A mount target nested under another mount target gets an implicit hard
+dependency on its nearest parent mount (systemd does the same), so
+`/var/lib/data` cannot start before `/var` and `/var` cannot stop while
+`/var/lib` is still active.
 
 `mount(2)` runs in a forked helper, so a slow NFS or FUSE mount does not
 block the manager loop. The parent waits on a status pipe; `STARTED` is
 published only when the helper reports success.
+
+Mount unmount failures are not converted into `STOPPED`: if `umount2`
+returns `EBUSY`, the unit stays `STARTED` with `failed = 1`, keeping its
+dependents alive. During shutdown a busy mount is retried with
+`MNT_DETACH`; if that also fails, the failure is recorded and the mount is
+not reported as stopped.
 
 ### Swap keys
 

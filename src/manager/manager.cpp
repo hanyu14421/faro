@@ -416,6 +416,8 @@ bool Manager::load_environment(const std::string &path, std::string &err)
 void Manager::resolve_deps(std::string &err)
 {
     (void)err;
+    link_mount_parents();
+    link_service_mounts_for();
     for (size_t i = 0; i < units_.size(); i++) {
         Unit &u = units_[i];
 
@@ -524,6 +526,10 @@ int Manager::stop(const std::string &name, std::string &err)
         }
     }
     stop_unit(idx);
+    if (units_[idx].svc.state == FARO_STARTED && units_[idx].svc.failed != 0) {
+        err = std::string(units_[idx].svc.name) + " is still active after stop";
+        return -1;
+    }
     return 0;
 }
 
@@ -573,6 +579,10 @@ int Manager::release_unit(const std::string &name, std::string &err)
     if (u.svc.state != FARO_STOPPED && !has_active_dependent(idx)) {
         u.svc.target = FARO_STOPPED;
         stop_unit(idx);
+        if (u.svc.state == FARO_STARTED && u.svc.failed != 0) {
+            err = std::string(u.svc.name) + " is still active after release";
+            return -1;
+        }
     }
     return 0;
 }
@@ -703,8 +713,7 @@ void Manager::advance_shutdown()
             bool needed = false;
 
             for (size_t j = 0; j < units_.size(); j++) {
-                if (i == j || units_[j].svc.state == FARO_STOPPED ||
-                    units_[j].svc.target == FARO_STOPPED) {
+                if (i == j || units_[j].svc.state == FARO_STOPPED) {
                     continue;
                 }
                 const Unit &other = units_[j];

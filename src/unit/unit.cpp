@@ -738,6 +738,8 @@ UnitFile parse_unit_file(const std::string &path)
             add(e.line, "Service", "Group", scalar_value(val));
         } else if (key == "faro-environment") {
             add(e.line, "Service", "Environment", scalar_value(val));
+        } else if (key == "faro-requires-mounts-for") {
+            add(e.line, "Service", "RequiresMountsFor", val);
         } else if (key == "faro-exec-start-pre") {
             append_or_add(e.line, "Service", "ExecStartPre", val, e.append);
         } else if (key == "faro-exec-start-post") {
@@ -925,6 +927,10 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.spec.user = e.value;
             } else if (key == "Group") {
                 uf.spec.group = e.value;
+            } else if (key == "RequiresMountsFor") {
+                for (const auto &p : split_list(e.value)) {
+                    uf.spec.requires_mounts_for.push_back(p);
+                }
             } else if (key == "EnvironmentFile") {
                 uf.spec.env_files.push_back(e.value);
             } else if (key == "Environment") {

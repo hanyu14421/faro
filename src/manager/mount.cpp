@@ -507,35 +507,57 @@ void Manager::stop_mount(int idx)
 
     u.svc.target = FARO_STOPPED;
     if (u.svc.state == FARO_STOPPED) {
+        /* A mount that was only pulled in and never actually mounted still
+         * owns its implicit parent dependency; release it here. */
+        release_dependencies(idx);
         return;
     }
     if (u.svc.state == FARO_STARTING) {
         cancel_mount_helper(idx);
         u.svc.state = FARO_STOPPED;
+        u.svc.failed = 0;
         release_dependencies(idx);
         return;
     }
     int flags = u.file.mount.lazy ? MNT_DETACH : 0;
 
-    if (is_mount_point(u.file.mount.where)) {
-        if (umount2(u.file.mount.where.c_str(), flags) != 0) {
-            int rc = errno;
+    if (!is_mount_point(u.file.mount.where)) {
+        /* Raced with another unmount: the target is already gone. */
+        u.svc.state = FARO_STOPPED;
+        u.svc.failed = 0;
+        u.svc.pid = 0;
+        u.stage = Stage::None;
+        release_dependencies(idx);
+        return;
+    }
+    if (umount2(u.file.mount.where.c_str(), flags) != 0) {
+        int rc = errno;
 
+        if (rc == EINVAL) {
+            /* Not a mount point (any more). */
+            rc = 0;
+        } else if (shutting_down_ && rc == EBUSY) {
             /* During shutdown an occupied mount must not block the machine
-             * forever.  Fall back to a lazy detach, which is safe because the
-             * mount point lives until the last user closes it. */
-            if (shutting_down_ && rc == EBUSY) {
-                (void)umount2(u.file.mount.where.c_str(), MNT_DETACH);
+             * forever.  Lazy detach is safe: the mount lives until the last
+             * user closes it, but the namespace no longer pins it at this
+             * path.  Respect the result: a failed detach means the mount is
+             * still there. */
+            if (umount2(u.file.mount.where.c_str(), MNT_DETACH) == 0) {
                 rc = 0;
+            } else {
+                rc = errno;
             }
-            if (rc != 0) {
-                note("ERR", "umount " + std::string(u.svc.name) + " failed: " +
-                                std::strerror(rc));
-                u.svc.state = FARO_STOPPED;
-                u.svc.failed = 1;
-                u.svc.last_status = 1;
-                return;
-            }
+        }
+        if (rc != 0) {
+            note("ERR", "umount " + std::string(u.svc.name) + " failed: " +
+                            std::strerror(rc));
+            /* Keep STARTED (and therefore keep dependents alive) rather than
+             * pretending the filesystem disappeared.  target stays STOPPED so
+             * a retry is possible; failed records the kernel failure. */
+            u.svc.state = FARO_STARTED;
+            u.svc.failed = 1;
+            u.svc.last_status = 1;
+            return;
         }
     }
     u.svc.state = FARO_STOPPED;
@@ -543,6 +565,117 @@ void Manager::stop_mount(int idx)
     u.svc.pid = 0;
     u.stage = Stage::None;
     release_dependencies(idx);
+}
+
+namespace {
+
+std::string normalized_mount_path(const std::string &path)
+{
+    std::string p = path;
+
+    while (p.size() > 1 && p.back() == '/') {
+        p.pop_back();
+    }
+    return p;
+}
+
+}  // namespace
+
+/* A mount target nested below another mount point needs its parent mounted
+ * first.  systemd adds this implicit Requires/After between mount units; do
+ * the same here, otherwise fstab entries such as /var/lib/data may race with
+ * /var. */
+void Manager::link_mount_parents()
+{
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
+        if (u.file.kind != UnitKind::Mount) {
+            continue;
+        }
+        std::string where = normalized_mount_path(u.file.mount.where);
+        int best = -1;
+        size_t best_len = 0;
+
+        for (size_t j = 0; j < units_.size(); j++) {
+            if (i == j || units_[j].file.kind != UnitKind::Mount) {
+                continue;
+            }
+            std::string parent = normalized_mount_path(units_[j].file.mount.where);
+
+            if (parent == "/" || where.size() <= parent.size() ||
+                where.compare(0, parent.size(), parent) != 0 ||
+                where[parent.size()] != '/') {
+                continue;
+            }
+            if (parent.size() > best_len) {
+                best_len = parent.size();
+                best = static_cast<int>(j);
+            }
+        }
+        if (best < 0) {
+            continue;
+        }
+        std::string dep = units_[static_cast<size_t>(best)].key;
+
+        if (std::find(u.file.spec.requires_names.begin(), u.file.spec.requires_names.end(),
+                      dep) == u.file.spec.requires_names.end()) {
+            u.file.spec.requires_names.push_back(dep);
+        }
+    }
+}
+
+/* systemd's RequiresMountsFor=: for every path a unit names, require the
+ * deepest existing mount unit that contains it.  The mount's own implicit
+ * parent dependency then pulls in the rest of the chain. */
+void Manager::link_service_mounts_for()
+{
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
+        for (const std::string &raw : u.file.spec.requires_mounts_for) {
+            std::string path = normalized_mount_path(raw);
+            int best = -1;
+            size_t best_len = 0;
+
+            if (path.empty() || path[0] != '/') {
+                note("WARN", "unit " + std::string(u.svc.name) +
+                                 ": RequiresMountsFor path is not absolute: " + raw);
+                continue;
+            }
+            for (size_t j = 0; j < units_.size(); j++) {
+                if (static_cast<int>(j) == static_cast<int>(i) ||
+                    units_[j].file.kind != UnitKind::Mount) {
+                    continue;
+                }
+                std::string where = normalized_mount_path(units_[j].file.mount.where);
+
+                if (where == "/" || path.compare(0, where.size(), where) != 0 ||
+                    (path.size() > where.size() && path[where.size()] != '/')) {
+                    continue;
+                }
+                if (where.size() > best_len) {
+                    best_len = where.size();
+                    best = static_cast<int>(j);
+                }
+            }
+            if (best < 0) {
+                /* Before fstab is imported there may simply be no unit yet. */
+                if (!fstab_path_.empty()) {
+                    note("WARN", "unit " + std::string(u.svc.name) +
+                                     ": no mount unit for RequiresMountsFor path " + raw);
+                }
+                continue;
+            }
+            std::string dep = units_[static_cast<size_t>(best)].key;
+
+            if (std::find(u.file.spec.requires_names.begin(),
+                          u.file.spec.requires_names.end(), dep) ==
+                u.file.spec.requires_names.end()) {
+                u.file.spec.requires_names.push_back(dep);
+            }
+        }
+    }
 }
 
 bool Manager::load_fstab(const std::string &path, std::string &err)

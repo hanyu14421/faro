@@ -924,8 +924,10 @@ void Manager::release_stopped(int idx, int status)
 bool Manager::has_active_dependent(int idx) const
 {
     for (size_t j = 0; j < units_.size(); j++) {
-        if (static_cast<int>(j) == idx || units_[j].svc.state == FARO_STOPPED ||
-            units_[j].svc.target != FARO_STARTED) {
+        /* A unit that is still STOPPING is still a consumer.  Using target
+         * here would release a mount as soon as stop was *requested*, not
+         * when the process actually exited. */
+        if (static_cast<int>(j) == idx || units_[j].svc.state == FARO_STOPPED) {
             continue;
         }
         const Unit &other = units_[j];
@@ -944,20 +946,29 @@ bool Manager::has_active_dependent(int idx) const
  * alive if any other active unit still names it in its dependency vectors. */
 void Manager::release_dependencies(int idx)
 {
+    /* Recursive release used to depend on a global guard, which dropped
+     * nested calls and could leave a grandchild auto-pulled forever.  Queue
+     * every node instead, and only walk the children of a unit once it is
+     * really STOPPED.  This deliberately does not special-case unit kinds. */
+    release_queue_.push_back(idx);
     if (releasing_) {
         return;
     }
     releasing_ = true;
-    std::vector<int> pending;
-    pending.push_back(idx);
 
-    for (size_t p = 0; p < pending.size(); p++) {
-        int parent = pending[p];
+    for (size_t p = 0; p < release_queue_.size(); p++) {
+        int parent = release_queue_[p];
 
         if (parent < 0 || parent >= static_cast<int>(units_.size())) {
             continue;
         }
         Unit &u = units_[static_cast<size_t>(parent)];
+
+        if (u.svc.state != FARO_STOPPED) {
+            /* A service that is still STOPPING will call this again from
+             * handle_exit() when it reaches STOPPED. */
+            continue;
+        }
         std::vector<int> deps = u.reqs;
 
         deps.insert(deps.end(), u.wants.begin(), u.wants.end());
@@ -979,12 +990,14 @@ void Manager::release_dependencies(int idx)
             note("INFO", "unit " + std::string(u.svc.name) + ": releasing " +
                              std::string(d.svc.name));
             stop_unit(dep);
-            if (d.file.kind == UnitKind::Mount || d.file.kind == UnitKind::Target ||
-                d.file.kind == UnitKind::Timer || d.file.kind == UnitKind::Socket) {
-                pending.push_back(dep);
+            /* If the stop failed (for example a busy mount), keep its own
+             * dependencies alive; only queue children after real stop. */
+            if (d.svc.state == FARO_STOPPED) {
+                release_queue_.push_back(dep);
             }
         }
     }
+    release_queue_.clear();
     releasing_ = false;
 }
 

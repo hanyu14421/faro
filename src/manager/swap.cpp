@@ -127,13 +127,15 @@ void Manager::stop_swap(int idx)
 
     u.svc.target = FARO_STOPPED;
     if (u.svc.state == FARO_STOPPED) {
+        release_dependencies(idx);
         return;
     }
     if (swap_active(u.file.swap.what) && swapoff(u.file.swap.what.c_str()) != 0) {
         int rc = errno;
 
         note("ERR", "swapoff " + std::string(u.svc.name) + " failed: " + std::strerror(rc));
-        u.svc.state = FARO_STOPPED;
+        /* Keep the unit active: the swap area is still in use. */
+        u.svc.state = FARO_STARTED;
         u.svc.failed = 1;
         u.svc.last_status = 1;
         return;

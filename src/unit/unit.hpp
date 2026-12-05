@@ -100,6 +100,7 @@ struct ServiceSpec {
     std::vector<std::pair<std::string, std::string>> env;
 
     std::vector<std::string> requires_names;
+    std::vector<std::string> requires_mounts_for;
     std::vector<std::string> wants_names;      // dinit waits-for
     std::vector<std::string> milestones_names; // dinit depends-ms
     std::vector<std::string> after_names;

@@ -192,6 +192,8 @@ private:
     void release_stopped(int idx, int status);
     void release_dependencies(int idx);
     bool has_active_dependent(int idx) const;
+    void link_mount_parents();
+    void link_service_mounts_for();
     void cancel_mount_helper(int idx);
     std::string boot_link(const std::string &unit_file_name) const;
     std::string mask_link(const std::string &unit_file_name) const;
@@ -213,6 +215,7 @@ private:
     uint64_t event_seq_ = 0;
     bool shutting_down_ = false;
     bool releasing_ = false;
+    std::vector<int> release_queue_;
     ShutdownAction shutdown_action_ = ShutdownAction::PowerOff;
     uint64_t next_id_ = 1;
 };

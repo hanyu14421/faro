@@ -38,8 +38,8 @@ manager environment file and `faro-ctl environment`.
 
 | `smooth-recovery`, `PIDFile` | M2 |
 | Timer and Socket units | M4/M5 |
-| `Timer` units (`OnCalendar`, monotonic, `Persistent`, `RandomizedDelaySec`) | M4 |
-| `Socket` units (`ListenStream`, `Accept=`, FD passing, backpressure) | M5 |
+| `Timer` units (`OnCalendar` weekday/date/lists/steps, monotonic, `AccuracySec`, `RandomizedDelaySec`, `RemainAfterElapse`, `Persistent`) | M4 |
+| `Socket` units (`ListenStream`/`Datagram`/`FIFO`/`Netlink`, `Accept=`, FD passing, `ReusePort`, `FreeBind`, `BindIPv6Only`, `PassCredentials`, ownership) | M5 |
 
 | early boot stages S0–S9 | M1–M3 |
 

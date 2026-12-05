@@ -30,9 +30,15 @@ struct TimerSpec {
     double on_unit_inactive_sec = -1; // repeating interval
     std::vector<std::string> on_calendar;
     std::string unit;                 // target service, default "<base>.service"
+    double accuracy_sec = 0.0;        // fire up to this early (0 = exact)
+    double randomized_sec = 0.0;      // uniform delay after the nominal time
+    bool remain_after_elapse = true; // stay active once the last trigger fired
+    bool persistent = false;          // catch up missed OnCalendar events
 };
 
-enum class ListenKind { Stream, Datagram, Fifo };
+enum class ListenKind { Stream, Datagram, Fifo, Netlink };
+
+enum class V6Only { Default, Both, Ipv6Only };
 
 struct SocketListen {
     ListenKind kind = ListenKind::Stream;
@@ -45,6 +51,13 @@ struct SocketSpec {
     std::string service;   // default "<base>.service"
     std::string socket_mode = "0666";
     int backlog = 64;
+    int uid = -1;                 // SocketUser= (numeric or /etc/passwd)
+    int gid = -1;                 // SocketGroup=
+    bool reuse_port = false;      // ReusePort=
+    bool free_bind = false;       // FreeBind= (IP_FREEBIND)
+    bool pass_credentials = false; // PassCredentials= (SO_PASSCRED)
+    V6Only v6_only = V6Only::Default;  // BindIPv6Only=
+    std::vector<std::string> symlinks; // Symlinks= not implemented, parsed empty
 };
 
 struct ServiceSpec {

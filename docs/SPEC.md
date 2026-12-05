@@ -132,12 +132,17 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SOCKET.ACCEPT` | error | `Accept=yes` with multiple or non-stream listeners |
 | `FARO.E.SOCKET.EXEC` | error | `ExecStart=` inside a `.socket` |
 | `FARO.E.SOCKET.MANY` | error | more than 4 listen sockets in one unit |
+| `FARO.E.SOCKET.USER` | error | `SocketUser=` cannot be resolved |
+| `FARO.E.SOCKET.GROUP` | error | `SocketGroup=` cannot be resolved |
 | `FARO.E.UNIT.CONDITION` | error | `failure-conditions=` not one of none/process-stops/process-fails |
 | `FARO.E.UNIT.MISSING_DEP` | error | dependency name not found |
 | `FARO.E.UNIT.CYCLE` | error | dependency cycle |
 | `FARO.E.UNIT.DUPLICATE` | error | two units with the same name |
 | `FARO.E.SANDBOX.UNSUPPORTED` | error | any sandbox directive; never fixable |
 | `FARO.W.UNIT.UNKNOWN` | warning | unknown key |
+| `FARO.W.SOCKET.V6ONLY` | warning | `BindIPv6Only=` not default/both/ipv6-only |
+| `FARO.W.SOCKET.SYMLINK` | warning | `Symlinks=` not implemented |
+| `FARO.W.TIMER.PERSISTENT` | warning | `Persistent=` without `OnCalendar=` |
 | `FARO.W.UNIT.NOT_IN_M0` | warning | known dinit directive, later milestone |
 | `FARO.W.UNIT.SECTION` | warning | unknown section |
 
@@ -239,22 +244,43 @@ service when one of its triggers elapses.
 Unit=backup.service          ; default: the timer's own base name
 OnBootSec=45s                ; since manager start, one-shot
 OnActiveSec=10min            ; since the timer started, one-shot
-OnUnitInactiveSec=1h         ; repeating interval
-OnCalendar=daily             ; repeating calendar expression
+OnUnitInactiveSec=1h         ; repeating interval after the target stops
+OnCalendar=Mon-Fri 02:30     ; repeating calendar expression
+AccuracySec=1s               ; fire up to this early (default 0 = exact)
+RandomizedDelaySec=5min      ; uniform delay after the nominal onset
+RemainAfterElapse=yes        ; stay STARTED once nothing is left to trigger
+Persistent=yes               ; catch up a missed OnCalendar run (calendar only)
 ```
 
 - The timer's state is `STARTED` while armed, `STOPPED` after `stop`; firing a
-  one-shot leaves it `STARTED` with no pending arm ("elapsed").
+  one-shot leaves it `STARTED` with no pending arm ("elapsed") unless
+  `RemainAfterElapse=no`, in which case the timer deactivates.
 - Firing sets the target's `target=STARTED`; the manager's normal activation
   pass starts it with all dependency rules intact. A target that is already
   running is not restarted.
 - Only one loop timer is armed per unit, at the earliest of the triggers.
-- `OnCalendar` supports: `minutely`, `hourly`, `daily`/`midnight`, `weekly`
-  (Monday 00:00), `monthly` (1st, 00:00), `yearly`, `HH:MM`, `HH:MM:SS`,
-  `*-*-* HH:MM[:SS]`. Anything else is a load error (`FARO.E.TIMER.CALENDAR`),
-  visible in `faro-check`.
-- `Persistent=` is accepted with a warning and ignored: a missed calendar run
-  happens once at the next boot, never at a guessed time.
+- `OnUnitInactiveSec=` only counts after the target has actually run and then
+  stopped; a target that never started does not arm it. The reference instant
+  is the moment the manager observes the target reaching `STOPPED`.
+- `AccuracySec=` shifts the wake-up earlier, never later (default 0, exact); the nominal onset is
+  remembered so calendar expressions do not re-fire in a loop when the wake-up
+  lands a fraction early.
+- `RandomizedDelaySec=` adds a uniform delay in `[0, value]` to each arm, which
+  spreads fleets that share the same schedule.
+- `OnCalendar` grammar: `[Weekday] [YYYY-MM-DD] HH:MM[:SS]`, where each field
+  accepts `*`, lists (`1,15`), ranges (`1..15`, `Mon..Fri`), and steps (`*/5`,
+  `0/15`). Weekday names are `Mon`..`Sun` (or `1`..`7`, Monday first). The
+  special day token `last` means the last day of the month. Aliases
+  `minutely`, `hourly`, `daily`/`midnight`, `weekly` (Monday 00:00),
+  `monthly` (1st, 00:00), `yearly`/`annually` expand to the same grammar.
+  Bad expressions are a load error (`FARO.E.TIMER.CALENDAR`), visible in
+  `faro-check`.
+- Calendar time is wall clock (including DST); monotonic triggers use the
+  monotonic clock. `Persistent=` records the last nominal onset under
+  `<state-dir>/timers/<unit>` (default state dir `/var/lib/faro`, override with
+  `--state-dir`) and runs the target once at startup if an occurrence was
+  missed. An unwritable state dir degrades to a warning, never to a failed
+  start.
 - `enable`/`disable`/`mask` use the full unit name (`backup.timer`), so a
   service and a timer may share a base name; `start backup` resolves to the
   service, `start backup.timer` to the timer.
@@ -271,9 +297,16 @@ ListenStream=/run/web.sock      ; unix stream
 ListenStream=127.0.0.1:8080     ; or [::1]:8080, or just 8080 (0.0.0.0)
 ListenDatagram=/run/dgram.sock  ; unix datagram, or host:port for UDP
 ListenFIFO=/run/pipe            ; mkfifo + O_RDWR
+ListenNetlink=route 0x1         ; AF_NETLINK, protocol name or number + group mask
 Service=web.service             ; default: same base name
 SocketMode=0660                 ; mode for created unix sockets/FIFO
+SocketUser=www-data             ; owner (name or numeric uid)
+SocketGroup=www-data            ; group (name or numeric gid)
 ListenBacklog=64
+ReusePort=yes                   ; SO_REUSEPORT
+FreeBind=yes                    ; IP_FREEBIND
+BindIPv6Only=both               ; default | both | ipv6-only
+PassCredentials=yes             ; SO_PASSCRED on unix sockets
 Accept=no                       ; default
 ```
 
@@ -290,11 +323,16 @@ Accept=no                       ; default
 - Up to 4 listeners per unit (fd 3,4,5,6). All are opened before the unit is
   considered started; any bind failure rolls back and leaves `failed=1`.
 - Unix socket paths are unlinked before bind (stale-socket recovery) and
-  again when the socket unit stops.
-- No `ListenNetlink`, `BindIPv6Only`, `ReusePort`, `FileDescriptorName`:
-  unknown keys warn, never silently change behaviour.
-- Socket units need the service to be loaded; starting without it logs an
-  error and never spawns anything.
+  again when the socket unit stops. `SocketMode`/`SocketUser`/`SocketGroup`
+  are applied after bind; a failing `chmod`/`chown` rolls the unit back
+  (`FARO.E.SOCKET.USER` / `FARO.E.SOCKET.GROUP` at load time for bad names).
+- `ListenNetlink=` takes `protocol [group-mask]`, e.g. `route 0x1`,
+  `kobject_uevent`, `audit 0x4`; `nl_pid` is left 0 so the kernel assigns a
+  unique port id. Binding groups needs privileges, exactly as with raw netlink.
+- `BindIPv6Only=default` leaves the kernel default alone; `both` sets
+  `IPV6_V6ONLY=0`, `ipv6-only` sets it to 1.
+- `FileDescriptorName=` and `Symlinks=` are not implemented and warn; unknown
+  keys never silently change behaviour.
 
 ## 13. Failure conditions
 

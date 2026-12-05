@@ -24,9 +24,10 @@ extern char **environ;
 namespace faro {
 
 
-Manager::Manager(faro_loop *loop, std::string units_dir, std::string log_dir)
+Manager::Manager(faro_loop *loop, std::string units_dir, std::string log_dir,
+                 std::string state_dir)
     : loop_(loop), units_dir_(std::move(units_dir)), log_dir_(std::move(log_dir)),
-      boot_ns_(faro_now_ns())
+      state_dir_(std::move(state_dir)), boot_ns_(faro_now_ns())
 {
     for (char **e = environ; e != nullptr && *e != nullptr; e++) {
         std::string item = *e;
@@ -595,6 +596,7 @@ void Manager::advance()
         }
     }
     advance_sockets();
+    advance_timers();
     publish_events();
 }
 

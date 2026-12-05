@@ -33,6 +33,11 @@ struct Unit {
     int socket_conn_fd = -1;
     int timer_id = -1;
     uint64_t timer_last_ns = 0;
+    time_t timer_last_wall = 0;      // last nominal onset, wall clock
+    time_t timer_next_wall = 0;      // nominal onset of the armed trigger
+    uint64_t timer_next_ns = 0;      // monotonic deadline (before accuracy jitter)
+    uint64_t timer_inactive_since_ns = 0;  // when the target last stopped
+    bool timer_target_was_active = false;
     int restart_timer = -1;
     int stop_timer = -1;
     int restart_count = 0;
@@ -47,7 +52,8 @@ struct Unit {
 
 class Manager {
 public:
-    Manager(faro_loop *loop, std::string units_dir, std::string log_dir);
+    Manager(faro_loop *loop, std::string units_dir, std::string log_dir,
+            std::string state_dir = "/var/lib/faro");
     ~Manager();
 
     bool load(std::string &err);
@@ -93,6 +99,7 @@ public:
     void handle_timer_unit(int idx);
     void socket_event(int idx);
     void advance_sockets();
+    void advance_timers();
     void handle_stop_timer(int idx);
 
     std::string status_json(int idx) const;
@@ -115,6 +122,7 @@ private:
     void stop_socket(int idx);
     void stop_timer(int idx);
     void arm_timer(int idx);
+    void write_timer_state(int idx);
     void spawn_next(int idx);
     void spawn_post(int idx);
     int spawn_command(int idx, const std::vector<std::string> &cmd, Stage stage, pid_t *out);
@@ -134,6 +142,7 @@ private:
     faro_loop *loop_;
     std::string units_dir_;
     std::string log_dir_;
+    std::string state_dir_;  // persistent timer state
     std::vector<Unit> units_;
     std::map<pid_t, ChildInfo> children_;
     std::vector<std::pair<std::string, std::string>> env_;

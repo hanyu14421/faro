@@ -352,32 +352,6 @@ void Manager::arm_restart(int idx)
     }
 }
 
-void Manager::handle_timer_unit(int idx)
-{
-    if (idx < 0 || idx >= static_cast<int>(units_.size())) {
-        return;
-    }
-    Unit &u = units_[idx];
-
-    u.timer_id = -1;
-    if (shutting_down_ || u.svc.target == FARO_STOPPED) {
-        return;
-    }
-    u.timer_last_ns = faro_now_ns();
-
-    std::string target_err;
-    int t = index_of(u.file.timer.unit);
-
-    if (t < 0) {
-        note("ERR", "timer " + u.file.name + ": target unit not loaded: " + u.file.timer.unit);
-    } else if (units_[static_cast<size_t>(t)].svc.state == FARO_STOPPED) {
-        units_[static_cast<size_t>(t)].svc.target = FARO_STARTED;
-        units_[static_cast<size_t>(t)].svc.failed = 0;
-        // advance() runs on the manager tick, never from inside a callback.
-    }
-    arm_timer(idx);
-}
-
 void Manager::handle_restart_timer(int idx)
 {
     if (idx < 0 || idx >= static_cast<int>(units_.size())) {
@@ -550,6 +524,11 @@ void Manager::handle_child(pid_t pid, int status)
         arm_restart(idx);
     } else if (u.svc.target == FARO_STARTED && want_restart) {
         note("ERR", "unit " + std::string(u.svc.name) + ": restart limit reached");
+        u.svc.target = FARO_STOPPED;
+    }
+    // A process that simply finished is not meant to run again; leaving the
+    // target at STARTED would make advance() respawn it on every tick.
+    if (u.restart_timer < 0) {
         u.svc.target = FARO_STOPPED;
     }
 }

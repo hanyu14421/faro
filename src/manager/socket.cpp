@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <cstdlib>
+#include <linux/netlink.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -56,6 +58,15 @@ int bind_unix(const SocketListen &l, const SocketSpec &spec, int type, std::stri
         err = "socket(): " + std::string(std::strerror(errno));
         return -1;
     }
+    if (spec.pass_credentials) {
+        int one = 1;
+
+        if (setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one)) != 0) {
+            err = "SO_PASSCRED " + l.address + ": " + std::string(std::strerror(errno));
+            (void)close(fd);
+            return -1;
+        }
+    }
     (void)unlink(l.address.c_str());
     if (bind(fd, reinterpret_cast<struct sockaddr *>(&sa), sizeof(sa)) != 0) {
         err = "bind " + l.address + ": " + std::string(std::strerror(errno));
@@ -70,13 +81,25 @@ int bind_unix(const SocketListen &l, const SocketSpec &spec, int type, std::stri
     }
     long mode = std::strtol(spec.socket_mode.c_str(), nullptr, 8);
 
-    (void)chmod(l.address.c_str(), static_cast<mode_t>(mode));
+    if (chmod(l.address.c_str(), static_cast<mode_t>(mode)) != 0) {
+        err = "chmod " + l.address + ": " + std::string(std::strerror(errno));
+        (void)close(fd);
+        (void)unlink(l.address.c_str());
+        return -1;
+    }
+    if ((spec.uid >= 0 || spec.gid >= 0) &&
+        chown(l.address.c_str(), spec.uid, spec.gid) != 0) {
+        err = "chown " + l.address + ": " + std::string(std::strerror(errno));
+        (void)close(fd);
+        (void)unlink(l.address.c_str());
+        return -1;
+    }
     path = l.address;
     return fd;
 }
 
 // "host:port", ":port" or plain "port" -> IPv4/IPv6 listener.
-int bind_inet(const SocketListen &l, int type, int backlog, std::string &err)
+int bind_inet(const SocketListen &l, const SocketSpec &spec, int type, std::string &err)
 {
     std::string addr = l.address;
     std::string host;
@@ -118,12 +141,33 @@ int bind_inet(const SocketListen &l, int type, int backlog, std::string &err)
         int one = 1;
 
         (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        if (spec.reuse_port &&
+            setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) != 0) {
+            (void)close(fd);
+            fd = -1;
+            continue;
+        }
+        if (spec.free_bind &&
+            setsockopt(fd, IPPROTO_IP, IP_FREEBIND, &one, sizeof(one)) != 0) {
+            (void)close(fd);
+            fd = -1;
+            continue;
+        }
+        if (ai->ai_family == AF_INET6 && spec.v6_only != V6Only::Default) {
+            int only = (spec.v6_only == V6Only::Ipv6Only) ? 1 : 0;
+
+            if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, sizeof(only)) != 0) {
+                (void)close(fd);
+                fd = -1;
+                continue;
+            }
+        }
         if (bind(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
             (void)close(fd);
             fd = -1;
             continue;
         }
-        if (type == SOCK_STREAM && listen(fd, backlog) != 0) {
+        if (type == SOCK_STREAM && listen(fd, spec.backlog) != 0) {
             (void)close(fd);
             fd = -1;
             continue;
@@ -137,16 +181,100 @@ int bind_inet(const SocketListen &l, int type, int backlog, std::string &err)
     return fd;
 }
 
-int bind_fifo(const SocketListen &l, long mode, std::string &err)
+int bind_fifo(const SocketListen &l, const SocketSpec &spec, long mode, std::string &err)
 {
     if (mkfifo(l.address.c_str(), static_cast<mode_t>(mode)) != 0 && errno != EEXIST) {
         err = "mkfifo " + l.address + ": " + std::string(std::strerror(errno));
+        return -1;
+    }
+    if ((spec.uid >= 0 || spec.gid >= 0) &&
+        chown(l.address.c_str(), spec.uid, spec.gid) != 0) {
+        err = "chown " + l.address + ": " + std::string(std::strerror(errno));
         return -1;
     }
     int fd = open(l.address.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
 
     if (fd < 0) {
         err = "open fifo " + l.address + ": " + std::string(std::strerror(errno));
+    }
+    return fd;
+}
+
+// "route 0x10", "audit 0x1", or a bare protocol number.
+int netlink_protocol(const std::string &name)
+{
+    static const struct {
+        const char *name;
+        int value;
+    } table[] = {
+        {"route", 0},      {"usersock", 2},  {"firewire", 3}, {"sock_diag", 4},
+        {"nfqueue", 5},    {"netfilter", 6}, {"audit", 7},    {"fib_lookup", 8},
+        {"connector", 9},  {"netns", 10},    {"kobject_uevent", 21},
+    };
+    int v = 0;
+
+    if (!name.empty() && name[0] >= '0' && name[0] <= '9') {
+        return std::atoi(name.c_str());
+    }
+    for (const auto &e : table) {
+        if (name == e.name) {
+            return e.value;
+        }
+    }
+    for (char c : name) {
+        if (c < '0' || c > '9') {
+            return -1;
+        }
+        v = v * 10 + (c - '0');
+    }
+    return name.empty() ? -1 : v;
+}
+
+int bind_netlink(const SocketListen &l, const SocketSpec &spec, std::string &err)
+{
+    std::string proto = l.address;
+    unsigned long groups = 0;
+    size_t space = l.address.find(' ');
+
+    if (space != std::string::npos) {
+        proto = l.address.substr(0, space);
+        std::string g = l.address.substr(space + 1);
+        char *end = nullptr;
+        int base = (g.size() > 2 && g[0] == '0' && (g[1] == 'x' || g[1] == 'X')) ? 16 : 10;
+        const char *start = (base == 16) ? g.c_str() + 2 : g.c_str();
+
+        groups = std::strtoul(start, &end, base);
+        if (end == start) {
+            err = "bad netlink group mask: " + l.address;
+            return -1;
+        }
+    }
+    int family = netlink_protocol(proto);
+
+    if (family < 0) {
+        err = "bad netlink protocol: " + l.address;
+        return -1;
+    }
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, family);
+
+    if (fd < 0) {
+        err = "netlink socket(" + proto + "): " + std::string(std::strerror(errno));
+        return -1;
+    }
+    struct sockaddr_nl sa {};
+
+    sa.nl_family = AF_NETLINK;
+    sa.nl_pid = 0;  // kernel assigns a unique port id
+    sa.nl_groups = static_cast<unsigned int>(groups);
+    if (bind(fd, reinterpret_cast<struct sockaddr *>(&sa), sizeof(sa)) != 0) {
+        err = "netlink bind " + l.address + ": " + std::string(std::strerror(errno));
+        (void)close(fd);
+        return -1;
+    }
+    if (spec.pass_credentials) {
+        int one = 1;
+
+        (void)setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one));
     }
     return fd;
 }
@@ -196,16 +324,18 @@ int Manager::start_socket(int idx)
         int fd = -1;
 
         if (l.kind == ListenKind::Fifo) {
-            fd = bind_fifo(l, mode, err);
+            fd = bind_fifo(l, spec, mode, err);
             if (fd >= 0) {
                 path = l.address;
             }
+        } else if (l.kind == ListenKind::Netlink) {
+            fd = bind_netlink(l, spec, err);
         } else if (!l.address.empty() && l.address[0] == '/') {
             fd = bind_unix(l, spec, l.kind == ListenKind::Datagram ? SOCK_DGRAM : SOCK_STREAM,
                            path, err);
         } else {
-            fd = bind_inet(l, l.kind == ListenKind::Datagram ? SOCK_DGRAM : SOCK_STREAM,
-                           spec.backlog, err);
+            fd = bind_inet(l, spec, l.kind == ListenKind::Datagram ? SOCK_DGRAM : SOCK_STREAM,
+                           err);
         }
         if (fd < 0) {
             close_all(u);

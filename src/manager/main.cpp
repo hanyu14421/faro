@@ -83,7 +83,7 @@ void on_signal(int signo, void *user)
 void usage()
 {
     std::printf("usage: faro [--units DIR] [--log-dir DIR] [--socket PATH]\n"
-                "            [--environment FILE] [--cgroup-path PATH]\n"
+                "            [--environment FILE] [--cgroup-path PATH] [--state-dir DIR]\n"
                 "            [--shutdown-on-exit] [--supervise] [--early-boot]\n"
                 "            [--version]\n");
 }
@@ -97,6 +97,7 @@ int main(int argc, char **argv)
     std::string socket_path = "/run/faro/control.sock";
     std::string env_path = "/etc/faro/environment";
     std::string cgroup_path;
+    std::string state_dir = "/var/lib/faro";
     bool shutdown_on_exit = false;
     bool supervise = false;
     bool early_boot = false;
@@ -114,6 +115,8 @@ int main(int argc, char **argv)
             env_path = argv[++i];
         } else if (arg == "--cgroup-path" && i + 1 < argc) {
             cgroup_path = argv[++i];
+        } else if (arg == "--state-dir" && i + 1 < argc) {
+            state_dir = argv[++i];
         } else if (arg == "--shutdown-on-exit") {
             shutdown_on_exit = true;
         } else if (arg == "--supervise") {
@@ -159,7 +162,7 @@ int main(int argc, char **argv)
     }
     g_loop = &loop;
 
-    faro::Manager mgr(&loop, units_dir, log_dir);
+    faro::Manager mgr(&loop, units_dir, log_dir, state_dir);
     std::string err;
 
     if (!mgr.load(err)) {

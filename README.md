@@ -40,8 +40,12 @@ M0 — the kernel of the supervisor is in place:
 - self-written event loop: epoll + signalfd + monotonic timers + defer queue
 - text logs only, one file per unit
 
-Later milestones add enable/disable with `boot.d`, masking, timers, sockets and
-the early-boot stage machine. See `docs/SPEC.md` for the full behaviour contract.
+- timers: monotonic and `OnCalendar` (weekday/date/lists/ranges/steps),
+  `AccuracySec`, `RandomizedDelaySec`, `RemainAfterElapse`, `Persistent`
+- socket activation: unix/TCP/UDP/FIFO/netlink, `Accept=yes|no`, fd passing,
+  `ReusePort`, `FreeBind`, `BindIPv6Only`, `PassCredentials`, socket ownership
+
+See `docs/SPEC.md` for the full behaviour contract.
 
 ## Build
 

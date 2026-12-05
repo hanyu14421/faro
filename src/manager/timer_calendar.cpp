@@ -1,147 +1,467 @@
-// Faro — OnCalendar subset (no Manager dependencies: shared with faro-check).
-// Supported: minutely, hourly, daily/midnight, weekly, monthly, yearly,
-// "HH:MM", "HH:MM:SS", "*-*-* HH:MM[:SS]".
+// Faro — OnCalendar: weekday/date/time fields with lists, ranges and steps.
+// Grammar (systemd-compatible subset):
+//   [Weekday] [YYYY-]MM-DD [HH:MM[:SS]]     any field may be '*', a list
+//   ('a,b'), a range ('a-b'), or a step ('a/N', 'a-b/N'). Aliases such as
+//   minutely/hourly/daily/weekly/monthly/yearly are expanded to that grammar.
 // SPDX-License-Identifier: MIT
 #include "manager/timer.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <ctime>
+#include <initializer_list>
+#include <string>
+#include <vector>
 
 namespace faro {
 namespace {
 
-enum class CalKind { Minutely, Hourly, Daily, Weekly, Monthly, Yearly };
+// One numeric field: any value plus explicit ranges with a step. Ranges are
+// normalized to [lo, hi]; `last` is only meaningful for the day-of-month.
+struct Field {
+    bool any = false;
+    bool last = false;
+    std::vector<std::pair<int, int>> ranges;  // inclusive, with step in `step`
 
-struct CalSpec {
-    CalKind kind = CalKind::Daily;
-    int hour = 0;
-    int minute = 0;
-    int second = 0;
+    std::vector<int> steps;  // parallel to ranges (1 when unset)
+
+    bool matches(int v) const
+    {
+        if (any) {
+            return true;
+        }
+        for (size_t i = 0; i < ranges.size(); i++) {
+            int a = ranges[i].first;
+            int b = ranges[i].second;
+            int st = steps[i];
+
+            if (v >= a && v <= b && ((v - a) % st) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
 };
 
-bool parse_int_field(const std::string &s, int lo, int hi, int &out)
+struct CalSpec {
+    Field weekday;  // 0=Sunday .. 6=Saturday, matching struct tm
+    Field year;     // full year, e.g. 2026
+    Field month;    // 1..12
+    Field day;      // 1..31, plus `last`
+    Field hour;     // 0..23
+    Field minute;   // 0..59
+    Field second;   // 0..59
+};
+
+const char *const k_weekdays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+
+std::string lower(const std::string &s)
 {
-    if (s.empty() || s.size() > 2) {
+    std::string r = s;
+
+    for (char &c : r) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return r;
+}
+
+bool parse_number(const std::string &s, int &out)
+{
+    if (s.empty() || s.size() > 6) {
         return false;
     }
     int v = 0;
-
     for (char c : s) {
         if (c < '0' || c > '9') {
             return false;
         }
         v = v * 10 + (c - '0');
     }
-    if (v < lo || v > hi) {
-        return false;
-    }
     out = v;
     return true;
 }
 
-bool parse_calendar(const std::string &text, CalSpec &spec, std::string &err)
+std::vector<std::string> split(const std::string &s, char sep)
 {
-    if (text == "minutely") {
-        spec.kind = CalKind::Minutely;
-        return true;
-    }
-    if (text == "hourly") {
-        spec.kind = CalKind::Hourly;
-        return true;
-    }
-    if (text == "daily" || text == "midnight") {
-        spec.kind = CalKind::Daily;
-        return true;
-    }
-    if (text == "weekly") {
-        spec.kind = CalKind::Weekly;
-        return true;
-    }
-    if (text == "monthly") {
-        spec.kind = CalKind::Monthly;
-        return true;
-    }
-    if (text == "yearly" || text == "annually") {
-        spec.kind = CalKind::Yearly;
-        return true;
-    }
-    std::string t = text;
+    std::vector<std::string> out;
+    size_t start = 0;
 
-    if (t.compare(0, 6, "*-*-* ") == 0) {
-        t = t.substr(6);
-    }
-    if (t.size() > 8 || t.size() < 4 || t.find(':') == std::string::npos) {
-        err = "unsupported OnCalendar: " + text +
-              " (supported: minutely/hourly/daily/weekly/monthly/yearly, HH:MM[:SS])";
-        return false;
-    }
-    size_t c1 = t.find(':');
+    while (true) {
+        size_t pos = s.find(sep, start);
 
-    if (!parse_int_field(t.substr(0, c1), 0, 23, spec.hour)) {
-        err = "bad hour in OnCalendar: " + text;
-        return false;
+        if (pos == std::string::npos) {
+            out.push_back(s.substr(start));
+            break;
+        }
+        out.push_back(s.substr(start, pos - start));
+        start = pos + 1;
     }
-    size_t c2 = t.find(':', c1 + 1);
-    std::string mm = t.substr(c1 + 1, (c2 == std::string::npos) ? std::string::npos : c2 - c1 - 1);
+    return out;
+}
 
-    if (!parse_int_field(mm, 0, 59, spec.minute)) {
-        err = "bad minute in OnCalendar: " + text;
+// Parses "5", "1-5", "1-5/2", "*/3", "*" into a Field. `base`/`max` bound the
+// domain; `weekday` maps names and 1..7 (Mon..Sun) onto struct tm numbering.
+bool parse_field(const std::string &text, int base, int max, Field &out,
+                 bool weekday, std::string &err)
+{
+    if (text.empty()) {
+        err = "empty calendar field";
         return false;
     }
-    if (c2 != std::string::npos && !parse_int_field(t.substr(c2 + 1), 0, 59, spec.second)) {
-        err = "bad second in OnCalendar: " + text;
-        return false;
+    std::vector<std::string> items = split(text, ',');
+
+    if (!weekday && text == "last") {
+        out.last = true;
+        return true;
     }
-    spec.kind = CalKind::Daily;
+    for (const std::string &raw : items) {
+        std::string item = raw;
+        int step = 1;
+
+        if (item.empty()) {
+            err = "empty element in calendar list: " + text;
+            return false;
+        }
+        size_t slash = item.find('/');
+
+        if (slash != std::string::npos) {
+            if (!parse_number(item.substr(slash + 1), step) || step <= 0) {
+                err = "bad step in calendar field: " + text;
+                return false;
+            }
+            item = item.substr(0, slash);
+            if (item.empty()) {
+                item = "*";
+            }
+        }
+        if (item == "*") {
+            if (slash == std::string::npos) {
+                out.any = true;
+            } else {
+                out.ranges.push_back({base, max});
+                out.steps.push_back(step);
+            }
+            continue;
+        }
+        // systemd spells ranges with '..'; 'a-b' is accepted as a shorthand.
+        size_t dots = item.find("..");
+        if (dots != std::string::npos) {
+            item = item.substr(0, dots) + "-" + item.substr(dots + 2);
+        }
+        std::vector<std::string> ends = split(item, '-');
+
+        if (ends.size() > 2 || ends.empty()) {
+            err = "bad range in calendar field: " + text;
+            return false;
+        }
+        int a = 0;
+        int b = 0;
+
+        if (weekday) {
+            // Name, name range, or 1..7 where 1 is Monday.
+            auto to_tm = [](const std::string &n, int &v) {
+                std::string l = lower(n);
+                for (int i = 0; i < 7; i++) {
+                    if (l.compare(0, 3, lower(k_weekdays[i])) == 0) {
+                        v = i;
+                        return true;
+                    }
+                }
+                int num = 0;
+                if (!parse_number(n, num) || num < 1 || num > 7) {
+                    return false;
+                }
+                v = num % 7;  // 7 -> Sunday
+                return true;
+            };
+            if (!to_tm(ends[0], a)) {
+                err = "bad weekday in OnCalendar: " + text;
+                return false;
+            }
+            b = a;
+            if (ends.size() == 2 && !to_tm(ends[1], b)) {
+                err = "bad weekday range in OnCalendar: " + text;
+                return false;
+            }
+            // A range crossing Sunday wraps: expand instead of ordering by value.
+            if (b < a) {
+                std::vector<int> values;
+                int v = a;
+                while (true) {
+                    values.push_back(v);
+                    if (v == b) {
+                        break;
+                    }
+                    v = (v == 6) ? 0 : v + 1;
+                }
+                for (size_t i = 0; i < values.size(); i++) {
+                    if (i % static_cast<size_t>(step) == 0) {
+                        out.ranges.push_back({values[i], values[i]});
+                        out.steps.push_back(1);
+                    }
+                }
+                continue;
+            }
+        } else {
+            if (!parse_number(ends[0], a)) {
+                err = "bad number in calendar field: " + text;
+                return false;
+            }
+            b = a;
+            if (ends.size() == 2 && !parse_number(ends[1], b)) {
+                err = "bad range end in calendar field: " + text;
+                return false;
+            }
+        }
+        if (a > b) {
+            std::swap(a, b);
+        }
+        if (a < base || b > max) {
+            err = "calendar value out of range in: " + text;
+            return false;
+        }
+        out.ranges.push_back({a, b});
+        out.steps.push_back(step);
+    }
     return true;
 }
 
-time_t calendar_next(const CalSpec &spec, time_t now)
+bool parse_date(const std::string &text, CalSpec &spec, std::string &err)
 {
-    struct tm tm {};
-    localtime_r(&now, &tm);
-    tm.tm_isdst = -1;
+    // Year and month cannot contain '-' ranges; the day field may ("1-15").
+    size_t first = text.find('-');
+    if (first == std::string::npos) {
+        err = "bad date in OnCalendar: " + text;
+        return false;
+    }
+    size_t second = text.find('-', first + 1);
+    if (second == std::string::npos) {
+        err = "bad date in OnCalendar: " + text;
+        return false;
+    }
+    std::string year = text.substr(0, first);
+    std::string month = text.substr(first + 1, second - first - 1);
+    std::string day = text.substr(second + 1);
+    return parse_field(year, 0, 9999, spec.year, false, err) &&
+           parse_field(month, 1, 12, spec.month, false, err) &&
+           parse_field(day, 1, 31, spec.day, false, err);
+}
 
-    switch (spec.kind) {
-    case CalKind::Minutely:
-        return (now / 60 + 1) * 60;
-    case CalKind::Hourly:
-        tm.tm_min = 0;
-        tm.tm_sec = 0;
-        if (mktime(&tm) <= now) {
-            tm.tm_hour++;
-        }
-        return mktime(&tm);
-    case CalKind::Weekly:
-        tm.tm_hour = 0;
-        tm.tm_min = 0;
-        tm.tm_sec = 0;
-        {
-            int delta = (1 - tm.tm_wday + 7) % 7;
+bool parse_time(const std::string &text, CalSpec &spec, std::string &err)
+{
+    std::vector<std::string> parts = split(text, ':');
 
-            tm.tm_mday += (delta == 0) ? 7 : delta;
+    if (parts.size() < 2 || parts.size() > 3) {
+        err = "bad time in OnCalendar: " + text;
+        return false;
+    }
+    if (!parse_field(parts[0], 0, 23, spec.hour, false, err) ||
+        !parse_field(parts[1], 0, 59, spec.minute, false, err)) {
+        return false;
+    }
+    if (parts.size() == 3) {
+        if (!parse_field(parts[2], 0, 59, spec.second, false, err)) {
+            return false;
         }
-        return mktime(&tm);
-    case CalKind::Monthly:
-        tm.tm_mday = 1;
-        tm.tm_mon++;
-        tm.tm_hour = 0;
-        tm.tm_min = 0;
-        tm.tm_sec = 0;
-        return mktime(&tm);
-    case CalKind::Yearly:
-        tm.tm_mon = 0;
-        tm.tm_mday = 1;
-        tm.tm_hour = 0;
-        tm.tm_min = 0;
-        tm.tm_sec = 0;
-        tm.tm_year++;
-        return mktime(&tm);
-    case CalKind::Daily:
-        tm.tm_hour = spec.hour;
-        tm.tm_min = spec.minute;
-        tm.tm_sec = spec.second;
-        if (mktime(&tm) <= now) {
-            tm.tm_mday++;
+    } else {
+        spec.second.ranges.push_back({0, 0});
+        spec.second.steps.push_back(1);
+        spec.second.any = false;
+    }
+    return true;
+}
+
+bool parse_weekday_token(const std::string &token, CalSpec &spec, std::string &err)
+{
+    return parse_field(token, 0, 6, spec.weekday, true, err);
+}
+
+bool parse_calendar(const std::string &input, CalSpec &spec, std::string &err)
+{
+    std::string text = input;
+
+    // Aliases are the canonical grammar with a fixed date/time.
+    if (text == "minutely") {
+        text = "*-*-* *:*:00";
+    } else if (text == "hourly") {
+        text = "*-*-* *:00:00";
+    } else if (text == "daily" || text == "midnight") {
+        text = "*-*-* 00:00:00";
+    } else if (text == "weekly") {
+        text = "Mon *-*-* 00:00:00";
+    } else if (text == "monthly") {
+        text = "*-*-01 00:00:00";
+    } else if (text == "yearly" || text == "annually") {
+        text = "*-01-01 00:00:00";
+    }
+    size_t i = 0;
+
+    while (i < text.size() && text[i] == ' ') {
+        i++;
+    }
+    if (i < text.size() && std::isalpha(static_cast<unsigned char>(text[i]))) {
+        size_t end = text.find(' ', i);
+        std::string token = text.substr(i, end == std::string::npos ? std::string::npos : end - i);
+
+        if (!parse_weekday_token(token, spec, err)) {
+            return false;
         }
-        return mktime(&tm);
+        i = (end == std::string::npos) ? text.size() : end + 1;
+        while (i < text.size() && text[i] == ' ') {
+            i++;
+        }
+    }
+    if (i < text.size()) {
+        size_t end = text.find(' ', i);
+        std::string token = text.substr(i, end == std::string::npos ? std::string::npos : end - i);
+
+        if (token.find('-') != std::string::npos) {
+            if (!parse_date(token, spec, err)) {
+                return false;
+            }
+            i = (end == std::string::npos) ? text.size() : end + 1;
+            while (i < text.size() && text[i] == ' ') {
+                i++;
+            }
+        }
+    }
+    if (i < text.size()) {
+        std::string token = text.substr(i);
+
+        if (token.find(':') == std::string::npos) {
+            err = "OnCalendar needs a time: " + input;
+            return false;
+        }
+        if (!parse_time(token, spec, err)) {
+            return false;
+        }
+    } else {
+        // Date or weekday alone means midnight.
+        spec.hour.ranges.push_back({0, 0});
+        spec.hour.steps.push_back(1);
+        spec.minute.ranges.push_back({0, 0});
+        spec.minute.steps.push_back(1);
+        spec.second.ranges.push_back({0, 0});
+        spec.second.steps.push_back(1);
+    }
+    // Omitted fields are wildcards.
+    if (spec.weekday.ranges.empty() && !spec.weekday.any) {
+        spec.weekday.any = true;
+    }
+    if (spec.year.ranges.empty() && !spec.year.any) {
+        spec.year.any = true;
+    }
+    if (spec.month.ranges.empty() && !spec.month.any) {
+        spec.month.any = true;
+    }
+    if (spec.day.ranges.empty() && !spec.day.any && !spec.day.last) {
+        spec.day.any = true;
+    }
+    return true;
+}
+
+bool is_last_day(const struct tm &tm)
+{
+    struct tm probe = tm;
+
+    probe.tm_mday = 1;
+    probe.tm_mon++;
+    if (probe.tm_mon > 11) {
+        probe.tm_mon = 0;
+        probe.tm_year++;
+    }
+    probe.tm_hour = 12;
+    probe.tm_min = 0;
+    probe.tm_sec = 0;
+    time_t first_next = mktime(&probe);
+
+    if (first_next < 0) {
+        return false;
+    }
+    probe.tm_mday = 0;  // normalizes to the last day of the previous month
+    time_t last = mktime(&probe);
+
+    if (last < 0) {
+        return false;
+    }
+    struct tm last_tm {};
+
+    localtime_r(&last, &last_tm);
+    return last_tm.tm_mday == tm.tm_mday && last_tm.tm_mon == tm.tm_mon;
+}
+
+time_t calendar_next(const CalSpec &spec, time_t base)
+{
+    struct tm start {};
+
+    if (localtime_r(&base, &start) == nullptr) {
+        return -1;
+    }
+    for (int day_offset = 0; day_offset <= 366 * 8; day_offset++) {
+        struct tm date = start;
+
+        // Normalize the date at noon to avoid DST midnight jumps.
+        date.tm_hour = 12;
+        date.tm_min = 0;
+        date.tm_sec = 0;
+        date.tm_mday += day_offset;
+        date.tm_isdst = -1;
+        time_t noon = mktime(&date);
+
+        if (noon < 0) {
+            return -1;
+        }
+        struct tm day {};
+        localtime_r(&noon, &day);
+        if (!spec.weekday.matches(day.tm_wday)) {
+            continue;
+        }
+        if (!spec.month.matches(day.tm_mon + 1)) {
+            continue;
+        }
+        if (!spec.day.matches(day.tm_mday) && !(spec.day.last && is_last_day(day))) {
+            continue;
+        }
+        if (!spec.year.matches(day.tm_year + 1900)) {
+            continue;
+        }
+        std::vector<int> hours;
+        std::vector<int> minutes;
+        std::vector<int> seconds;
+
+        for (int v = 0; v <= 23; v++) {
+            if (spec.hour.matches(v)) {
+                hours.push_back(v);
+            }
+        }
+        for (int v = 0; v <= 59; v++) {
+            if (spec.minute.matches(v)) {
+                minutes.push_back(v);
+            }
+        }
+        for (int v = 0; v <= 59; v++) {
+            if (spec.second.matches(v)) {
+                seconds.push_back(v);
+            }
+        }
+        for (int h : hours) {
+            for (int m : minutes) {
+                for (int s : seconds) {
+                    struct tm cand = day;
+
+                    cand.tm_hour = h;
+                    cand.tm_min = m;
+                    cand.tm_sec = s;
+                    cand.tm_isdst = -1;
+                    time_t t = mktime(&cand);
+
+                    if (t > base) {
+                        return t;
+                    }
+                }
+            }
+        }
     }
     return -1;
 }
@@ -166,7 +486,7 @@ bool timer_calendar_next(const std::string &spec, time_t base, time_t &out,
     time_t next = calendar_next(cs, base);
 
     if (next < 0) {
-        err = "OnCalendar out of range: " + spec;
+        err = "OnCalendar has no future occurrence: " + spec;
         return false;
     }
     out = next;

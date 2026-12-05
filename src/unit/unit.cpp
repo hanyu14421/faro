@@ -10,6 +10,10 @@
 
 #include "unit/ini.hpp"
 
+#include <grp.h>
+#include <pwd.h>
+#include <cstdlib>
+
 namespace faro {
 namespace {
 
@@ -100,6 +104,41 @@ bool is_sandbox_key(const std::string &key)
         }
     }
     return false;
+}
+
+// Numeric id or a name resolved through /etc/passwd or /etc/group.
+bool parse_id(const std::string &text, bool group, int &out)
+{
+    if (text.empty()) {
+        return false;
+    }
+    bool digits = true;
+    for (char c : text) {
+        if (c < '0' || c > '9') {
+            digits = false;
+            break;
+        }
+    }
+    if (digits) {
+        out = std::atoi(text.c_str());
+        return out >= 0;
+    }
+    if (group) {
+        struct group *g = getgrnam(text.c_str());
+
+        if (g == nullptr) {
+            return false;
+        }
+        out = static_cast<int>(g->gr_gid);
+        return true;
+    }
+    struct passwd *p = getpwnam(text.c_str());
+
+    if (p == nullptr) {
+        return false;
+    }
+    out = static_cast<int>(p->pw_uid);
+    return true;
 }
 
 int parse_int(const std::string &text, int fallback)
@@ -412,9 +451,14 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.timer.on_calendar.push_back(e.value);
             } else if (key == "Unit") {
                 uf.timer.unit = strip_unit_suffix(e.value);
+            } else if (key == "AccuracySec") {
+                uf.timer.accuracy_sec = parse_duration(e.value, 1.0);
+            } else if (key == "RandomizedDelaySec") {
+                uf.timer.randomized_sec = parse_duration(e.value, 0.0);
+            } else if (key == "RemainAfterElapse") {
+                uf.timer.remain_after_elapse = (e.value == "yes" || e.value == "true");
             } else if (key == "Persistent") {
-                add_diag(uf, Severity::Warning, "FARO.W.TIMER.PERSISTENT", e.line, key,
-                         "Persistent= is not supported; a missed timer simply runs once on boot");
+                uf.timer.persistent = (e.value == "yes" || e.value == "true");
             } else {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
                          "unknown or unimplemented [Timer] directive");
@@ -432,6 +476,8 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.socket.listen.push_back({ListenKind::Datagram, e.value});
             } else if (key == "ListenFIFO") {
                 uf.socket.listen.push_back({ListenKind::Fifo, e.value});
+            } else if (key == "ListenNetlink") {
+                uf.socket.listen.push_back({ListenKind::Netlink, e.value});
             } else if (key == "Accept") {
                 uf.socket.accept = (e.value == "yes" || e.value == "true");
             } else if (key == "Service") {
@@ -440,9 +486,42 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.socket.socket_mode = e.value;
             } else if (key == "ListenBacklog") {
                 uf.socket.backlog = parse_int(e.value, uf.socket.backlog);
+            } else if (key == "SocketUser") {
+                int id = -1;
+                if (parse_id(e.value, false, id)) {
+                    uf.socket.uid = id;
+                } else {
+                    add_diag(uf, Severity::Error, "FARO.E.SOCKET.USER", e.line, key,
+                             "cannot resolve SocketUser=: " + e.value);
+                }
+            } else if (key == "SocketGroup") {
+                int id = -1;
+                if (parse_id(e.value, true, id)) {
+                    uf.socket.gid = id;
+                } else {
+                    add_diag(uf, Severity::Error, "FARO.E.SOCKET.GROUP", e.line, key,
+                             "cannot resolve SocketGroup=: " + e.value);
+                }
+            } else if (key == "ReusePort") {
+                uf.socket.reuse_port = (e.value == "yes" || e.value == "true");
+            } else if (key == "FreeBind") {
+                uf.socket.free_bind = (e.value == "yes" || e.value == "true");
             } else if (key == "PassCredentials") {
-                add_diag(uf, Severity::Warning, "FARO.W.SOCKET.PASS", e.line, key,
-                         "PassCredentials= is not implemented; SO_PEERCRED is always readable");
+                uf.socket.pass_credentials = (e.value == "yes" || e.value == "true");
+            } else if (key == "BindIPv6Only") {
+                if (e.value == "both") {
+                    uf.socket.v6_only = V6Only::Both;
+                } else if (e.value == "ipv6-only") {
+                    uf.socket.v6_only = V6Only::Ipv6Only;
+                } else if (e.value == "default") {
+                    uf.socket.v6_only = V6Only::Default;
+                } else {
+                    add_diag(uf, Severity::Warning, "FARO.W.SOCKET.V6ONLY", e.line, key,
+                             "BindIPv6Only= expects default, both or ipv6-only");
+                }
+            } else if (key == "Symlinks") {
+                add_diag(uf, Severity::Warning, "FARO.W.SOCKET.SYMLINK", e.line, key,
+                         "Symlinks= is not implemented; bind the extra path instead");
             } else {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
                          "unknown or unimplemented [Socket] directive");
@@ -475,6 +554,10 @@ UnitFile parse_unit_file(const std::string &path)
         }
         if (uf.timer.unit.empty()) {
             uf.timer.unit = uf.name;
+        }
+        if (uf.timer.persistent && uf.timer.on_calendar.empty()) {
+            add_diag(uf, Severity::Warning, "FARO.W.TIMER.PERSISTENT", 0, "Persistent",
+                     "Persistent= only applies to OnCalendar= timers");
         }
         if (!uf.spec.exec_start.empty()) {
             add_diag(uf, Severity::Error, "FARO.E.TIMER.EXEC", 0, "ExecStart",

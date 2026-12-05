@@ -1,12 +1,17 @@
-// Faro — timer units: monotonic triggers plus a small OnCalendar subset.
+// Faro — timer units: monotonic triggers, OnCalendar, accuracy and randomness.
 // SPDX-License-Identifier: MIT
 #include "manager/manager_internal.hpp"
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <string>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include "manager/manager.hpp"
 #include "manager/timer.hpp"
@@ -14,53 +19,190 @@
 namespace faro {
 namespace {
 
+constexpr int64_t kNsPerSec = 1000000000;
+
 int64_t seconds_to_ns(double sec)
 {
-    return static_cast<int64_t>(sec * 1000000000.0);
+    return static_cast<int64_t>(sec * static_cast<double>(kNsPerSec));
 }
 
-}  // namespace
-
-// Computes the next fire time for the union of triggers. Returns 0 when no
-// future trigger exists, -1 on a bad calendar expression.
-static int64_t timer_next_ns(const TimerSpec &spec, uint64_t now_ns, uint64_t boot_ns,
-                      uint64_t last_ns, std::string &err)
+time_t wall_seconds()
 {
-    bool have = false;
-    int64_t best = 0;
-    auto consider = [&](int64_t when) {
-        if (when > static_cast<int64_t>(now_ns) && (!have || when < best)) {
-            best = when;
-            have = true;
+    struct timespec ts {};
+
+    (void)clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec;
+}
+
+// SplitMix64: enough for scheduling jitter, no dependency on <random>.
+uint64_t splitmix64()
+{
+    static uint64_t state = 0;
+
+    if (state == 0) {
+        struct timespec ts {};
+
+        (void)clock_gettime(CLOCK_REALTIME, &ts);
+        state = static_cast<uint64_t>(ts.tv_nsec) ^
+                (static_cast<uint64_t>(ts.tv_sec) << 20) ^
+                (static_cast<uint64_t>(getpid()) << 40) ^ 0x9e3779b97f4a7c15ull;
+    }
+    state += 0x9e3779b97f4a7c15ull;
+    uint64_t z = state;
+
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+struct NextFire {
+    bool has = false;
+    int64_t mono = 0;  // nominal monotonic onset
+    time_t wall = 0;   // nominal wall-clock onset (for calendar bookkeeping)
+};
+
+NextFire next_fire(const TimerSpec &spec, uint64_t mono_now, uint64_t boot_ns,
+                   uint64_t last_mono, time_t last_wall, bool inactive_ok,
+                   uint64_t inactive_since, std::string &err)
+{
+    NextFire best;
+    auto consider = [&](int64_t mono, time_t wall) {
+        if (mono > static_cast<int64_t>(mono_now) && (!best.has || mono < best.mono)) {
+            best.has = true;
+            best.mono = mono;
+            best.wall = wall;
         }
     };
+    time_t wall_now = wall_seconds();
 
-    int64_t now_sec = static_cast<int64_t>(now_ns / 1000000000ull);
+    if (last_mono == 0 && spec.on_boot_sec >= 0) {
+        int64_t offset = seconds_to_ns(spec.on_boot_sec);
 
-    if (last_ns == 0 && spec.on_boot_sec >= 0) {
-        consider(static_cast<int64_t>(boot_ns) + seconds_to_ns(spec.on_boot_sec));
+        consider(static_cast<int64_t>(boot_ns) + offset,
+                 wall_now + static_cast<time_t>(spec.on_boot_sec));
     }
-    if (last_ns == 0 && spec.on_active_sec >= 0) {
-        consider(static_cast<int64_t>(now_ns) + seconds_to_ns(spec.on_active_sec));
-    }
-    if (spec.on_unit_inactive_sec >= 0) {
-        consider(static_cast<int64_t>(now_ns) + seconds_to_ns(spec.on_unit_inactive_sec));
-    }
-    time_t base = now_sec;
+    if (last_mono == 0 && spec.on_active_sec >= 0) {
+        int64_t offset = seconds_to_ns(spec.on_active_sec);
 
-    if (last_ns != 0 && static_cast<int64_t>(last_ns / 1000000000ull) > base) {
-        base = static_cast<time_t>(last_ns / 1000000000ull);
+        consider(static_cast<int64_t>(mono_now) + offset,
+                 wall_now + static_cast<time_t>(spec.on_active_sec));
+    }
+    if (inactive_ok && spec.on_unit_inactive_sec >= 0 && inactive_since != 0) {
+        int64_t offset = seconds_to_ns(spec.on_unit_inactive_sec);
+
+        consider(static_cast<int64_t>(inactive_since) + offset,
+                 wall_now + static_cast<time_t>(spec.on_unit_inactive_sec));
+    }
+    time_t base_wall = wall_now;
+
+    if (last_wall > base_wall) {
+        base_wall = last_wall;
     }
     for (const std::string &cal : spec.on_calendar) {
         time_t next = 0;
 
-        if (!timer_calendar_next(cal, base, next, err)) {
-            return -1;
+        if (!timer_calendar_next(cal, base_wall, next, err)) {
+            return NextFire{};
         }
-        consider(static_cast<int64_t>(next * 1000000000ll));
+        if (next > base_wall) {
+            int64_t delta = (next - wall_now) * kNsPerSec;
+
+            consider(static_cast<int64_t>(mono_now) + delta, next);
+        }
     }
-    return have ? best : 0;
+    return best;
 }
+
+bool ensure_dir(const std::string &path)
+{
+    if (path.empty()) {
+        return false;
+    }
+    std::string cur;
+
+    for (size_t i = 0; i < path.size(); i++) {
+        cur.push_back(path[i]);
+        if (path[i] == '/' && i > 0) {
+            (void)mkdir(cur.c_str(), 0755);
+        }
+    }
+    if (mkdir(path.c_str(), 0755) == 0 || errno == EEXIST) {
+        return true;
+    }
+    return false;
+}
+
+std::string state_path(const std::string &state_dir, const std::string &key)
+{
+    return state_dir + "/timers/" + key;
+}
+
+bool read_last_wall(const std::string &path, time_t &out)
+{
+    FILE *f = fopen(path.c_str(), "re");
+
+    if (f == nullptr) {
+        return false;
+    }
+    long long v = 0;
+    int rc = fscanf(f, "%lld", &v);
+
+    (void)fclose(f);
+    if (rc != 1 || v <= 0) {
+        return false;
+    }
+    out = static_cast<time_t>(v);
+    return true;
+}
+
+bool write_last_wall(const std::string &path, time_t value)
+{
+    std::string tmp = path + ".tmp";
+    FILE *f = fopen(tmp.c_str(), "we");
+
+    if (f == nullptr) {
+        return false;
+    }
+    bool ok = fprintf(f, "%lld\n", static_cast<long long>(value)) > 0;
+
+    ok = (fclose(f) == 0) && ok;
+    ok = (rename(tmp.c_str(), path.c_str()) == 0) && ok;
+    if (!ok) {
+        (void)unlink(tmp.c_str());
+    }
+    return ok;
+}
+
+// Earliest OnCalendar occurrence that is later than `last` and not later than
+// `now`. Returns false when nothing was missed.
+bool missed_calendar(const TimerSpec &spec, time_t last, time_t now, time_t &found)
+{
+    bool any = false;
+
+    for (const std::string &cal : spec.on_calendar) {
+        time_t base = last;
+        time_t cand = 0;
+        std::string err;
+
+        for (int i = 0; i < 2048; i++) {
+            if (!timer_calendar_next(cal, base, cand, err)) {
+                break;
+            }
+            if (cand > now) {
+                break;
+            }
+            found = any ? std::min(found, cand) : cand;
+            any = true;
+            if (cand == base) {
+                break;
+            }
+            base = cand;
+        }
+    }
+    return any;
+}
+
+}  // namespace
 
 namespace detail {
 
@@ -83,6 +225,36 @@ int Manager::start_timer(int idx)
     u.svc.generation++;
     u.svc.failed = 0;
     u.timer_last_ns = 0;
+    u.timer_last_wall = 0;
+    u.timer_inactive_since_ns = 0;
+    u.timer_target_was_active = false;
+
+    // Persistent OnCalendar timers catch up once if an occurrence was missed
+    // while the manager was not running.
+    const TimerSpec &spec = u.file.timer;
+
+    if (spec.persistent && !spec.on_calendar.empty()) {
+        std::string dir = state_dir_ + "/timers";
+        std::string path = state_path(state_dir_, u.key);
+        time_t last = 0;
+
+        if (ensure_dir(dir) && read_last_wall(path, last)) {
+            time_t now = wall_seconds();
+            time_t missed = 0;
+
+            u.timer_last_wall = last;
+            if (missed_calendar(spec, last, now, missed)) {
+                int t = index_of(spec.unit);
+
+                if (t >= 0 && units_[static_cast<size_t>(t)].svc.state == FARO_STOPPED) {
+                    units_[static_cast<size_t>(t)].svc.target = FARO_STARTED;
+                    units_[static_cast<size_t>(t)].svc.failed = 0;
+                    u.timer_last_wall = now;
+                    (void)write_last_wall(path, now);
+                }
+            }
+        }
+    }
     arm_timer(idx);
     return 0;
 }
@@ -103,6 +275,101 @@ void Manager::stop_timer(int idx)
     u.svc.pid = 0;
 }
 
+void Manager::advance_timers()
+{
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
+        if (u.file.kind != UnitKind::Timer || u.svc.state != FARO_STARTED) {
+            continue;
+        }
+        int t = index_of(u.file.timer.unit);
+
+        if (t < 0) {
+            continue;
+        }
+        const faro_service &target = units_[static_cast<size_t>(t)].svc;
+
+        if (target.state != FARO_STOPPED) {
+            u.timer_target_was_active = true;
+            u.timer_inactive_since_ns = 0;
+            continue;
+        }
+        if (u.timer_target_was_active && u.timer_inactive_since_ns == 0) {
+            u.timer_inactive_since_ns = faro_now_ns();
+            if (u.file.timer.on_unit_inactive_sec >= 0 && u.timer_id < 0) {
+                arm_timer(static_cast<int>(i));
+            }
+        }
+    }
+}
+
+void Manager::write_timer_state(int idx)
+{
+    Unit &u = units_[idx];
+
+    if (!u.file.timer.persistent || u.file.timer.on_calendar.empty() || u.timer_last_wall == 0) {
+        return;
+    }
+    std::string dir = state_dir_ + "/timers";
+
+    if (!ensure_dir(dir)) {
+        note("WARN", "timer " + u.file.name + ": cannot create " + dir + "; persistence skipped");
+        return;
+    }
+    if (!write_last_wall(state_path(state_dir_, u.key), u.timer_last_wall)) {
+        note("WARN", "timer " + u.file.name + ": cannot write timer state");
+    }
+}
+
+void Manager::handle_timer_unit(int idx)
+{
+    if (idx < 0 || idx >= static_cast<int>(units_.size())) {
+        return;
+    }
+    Unit &u = units_[idx];
+
+    u.timer_id = -1;
+    if (shutting_down_ || u.svc.target == FARO_STOPPED) {
+        return;
+    }
+    time_t wall = wall_seconds();
+
+    u.timer_last_ns = faro_now_ns();
+    // Keep the nominal onset: with AccuracySec the callback may run early.
+    u.timer_last_wall = (u.timer_next_wall > u.timer_last_wall) ? u.timer_next_wall : wall;
+    u.timer_next_wall = 0;
+    u.timer_next_ns = 0;
+    u.timer_inactive_since_ns = 0;
+
+    int t = index_of(u.file.timer.unit);
+
+    if (t < 0) {
+        note("ERR", "timer " + u.file.name + ": target unit not loaded: " + u.file.timer.unit);
+    } else if (units_[static_cast<size_t>(t)].svc.state == FARO_STOPPED) {
+        units_[static_cast<size_t>(t)].svc.target = FARO_STARTED;
+        units_[static_cast<size_t>(t)].svc.failed = 0;
+        // advance() runs on the manager tick, never from inside a callback.
+    }
+    write_timer_state(idx);
+
+    std::string err;
+    NextFire nf = next_fire(u.file.timer, faro_now_ns(), boot_ns_, u.timer_last_ns,
+                            u.timer_last_wall, false, 0, err);
+
+    if (!err.empty()) {
+        note("ERR", "timer " + u.file.name + ": " + err);
+        return;
+    }
+    if (!nf.has && !u.file.timer.remain_after_elapse) {
+        u.svc.state = FARO_STOPPED;
+        u.svc.target = FARO_STOPPED;
+        u.svc.pid = 0;
+        return;
+    }
+    arm_timer(idx);
+}
+
 void Manager::arm_timer(int idx)
 {
     Unit &u = units_[idx];
@@ -110,19 +377,52 @@ void Manager::arm_timer(int idx)
     if (shutting_down_ || u.svc.target == FARO_STOPPED) {
         return;
     }
-    std::string err;
-    int64_t next = timer_next_ns(u.file.timer, faro_now_ns(), boot_ns_, u.timer_last_ns, err);
+    int t = index_of(u.file.timer.unit);
+    bool target_active = false;
+    uint64_t inactive_since = 0;
 
-    if (next < 0) {
+    if (t >= 0) {
+        target_active = units_[static_cast<size_t>(t)].svc.state != FARO_STOPPED;
+    }
+    if (!target_active && u.timer_target_was_active) {
+        inactive_since = u.timer_inactive_since_ns;
+    }
+    std::string err;
+    NextFire nf = next_fire(u.file.timer, faro_now_ns(), boot_ns_, u.timer_last_ns,
+                            u.timer_last_wall, !target_active, inactive_since, err);
+
+    if (!err.empty()) {
         note("ERR", "timer " + u.file.name + ": " + err);
         return;
     }
-    if (next == 0) {
+    if (!nf.has) {
+        u.timer_next_ns = 0;
+        u.timer_next_wall = 0;
         return;
     }
+    uint64_t now = faro_now_ns();
+    int64_t deadline = nf.mono;
+    const TimerSpec &spec = u.file.timer;
+
+    if (spec.accuracy_sec > 0) {
+        deadline -= seconds_to_ns(spec.accuracy_sec);
+    }
+    if (spec.randomized_sec > 0) {
+        double span = spec.randomized_sec;
+
+        deadline += static_cast<int64_t>(splitmix64() %
+                                         static_cast<uint64_t>(seconds_to_ns(span)));
+    }
+    int64_t floor_ns = static_cast<int64_t>(now) + 1000000;
+
+    if (deadline < floor_ns) {
+        deadline = floor_ns;
+    }
+    u.timer_next_ns = nf.mono > 0 ? static_cast<uint64_t>(nf.mono) : 0;
+    u.timer_next_wall = nf.wall;
     detail::TimerTag *tag = new detail::TimerTag{this, idx, false};
 
-    u.timer_id = faro_loop_add_timer(loop_, static_cast<uint64_t>(next),
+    u.timer_id = faro_loop_add_timer(loop_, static_cast<uint64_t>(deadline),
                                      detail::timer_unit_cb, tag);
     if (u.timer_id < 0) {
         delete tag;

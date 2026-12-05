@@ -56,30 +56,47 @@ static int mkdir_p(const char *path, mode_t mode)
 // One stage of "mount and prove it works".
 typedef int (*stage_fn)(void);
 
+static void append_stage_record(const char *stage)
+{
+    size_t used = strlen(g_early_stage_log);
+    if (used < sizeof(g_early_stage_log)) {
+        snprintf(g_early_stage_log + used,
+                 sizeof(g_early_stage_log) - used, "%s COMPLETE\n", stage);
+    }
+}
+
+/* Write the pending records.  Keep them in memory unless the whole write
+ * succeeds, so a failed boot-stage update can be retried by a later record. */
+static int flush_stage_records(void)
+{
+    if (mkdir_p("/run/faro", 0755) != 0) {
+        return -1;
+    }
+    FILE *f = fopen(STAGE_FILE, "ae");
+    if (f == NULL) {
+        return -1;
+    }
+    int ok = fputs(g_early_stage_log, f) >= 0;
+    if (fclose(f) != 0) {
+        ok = 0;
+    }
+    if (!ok) {
+        return -1;
+    }
+    g_early_stage_log[0] = '\0';
+    return 0;
+}
+
 static void record(const char *stage)
 {
+    append_stage_record(stage);
     if (!is_mounted("/run")) {
         /* S0-S3 run before the runtime directory exists.  Keep their records
          * in memory and flush them once /run is available, so the on-disk
          * record really covers every completed stage. */
-        size_t used = strlen(g_early_stage_log);
-        if (used < sizeof(g_early_stage_log)) {
-            snprintf(g_early_stage_log + used,
-                     sizeof(g_early_stage_log) - used, "%s COMPLETE\n", stage);
-        }
         return;
     }
-    (void)mkdir_p("/run/faro", 0755);
-    FILE *f = fopen(STAGE_FILE, "ae");
-    if (f == NULL) {
-        return;
-    }
-    if (g_early_stage_log[0] != '\0') {
-        fputs(g_early_stage_log, f);
-        g_early_stage_log[0] = '\0';
-    }
-    fprintf(f, "%s COMPLETE\n", stage);
-    fclose(f);
+    (void)flush_stage_records();
 }
 
 static int stage_s0_console(void)
@@ -619,6 +636,10 @@ bool faro_boot_is_pid1(bool *verified)
 int faro_boot_run(bool in_container, char *err, size_t errlen)
 {
     size_t n = sizeof(k_stages) / sizeof(k_stages[0]);
+
+    /* One boot run owns one set of stage records.  Do not let a previous
+     * invocation (tests, or a future re-exec) leak stale stage lines. */
+    g_early_stage_log[0] = '\0';
 
     for (size_t i = 0; i < n; i++) {
         const struct stage *st = &k_stages[i];

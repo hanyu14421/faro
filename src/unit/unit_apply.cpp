@@ -31,16 +31,42 @@ void add_dependency_dir(UnitFile &uf, int line, const std::string &key,
                  "cannot read dependency directory " + path + ": " + ec.message());
         return;
     }
-    for (const auto &entry : it) {
-        if (!entry.is_regular_file(ec)) {
-            ec.clear();
-            continue;
-        }
-        std::string name = strip_unit_suffix(entry.path().filename().string());
 
-        if (name.empty()) {
-            continue;
+    std::vector<std::string> found;
+    size_t entry_errors = 0;
+    const fs::directory_iterator end;
+
+    while (it != end) {
+        std::error_code type_ec;
+
+        if (it->is_regular_file(type_ec)) {
+            std::string name = strip_unit_suffix(it->path().filename().string());
+
+            if (!name.empty() &&
+                std::find(found.begin(), found.end(), name) == found.end()) {
+                found.push_back(name);
+            }
+        } else if (type_ec) {
+            ++entry_errors;
         }
+        it.increment(ec);
+        if (ec) {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.DEPDIR", line, key,
+                     "dependency directory " + path + " changed while reading: " +
+                         ec.message());
+            break;
+        }
+    }
+    if (entry_errors != 0) {
+        add_diag(uf, Severity::Warning, "FARO.W.UNIT.DEPDIR", line, key,
+                 "could not inspect " + std::to_string(entry_errors) +
+                     " entries in dependency directory " + path);
+    }
+
+    /* Directory order is unspecified; sort so the same tree always yields
+     * the same dependency list. */
+    std::sort(found.begin(), found.end());
+    for (const auto &name : found) {
         if (std::find(out.begin(), out.end(), name) == out.end()) {
             out.push_back(name);
         }

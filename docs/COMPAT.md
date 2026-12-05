@@ -12,9 +12,9 @@ These are not missing features; they are design decisions.
 | sandboxing (`ProtectSystem=`, `PrivateTmp=`, `NoNewPrivileges=`, `CapabilityBoundingSet=`, `SystemCallFilter=`, …) | **never** | isolation is the container's or VM's job; a supervisor that pretends to sandbox invites false confidence |
 | binary log format | **never** | logs must be greppable and tail-able with coreutils; no journal file format, no index |
 | cgroup resource limits (`MemoryMax=`, `CPUQuota=`, `TasksMax=`, `IOWeight=`) | **never** | policy belongs to whoever owns the cgroup tree; faro only joins existing leaves |
-| D-Bus API, polkit, `sd_notify`, `sd_journal` | **never** | no library dependency, no daemon-to-daemon protocol |
+| D-Bus API, polkit, `sd_journal` | **never** | no library dependency, no daemon-to-daemon protocol |
 | five-state systemd model, job objects, `cancel` of a job | **never** | dinit's target model is smaller and easier to reason about |
-| `Notify=`, `BusName=`, `Forking=`, `Idle=` | **never** | liveness is process exit; anything else is guessing |
+| `BusName=`, `Forking=`, `Idle=` | **never** | no D-Bus, no forking detection |
 
 ## Supported now (M0)
 
@@ -24,7 +24,8 @@ See `docs/SPEC.md` §4 for the directive table. In short: `Type=process`,
 `restart-limit-count`, `RemainAfterExit`, `KillSignal`, `TimeoutStopSec`,
 `TimeoutStartSec`, `ExecReload`, `SuccessExitStatus`, `RestartPreventExitStatus`,
 `RestartForceExitStatus`, `UMask`, `Nice`, `KillMode`, `SendSIGKILL`,
-`FinalKillSignal`, `smooth-recovery`,
+`FinalKillSignal`, `smooth-recovery`, `Type=notify`, `NotifyAccess`,
+`WatchdogSec` (native `sd_notify` protocol, no libsystemd link),
 `ExecStartPost`, `stop-command`, `term-signal`, `restart-delay`,
 `Requires`, `Wants`, `After`, `Description`; plus `reload`, `add-dep`, `rm-dep`,
 `enable`/`disable` (`boot.d`), `mask`/`unmask` (`mask.d` → `/dev/null`),

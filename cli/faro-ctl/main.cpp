@@ -253,6 +253,9 @@ int main(int argc, char **argv)
             std::printf("PID:         %s\n", get(f, "pid").c_str());
             std::printf("Generation:  %s\n", get(f, "generation").c_str());
             std::printf("Restarts:    %s\n", get(f, "restart_count").c_str());
+            if (!get(f, "status").empty()) {
+                std::printf("Status:      %s\n", get(f, "status").c_str());
+            }
             return 0;
         }
     }

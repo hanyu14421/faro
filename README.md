@@ -26,6 +26,10 @@ M0 — the kernel of the supervisor is in place:
 - `enable`/`disable` with `boot.d` links, `mask`/`unmask` (link to `/dev/null`),
   `unload`, `is-enabled`
 - `failure-conditions=none|process-stops|process-fails` (dinit semantics)
+- `Type=notify` readiness (`$NOTIFY_SOCKET`, `READY=1`, `STATUS=`, `MAINPID=`),
+  `NotifyAccess=`, `WatchdogSec=` (`WATCHDOG=1`), no libsystemd link
+- `smooth-recovery=`, `KillMode=`, `SendSIGKILL=`, `FinalKillSignal=`,
+  `SuccessExitStatus=`, `RestartPreventExitStatus=`/`RestartForceExitStatus=`
 - `subscribe`: line-JSON event stream with a snapshot and a monotonic `seq`
 - socket units: `ListenStream=`/`ListenDatagram=`/`ListenFIFO=`, `Accept=yes|no`,
   fd 3 + `LISTEN_FDS`/`LISTEN_PID` passing

@@ -33,10 +33,10 @@ operation id, no cancel API (M0: `cancel` is intentionally absent).
 | `process` | the service is the direct child; `STARTED` once the fork succeeded; restart policy applies on exit |
 | `scripted` | the service is a command that runs to completion; `STARTED` on exit 0; with `RemainAfterExit=yes` it stays `STARTED` without a process; without it the unit ends `STOPPED` |
 | `oneshot` | accepted as an alias of `scripted` |
+| `notify` | process type that becomes `STARTED` on `READY=1` from the notification socket |
 
-Not supported, by decision: `notify`, `dbus`, `idle`, `forking` and any
-liveness probing beyond process exit. `bgprocess`/`PIDFile` are recognised
-directives but not implemented in M0.
+Not supported, by decision: `dbus`, `idle`, `forking`. `bgprocess`/`PIDFile` are
+recognised directives but not implemented.
 
 `ExecStartPre=` runs before the main command and must exit 0; a failure does not
 repeat that command, but the whole start may be retried by `Restart=`.
@@ -90,7 +90,7 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 
 | key | status |
 |---|---|
-| `Type=process\|scripted\|oneshot` | supported |
+| `Type=process\|scripted\|oneshot\|notify` | supported (`notify` waits for `READY=1`) |
 | `ExecStart=` | required; argv is split honouring quotes and backslashes |
 | `ExecStartPre=` | supported (single command) |
 | `ExecStartPost=` | supported (runs after the main command starts; failure fails the start) |
@@ -104,6 +104,8 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 | `restart-limit-count=` | dinit extension, supported |
 | `RemainAfterExit=` | supported for `scripted` |
 | `KillSignal=`, `TimeoutStopSec=`, `TimeoutStartSec=` | supported (`TimeoutStartSec=` kills a stuck `ExecStartPre`/main/`ExecStartPost` phase and marks the start failed) |
+| `NotifyAccess=` | `main` (default) or `all` (main or any descendant may notify) |
+| `WatchdogSec=` | supported for `Type=notify`; missed `WATCHDOG=1` sends `SIGABRT` to the main process |
 | `KillMode=` | `control-group` (default), `mixed`, `process`; `mixed` sends the stop signal to the main process and the final signal to the group |
 | `SendSIGKILL=`, `FinalKillSignal=` | supported (`SendSIGKILL=no` leaves the process alone after the stop timeout) |
 | `smooth-recovery=` | supported: process restarts while dependents keep running |
@@ -115,6 +117,14 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 | `failure-conditions=` | `none` / `process-stops` / `process-fails` (default), enforced |
 | `PIDFile=`, `stop-timeout=` | recognised, not implemented yet |
 | `run-in-cgroup=` | recognised; placement lands in M4 |
+
+Readiness notification uses a per-unit abstract Unix datagram socket in
+`$NOTIFY_SOCKET` (`@faro-notify/<manager-pid>/<unit-index>/<generation>`).
+No libsystemd is linked. Supported fields: `READY=1`, `STATUS=`,
+`WATCHDOG=1`, `RELOADING=0|1`, `STOPPING=1`, `MAINPID=`, `ERRNO=`. Messages
+from a pid other than the accepted set are ignored with a warning. A
+`Type=notify` service that exits before `READY=1`, or exceeds
+`TimeoutStartSec=` while waiting, fails the start.
 
 ### `[Install]`
 
@@ -144,6 +154,8 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SOCKET.GROUP` | error | `SocketGroup=` cannot be resolved |
 | `FARO.E.UNIT.CONDITION` | error | `failure-conditions=` not one of none/process-stops/process-fails |
 | `FARO.E.UNIT.NICE` | error | `Nice=` outside -20..19 |
+| `FARO.E.UNIT.NOTIFYACCESS` | error | `NotifyAccess=` not `main` or `all` |
+| `FARO.W.UNIT.WATCHDOG` | warning | `WatchdogSec=` on a non-notify service |
 | `FARO.E.UNIT.KILLMODE` | error | unknown `KillMode=` |
 | `FARO.E.UNIT.MISSING_DEP` | error | dependency name not found |
 | `FARO.E.UNIT.CYCLE` | error | dependency cycle |

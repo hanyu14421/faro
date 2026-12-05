@@ -12,6 +12,11 @@
 namespace faro {
 namespace detail {
 
+struct NotifyTag {
+    Manager *mgr = nullptr;
+    int idx = -1;
+};
+
 struct TimerTag {
     Manager *mgr = nullptr;
     int idx = -1;
@@ -33,6 +38,8 @@ void stop_timer_cb(void *user);
 void timer_unit_cb(void *user);
 void socket_cb(int fd, unsigned revents, void *user);
 void child_cb(pid_t pid, int status, void *user);
+void notify_cb(int fd, unsigned revents, void *user);
+void watchdog_cb(void *user);
 
 }  // namespace detail
 }  // namespace faro

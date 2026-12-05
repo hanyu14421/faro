@@ -282,7 +282,15 @@ const char *severity_name(Severity sev)
 
 const char *type_name(SvcType type)
 {
-    return (type == SvcType::Process) ? "process" : "scripted";
+    switch (type) {
+    case SvcType::Process:
+        return "process";
+    case SvcType::Scripted:
+        return "scripted";
+    case SvcType::Notify:
+        return "notify";
+    }
+    return "process";
 }
 
 std::string base_name(const std::string &path)
@@ -369,6 +377,8 @@ UnitFile parse_unit_file(const std::string &path)
                     uf.spec.type = SvcType::Process;
                 } else if (e.value == "scripted" || e.value == "oneshot") {
                     uf.spec.type = SvcType::Scripted;
+                } else if (e.value == "notify") {
+                    uf.spec.type = SvcType::Notify;
                 } else {
                     add_diag(uf, Severity::Error, "FARO.E.UNIT.TYPE", e.line, key,
                              "unsupported service type: " + e.value);
@@ -432,6 +442,21 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.spec.smooth_recovery = (e.value == "yes" || e.value == "true");
             } else if (key == "RemainAfterExit") {
                 uf.spec.remain_after_exit = (e.value == "yes" || e.value == "true");
+            } else if (key == "NotifyAccess") {
+                if (e.value == "main") {
+                    uf.spec.notify_access = NotifyAccess::Main;
+                } else if (e.value == "all") {
+                    uf.spec.notify_access = NotifyAccess::All;
+                } else {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.NOTIFYACCESS", e.line, key,
+                             "NotifyAccess= supports main or all");
+                }
+            } else if (key == "WatchdogSec") {
+                uf.spec.watchdog_sec = parse_sec(e.value, uf.spec.watchdog_sec);
+                if (uf.spec.type != SvcType::Notify && uf.spec.watchdog_sec > 0) {
+                    add_diag(uf, Severity::Warning, "FARO.W.UNIT.WATCHDOG", e.line, key,
+                             "WatchdogSec= only takes effect with Type=notify");
+                }
             } else if (key == "KillSignal") {
                 uf.spec.kill_signal = e.value;
             } else if (key == "term-signal") {

@@ -19,7 +19,8 @@ struct Diag {
     std::string message;
 };
 
-enum class SvcType { Process, Scripted };
+enum class SvcType { Process, Scripted, Notify };
+enum class NotifyAccess { Main, All };
 enum class RestartPolicy { No, OnFailure, Always, OnSuccess, OnAbnormal, OnAbort };
 enum class FailureConditions { None, ProcessStops, ProcessFails };
 enum class KillMode { ControlGroup, Mixed, Process };
@@ -90,6 +91,8 @@ struct ServiceSpec {
     int restart_limit = 5;
     bool remain_after_exit = false;
     bool smooth_recovery = false;
+    NotifyAccess notify_access = NotifyAccess::Main;
+    int watchdog_sec = 0;
     std::vector<std::string> success_exit_status;         // codes and signal names
     std::vector<std::string> restart_prevent_exit_status; // suppress restart on match
     std::vector<std::string> restart_force_exit_status;   // restart on match

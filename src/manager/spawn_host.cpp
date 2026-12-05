@@ -112,6 +112,18 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     for (const auto &f : spec.env_files) {
         detail::load_env_file(*this, f, env_pairs);
     }
+    if (stage == Stage::Main && spec.type == SvcType::Notify) {
+        env_pairs.erase(std::remove_if(env_pairs.begin(), env_pairs.end(),
+                                       [](const std::pair<std::string, std::string> &kv) {
+                                           return kv.first == "NOTIFY_SOCKET";
+                                       }),
+                        env_pairs.end());
+        if (open_notify(idx) < 0) {
+            fail_start(idx, "cannot create notification socket");
+            return -1;
+        }
+        env_pairs.emplace_back("NOTIFY_SOCKET", u.notify_socket);
+    }
     if (!pass_fds.empty()) {
         env_pairs.erase(std::remove_if(env_pairs.begin(), env_pairs.end(),
                                        [](const std::pair<std::string, std::string> &kv) {
@@ -191,6 +203,9 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     pid_t prev_pid = u.svc.pid;
     int rc = faro_spawn(&u.svc, &sp, &pid);
 
+    if (rc < 0) {
+        close_notify(idx);
+    }
     if (stage == Stage::Reload) {
         // faro_spawn records the child pid in the service; an auxiliary reload
         // command must not displace the running main process pid.
@@ -245,7 +260,9 @@ void Manager::spawn_next(int idx)
         }
         u.stage = Stage::Post;
         u.step = 0;
-        if (u.svc.type == FARO_TYPE_PROCESS) {
+        if (u.file.spec.type == SvcType::Notify) {
+            u.svc.state = FARO_STARTING;
+        } else if (u.svc.type == FARO_TYPE_PROCESS) {
             u.svc.state = FARO_STARTED;
             spawn_post(idx);
         }
@@ -287,6 +304,7 @@ int Manager::start_unit(int idx)
         !(u.smooth_restarting && u.svc.state == FARO_STARTING)) {
         return 0;
     }
+    close_notify(idx);
     u.smooth_restarting = false;
     u.svc.state = FARO_STARTING;
     u.svc.target = FARO_STARTED;
@@ -398,6 +416,7 @@ void Manager::fail_start(int idx, const std::string &why)
     cancel_restart_timer(idx);
     cancel_stop_timer(idx);
     cancel_start_timer(idx);
+    close_notify(idx);
     note("ERR", "unit " + std::string(u.svc.name) + " failed to start: " + why);
     if (wanted && retry && u.restart_count < u.file.spec.restart_limit) {
         u.restart_count++;
@@ -530,6 +549,7 @@ void Manager::release_stopped(int idx, int status)
 
     u.stage = Stage::None;
     cancel_start_timer(idx);
+    close_notify(idx);
     u.svc.state = FARO_STOPPED;
     u.svc.failed = 0;
     u.svc.last_status = status;
@@ -604,7 +624,11 @@ void Manager::handle_child(pid_t pid, int status)
     int idx = it->second.unit;
     Stage stage = it->second.stage;
 
+    bool ignored = it->second.ignored;
     children_.erase(it);
+    if (ignored) {
+        return;
+    }
     if (idx < 0 || idx >= static_cast<int>(units_.size())) {
         return;
     }
@@ -620,8 +644,7 @@ void Manager::handle_child(pid_t pid, int status)
 
     if (stage == Stage::Reload) {
         if (!ok) {
-            note("ERR", "unit " + std::string(u.svc.name) + ": ExecReload failed");
-            u.svc.failed = 1;
+            note("WARN", "unit " + std::string(u.svc.name) + ": ExecReload failed");
         }
         return;
     }
@@ -642,6 +665,15 @@ void Manager::handle_child(pid_t pid, int status)
         return;
     }
 
+    if (u.file.spec.type == SvcType::Notify && stage == Stage::Main &&
+        u.svc.state == FARO_STARTING) {
+        close_notify(idx);
+        fail_start(idx, "main exited before READY=1");
+        return;
+    }
+    if (stage == Stage::Main) {
+        close_notify(idx);
+    }
     if (stage == Stage::Pre) {
         if (!ok) {
             fail_start(idx, "ExecStartPre failed");

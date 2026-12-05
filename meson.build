@@ -93,6 +93,7 @@ cpp_core_sources = files(
   'src/unit/unit.cpp',
   'src/ipc/json.cpp',
   'src/manager/cgroup.cpp',
+  'src/manager/notify.cpp',
   'src/manager/timer.cpp',
   'src/manager/socket.cpp',
   'src/manager/events.cpp',

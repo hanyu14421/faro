@@ -45,6 +45,12 @@ struct Unit {
     int stop_timer = -1;
     int start_timer = -1;
     bool smooth_restarting = false;
+    int notify_fd = -1;
+    int watchdog_timer = -1;
+    std::string notify_socket;
+    std::string notify_status;
+    bool notify_reloading = false;
+    void *notify_tag = nullptr;
     int restart_count = 0;
     bool restart_after_stop = false;
     Stage stage = Stage::None;
@@ -109,6 +115,12 @@ public:
     void socket_unwatch(int idx);
     void handle_stop_timer(int idx);
     void handle_start_timer(int idx);
+    void handle_notify(int idx);
+    void close_notify(int idx);
+    void arm_watchdog(int idx);
+    void cancel_watchdog(int idx);
+    void handle_watchdog(int idx);
+    int open_notify(int idx);
     int reload_unit(const std::string &name, std::string &err);
 
     std::string status_json(int idx) const;
@@ -120,6 +132,7 @@ private:
     struct ChildInfo {
         int unit = -1;
         Stage stage = Stage::None;
+        bool ignored = false;
     };
 
     void resolve_deps(std::string &err);

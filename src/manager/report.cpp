@@ -23,6 +23,8 @@ std::string Manager::status_json(int idx) const
     out += "\"generation\":\"" + std::to_string(u.svc.generation) + "\",";
     out += "\"last_status\":\"" + std::to_string(u.svc.last_status) + "\",";
     out += "\"restart_count\":\"" + std::to_string(u.restart_count) + "\",";
+    out += "\"status\":\"" + u.notify_status + "\",";
+    out += "\"notify_reloading\":" + std::string(u.notify_reloading ? "true" : "false") + ",";
     out += "\"description\":\"" + u.file.spec.description + "\"";
     out += "}";
     return out;

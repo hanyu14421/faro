@@ -1,0 +1,107 @@
+/* Faro — spawn and signalling.
+ * SPDX-License-Identifier: MIT
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <signal.h>
+#include <stddef.h>
+#include <string.h>
+#include <unistd.h>
+
+extern char **environ;
+
+#include "faro/loop.h"
+#include "faro/spawn.h"
+
+static _Noreturn void child_run(const struct faro_spawn_spec *spec)
+{
+    sigset_t empty;
+
+    sigemptyset(&empty);
+    (void)sigprocmask(SIG_SETMASK, &empty, NULL);
+    (void)setpgid(0, 0);
+
+    if (spec->log_path != NULL) {
+        int fd = open(spec->log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
+
+        if (fd < 0) {
+            _exit(126);
+        }
+        if (dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0) {
+            _exit(126);
+        }
+        if (fd > STDERR_FILENO) {
+            (void)close(fd);
+        }
+    }
+
+    if (spec->cwd != NULL && chdir(spec->cwd) != 0) {
+        _exit(126);
+    }
+    if (spec->gid >= 0 && setgid((gid_t)spec->gid) != 0) {
+        _exit(126);
+    }
+    if (spec->uid >= 0) {
+        if (geteuid() == 0) {
+            (void)setgroups(0, NULL);
+        }
+        if (setuid((uid_t)spec->uid) != 0) {
+            _exit(126);
+        }
+    }
+
+    {
+        char *const *argv = spec->argv;
+        char *const *envp = (spec->envp != NULL) ? spec->envp : environ;
+
+        if (strchr(argv[0], '/') != NULL) {
+            execve(argv[0], argv, envp);
+        } else {
+            execvpe(argv[0], argv, envp);
+        }
+    }
+    _exit(127);
+}
+
+int faro_spawn(struct faro_service *svc, const struct faro_spawn_spec *spec,
+               pid_t *out_pid)
+{
+    pid_t pid;
+
+    if (svc == NULL || spec == NULL || spec->argv == NULL ||
+        spec->argv[0] == NULL || out_pid == NULL) {
+        return -EINVAL;
+    }
+
+    pid = fork();
+    if (pid < 0) {
+        return -errno;
+    }
+    if (pid == 0) {
+        child_run(spec);
+    }
+
+    svc->pid = pid;
+    svc->start_ns = faro_now_ns();
+    *out_pid = pid;
+    return 0;
+}
+
+int faro_signal_service(pid_t pid, int signo)
+{
+    if (pid <= 0) {
+        return -EINVAL;
+    }
+    /* The child leads its own process group; signal the group. */
+    if (kill(-pid, signo) == 0) {
+        return 0;
+    }
+    if (errno == ESRCH) {
+        return -ESRCH;
+    }
+    if (kill(pid, signo) == 0) {
+        return 0;
+    }
+    return -errno;
+}

@@ -1,0 +1,233 @@
+// Faro — faro-ctl client.
+// SPDX-License-Identifier: MIT
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include "ipc/json.hpp"
+
+namespace {
+
+std::string g_socket = "/run/faro/control.sock";
+
+int connect_socket()
+{
+    struct sockaddr_un addr;
+    int fd;
+
+    if (g_socket.size() + 1 >= sizeof(addr.sun_path)) {
+        std::fprintf(stderr, "faro-ctl: socket path too long\n");
+        return -1;
+    }
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        std::perror("faro-ctl: socket");
+        return -1;
+    }
+    std::memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    std::strncpy(addr.sun_path, g_socket.c_str(), sizeof(addr.sun_path) - 1);
+    if (connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
+        std::fprintf(stderr, "faro-ctl: cannot connect to %s: %s\n", g_socket.c_str(),
+                     std::strerror(errno));
+        (void)close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool query(const std::string &request, faro::Fields &out)
+{
+    int fd = connect_socket();
+    std::string buf;
+
+    if (fd < 0) {
+        return false;
+    }
+    {
+        std::string line = request + "\n";
+
+        if (write(fd, line.data(), line.size()) != static_cast<ssize_t>(line.size())) {
+            std::fprintf(stderr, "faro-ctl: write failed\n");
+            (void)close(fd);
+            return false;
+        }
+    }
+    for (;;) {
+        char chunk[512];
+        ssize_t n = read(fd, chunk, sizeof(chunk));
+
+        if (n <= 0) {
+            break;
+        }
+        buf.append(chunk, static_cast<size_t>(n));
+        if (buf.find('\n') != std::string::npos) {
+            break;
+        }
+        if (buf.size() > 65536) {
+            break;
+        }
+    }
+    (void)close(fd);
+    size_t nl = buf.find('\n');
+    if (nl != std::string::npos) {
+        buf.resize(nl);
+    }
+    if (!faro::parse_object(buf, out)) {
+        std::fprintf(stderr, "faro-ctl: malformed reply\n");
+        return false;
+    }
+    return true;
+}
+
+std::string build_request(const std::string &cmd, const std::string &unit)
+{
+    std::string body = "{\"req\":\"1\",\"cmd\":" + faro::quote(cmd);
+
+    if (!unit.empty()) {
+        body += ",\"name\":" + faro::quote(unit);
+    }
+    body += "}";
+    return body;
+}
+
+int report(faro::Fields &f, int ok_exit)
+{
+    if (f.count("ok") != 0 && f.at("ok") == "true") {
+        return ok_exit;
+    }
+    std::fprintf(stderr, "%s: %s\n",
+                 (f.count("code") != 0 ? f.at("code") : "FARO.E.IPC.OPERATION").c_str(),
+                 (f.count("message") != 0 ? f.at("message") : "unknown error").c_str());
+    return 1;
+}
+
+std::string get(const faro::Fields &f, const char *key)
+{
+    return (f.count(key) != 0) ? f.at(key) : std::string();
+}
+
+}  // namespace
+
+int main(int argc, char **argv)
+{
+    std::string cmd;
+    std::string unit;
+    std::string extra_key;
+    std::string extra_value;
+
+    for (int i = 1; i < argc; i++) {
+        std::string arg = argv[i];
+
+        if (arg == "--socket" && i + 1 < argc) {
+            g_socket = argv[++i];
+        } else if (arg == "--help" || arg == "-h") {
+            std::printf(
+                "usage: faro-ctl [--socket PATH] COMMAND [UNIT] [VALUE]\n"
+                "commands: start stop restart release pin unpin wake status is-started\n"
+                "          is-failed list catlog signal setenv unsetenv shutdown version\n");
+            return 0;
+        } else if (cmd.empty()) {
+            cmd = arg;
+        } else if (unit.empty()) {
+            unit = arg;
+        } else if (extra_key.empty()) {
+            extra_key = arg;
+        } else {
+            extra_value = arg;
+        }
+    }
+    if (cmd.empty()) {
+        std::fprintf(stderr, "faro-ctl: missing command (try --help)\n");
+        return 2;
+    }
+
+    std::string request = build_request(cmd, unit);
+    if (!extra_key.empty()) {
+        std::string inner = request.substr(0, request.size() - 1);
+
+        inner += ",\"" + extra_key + "\":" + faro::quote(extra_value) + "}";
+        request = inner;
+    }
+    if (cmd == "setenv" && !extra_key.empty()) {
+        std::string inner = "{\"req\":\"1\",\"cmd\":\"setenv\",\"name\":" +
+                            faro::quote(extra_key) + ",\"value\":" +
+                            faro::quote(extra_value) + "}";
+
+        request = inner;
+    }
+
+    faro::Fields f;
+    if (!query(request, f)) {
+        return 1;
+    }
+
+    if (cmd == "status") {
+        if (f.count("ok") != 0 && f.at("ok") == "true") {
+            std::printf("Name:        %s\n", get(f, "unit").c_str());
+            std::printf("Description: %s\n", get(f, "description").c_str());
+            std::printf("Type:        %s\n", get(f, "type").c_str());
+            std::printf("State:       %s\n", get(f, "state").c_str());
+            std::printf("Target:      %s\n", get(f, "target").c_str());
+            std::printf("Failed:      %s\n", get(f, "failed").c_str());
+            std::printf("Pinned:      %s\n", get(f, "pinned").c_str());
+            std::printf("PID:         %s\n", get(f, "pid").c_str());
+            std::printf("Generation:  %s\n", get(f, "generation").c_str());
+            std::printf("Restarts:    %s\n", get(f, "restart_count").c_str());
+            return 0;
+        }
+    }
+    if (cmd == "list") {
+        if (f.count("ok") != 0 && f.at("ok") == "true") {
+            std::string all = get(f, "units");
+            size_t pos = 0;
+
+            while (pos < all.size()) {
+                size_t sp = all.find(' ', pos);
+
+                std::printf("%s\n", all.substr(pos, sp - pos).c_str());
+                if (sp == std::string::npos) {
+                    break;
+                }
+                pos = sp + 1;
+            }
+            return 0;
+        }
+    }
+    if (cmd == "is-started" || cmd == "is-failed") {
+        std::string v = get(f, "value");
+
+        if (v.empty()) {
+            return report(f, 1);
+        }
+        std::printf("%s\n", v == "true" ? "yes" : "no");
+        return (v == "true") ? 0 : 1;
+    }
+    if (cmd == "catlog") {
+        if (f.count("ok") != 0 && f.at("ok") == "true") {
+            std::printf("%s\n", get(f, "log").c_str());
+            return 0;
+        }
+    }
+    if (cmd == "version") {
+        if (f.count("ok") != 0 && f.at("ok") == "true") {
+            std::printf("faro %s (proto %s)\n", get(f, "version").c_str(),
+                        get(f, "proto").c_str());
+            return 0;
+        }
+    }
+    if (cmd == "hello" || cmd == "ping") {
+        if (f.count("ok") != 0 && f.at("ok") == "true") {
+            std::printf("proto %s\ncapabilities: %s\n", get(f, "proto").c_str(),
+                        get(f, "capabilities").c_str());
+            return 0;
+        }
+    }
+
+    return report(f, 0);
+}

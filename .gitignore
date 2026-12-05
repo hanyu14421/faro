@@ -1,0 +1,9 @@
+build/
+build-*/
+*.o
+*.a
+*.so
+compile_commands.json
+.cache/
+subprojects/packagecache/
+/third_party/

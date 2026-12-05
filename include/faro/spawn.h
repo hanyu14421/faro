@@ -1,0 +1,38 @@
+/* Faro — PID 1 init and service supervisor.
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef FARO_SPAWN_H
+#define FARO_SPAWN_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include <sys/types.h>
+
+#include "faro/service.h"
+
+struct faro_spawn_spec {
+    char *const *argv;         /* NULL-terminated, argv[0] required */
+    const char *cwd;           /* NULL = inherit */
+    const char *log_path;      /* NULL = inherit stdout/stderr */
+    const char *cgroup_path;   /* NULL = no placement (M0: unused) */
+    char *const *envp;         /* NULL = inherit environ */
+    int uid;                   /* -1 = unchanged */
+    int gid;                   /* -1 = unchanged */
+};
+
+/* Forks and execs the service. The child gets its own process group, resets
+ * the signal mask inherited from the loop, and exits 126/127 on setup/exec
+ * failure. Returns 0 and fills *out_pid on success. */
+int faro_spawn(struct faro_service *svc, const struct faro_spawn_spec *spec,
+               pid_t *out_pid);
+
+/* Sends the stop signal to the service process group. */
+int faro_signal_service(pid_t pid, int signo);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* FARO_SPAWN_H */

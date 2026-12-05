@@ -1,0 +1,335 @@
+// Faro — unit model and parser.
+// SPDX-License-Identifier: MIT
+#include "unit/unit.hpp"
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+#include "unit/ini.hpp"
+
+namespace faro {
+namespace {
+
+void add_diag(UnitFile &uf, Severity sev, const char *code, int line,
+              const std::string &key, const std::string &message)
+{
+    Diag d;
+
+    d.sev = sev;
+    d.code = code;
+    d.file = uf.path;
+    d.line = line;
+    d.key = key;
+    d.message = message;
+    uf.diags.push_back(std::move(d));
+}
+
+std::vector<std::string> split_list(const std::string &value)
+{
+    std::istringstream in(value);
+    std::vector<std::string> out;
+    std::string item;
+
+    while (in >> item) {
+        out.push_back(item);
+    }
+    return out;
+}
+
+// Splits a command line honouring double/single quotes and backslash escapes.
+std::vector<std::string> split_command(const std::string &value)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    bool in_arg = false;
+    char quote = '\0';
+
+    for (size_t i = 0; i < value.size(); i++) {
+        char c = value[i];
+
+        if (quote != '\0') {
+            if (c == quote) {
+                quote = '\0';
+            } else if (c == '\\' && quote == '"' && i + 1 < value.size()) {
+                cur.push_back(value[++i]);
+            } else {
+                cur.push_back(c);
+            }
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            quote = c;
+            in_arg = true;
+            continue;
+        }
+        if (c == ' ' || c == '\t') {
+            if (in_arg) {
+                out.push_back(cur);
+                cur.clear();
+                in_arg = false;
+            }
+            continue;
+        }
+        cur.push_back(c);
+        in_arg = true;
+    }
+    if (in_arg) {
+        out.push_back(cur);
+    }
+    return out;
+}
+
+bool is_sandbox_key(const std::string &key)
+{
+    static const char *const k_sandbox[] = {
+        "ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateDevices",
+        "PrivateNetwork", "ProtectKernelTunables", "ProtectKernelModules",
+        "ProtectControlGroups", "NoNewPrivileges", "CapabilityBoundingSet",
+        "AmbientCapabilities", "RestrictAddressFamilies", "SystemCallFilter",
+        "SystemCallArchitectures", "ReadWritePaths", "ReadOnlyPaths",
+        "InaccessiblePaths", "MemoryMax", "MemoryHigh", "CPUQuota", "CPUWeight",
+        "TasksMax", "IOWeight", "DeviceAllow", "NamespaceSandbox",
+    };
+
+    for (const char *k : k_sandbox) {
+        if (key == k) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int parse_int(const std::string &text, int fallback)
+{
+    char *end = nullptr;
+    errno = 0;
+    long v = std::strtol(text.c_str(), &end, 10);
+
+    if (errno != 0 || end == text.c_str() || *end != '\0' || v < 0 || v > 1000000) {
+        return fallback;
+    }
+    return static_cast<int>(v);
+}
+
+int parse_sec(const std::string &text, int fallback)
+{
+    // Accept "5", "5s", "1min".
+    if (text.empty()) {
+        return fallback;
+    }
+    if (text.back() == 's') {
+        return parse_int(text.substr(0, text.size() - 1), fallback);
+    }
+    if (text.size() > 3 && text.compare(text.size() - 3, 3, "min") == 0) {
+        int v = parse_int(text.substr(0, text.size() - 3), -1);
+        return (v < 0) ? fallback : v * 60;
+    }
+    return parse_int(text, fallback);
+}
+
+}  // namespace
+
+bool UnitFile::ok() const
+{
+    for (const auto &d : diags) {
+        if (d.sev == Severity::Error) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const char *severity_name(Severity sev)
+{
+    switch (sev) {
+    case Severity::Error:
+        return "ERROR";
+    case Severity::Warning:
+        return "WARNING";
+    case Severity::Info:
+        return "INFO";
+    }
+    return "INFO";
+}
+
+const char *type_name(SvcType type)
+{
+    return (type == SvcType::Process) ? "process" : "scripted";
+}
+
+std::string base_name(const std::string &path)
+{
+    size_t slash = path.find_last_of('/');
+
+    return (slash == std::string::npos) ? path : path.substr(slash + 1);
+}
+
+std::string strip_unit_suffix(const std::string &name)
+{
+    static const char *const k_suffixes[] = {".service", ".socket", ".timer", ".target"};
+
+    for (const char *suffix : k_suffixes) {
+        size_t n = std::strlen(suffix);
+
+        if (name.size() > n && name.compare(name.size() - n, n, suffix) == 0) {
+            return name.substr(0, name.size() - n);
+        }
+    }
+    return name;
+}
+
+UnitFile parse_unit_file(const std::string &path)
+{
+    UnitFile uf;
+    std::ifstream in(path);
+    std::stringstream buffer;
+
+    uf.path = path;
+    uf.name = strip_unit_suffix(base_name(path));
+
+    if (!in) {
+        add_diag(uf, Severity::Error, "FARO.E.UNIT.OPEN", 0, "", "cannot open unit file");
+        return uf;
+    }
+    buffer << in.rdbuf();
+
+    Ini ini = parse_ini(buffer.str());
+    for (const auto &p : ini.problems) {
+        add_diag(uf, Severity::Error, "FARO.E.UNIT.SYNTAX", p.line, "", p.message);
+    }
+
+    for (const auto &e : ini.entries) {
+        const std::string &sec = e.section;
+        const std::string &key = e.key;
+
+        if (is_sandbox_key(key)) {
+            add_diag(uf, Severity::Error, "FARO.E.SANDBOX.UNSUPPORTED", e.line, key,
+                     "sandboxing is never supported; use a container or VM instead");
+            continue;
+        }
+
+        if (sec == "Unit") {
+            if (key == "Description") {
+                uf.spec.description = e.value;
+            } else if (key == "Requires") {
+                for (const auto &n : split_list(e.value)) {
+                    uf.spec.requires_names.push_back(strip_unit_suffix(n));
+                }
+            } else if (key == "Wants") {
+                for (const auto &n : split_list(e.value)) {
+                    uf.spec.wants_names.push_back(strip_unit_suffix(n));
+                }
+            } else if (key == "After") {
+                for (const auto &n : split_list(e.value)) {
+                    uf.spec.after_names.push_back(strip_unit_suffix(n));
+                }
+            } else {
+                add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
+                         "unknown or unimplemented [Unit] directive");
+            }
+            continue;
+        }
+
+        if (sec == "Service") {
+            if (key == "Type") {
+                if (e.value == "process") {
+                    uf.spec.type = SvcType::Process;
+                } else if (e.value == "scripted" || e.value == "oneshot") {
+                    uf.spec.type = SvcType::Scripted;
+                } else {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.TYPE", e.line, key,
+                             "unsupported service type: " + e.value);
+                }
+            } else if (key == "ExecStart") {
+                uf.spec.exec_start = split_command(e.value);
+            } else if (key == "ExecStartPre") {
+                uf.spec.exec_start_pre = split_command(e.value);
+            } else if (key == "ExecStartPost") {
+                uf.spec.exec_start_post = split_command(e.value);
+            } else if (key == "WorkingDirectory") {
+                uf.spec.working_dir = e.value;
+            } else if (key == "User") {
+                uf.spec.user = e.value;
+            } else if (key == "Group") {
+                uf.spec.group = e.value;
+            } else if (key == "EnvironmentFile") {
+                uf.spec.env_files.push_back(e.value);
+            } else if (key == "Environment") {
+                size_t eq = e.value.find('=');
+                if (eq == std::string::npos) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.ENV", e.line, key,
+                             "Environment= expects NAME=value");
+                } else {
+                    uf.spec.env.emplace_back(e.value.substr(0, eq), e.value.substr(eq + 1));
+                }
+            } else if (key == "Restart") {
+                if (e.value == "no") {
+                    uf.spec.restart = RestartPolicy::No;
+                } else if (e.value == "on-failure") {
+                    uf.spec.restart = RestartPolicy::OnFailure;
+                } else if (e.value == "always" || e.value == "yes") {
+                    uf.spec.restart = RestartPolicy::Always;
+                } else {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.RESTART", e.line, key,
+                             "unsupported Restart value: " + e.value);
+                }
+            } else if (key == "RestartSec") {
+                uf.spec.restart_sec = parse_sec(e.value, uf.spec.restart_sec);
+            } else if (key == "RemainAfterExit") {
+                uf.spec.remain_after_exit = (e.value == "yes" || e.value == "true");
+            } else if (key == "KillSignal") {
+                uf.spec.kill_signal = e.value;
+            } else if (key == "TimeoutStopSec") {
+                uf.spec.stop_timeout_sec = parse_sec(e.value, uf.spec.stop_timeout_sec);
+            } else if (key == "restart-limit-count") {
+                uf.spec.restart_limit = parse_int(e.value, uf.spec.restart_limit);
+            } else if (key == "run-in-cgroup") {
+                uf.spec.cgroup_path = e.value;
+                add_diag(uf, Severity::Info, "FARO.I.CGROUP.PLACEMENT", e.line, key,
+                         "cgroup placement is not implemented in M0; directive validated only");
+            } else if (key == "PIDFile" || key == "failure-conditions" ||
+                       key == "smooth-recovery" || key == "stop-timeout" ||
+                       key == "term-signal" || key == "stop-command" ||
+                       key == "restart-delay") {
+                add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,
+                         "dinit-style directive recognised but not implemented in M0");
+            } else {
+                add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
+                         "unknown or unimplemented [Service] directive");
+            }
+            continue;
+        }
+
+        if (sec == "Install") {
+            if (key == "WantedBy") {
+                uf.spec.install_wanted_by = e.value;
+            } else {
+                add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
+                         "unknown or unimplemented [Install] directive");
+            }
+            continue;
+        }
+
+        if (sec == "Socket" || sec == "Timer") {
+            add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
+                     sec + " units are not implemented yet (planned for M4/M5)");
+            continue;
+        }
+
+        add_diag(uf, Severity::Warning, "FARO.W.UNIT.SECTION", e.line, sec,
+                 "unknown section");
+    }
+
+    if (uf.spec.type == SvcType::Process || uf.spec.type == SvcType::Scripted) {
+        if (uf.spec.exec_start.empty()) {
+            add_diag(uf, Severity::Error, "FARO.E.UNIT.EXEC", 0, "ExecStart",
+                     "ExecStart= is required for this service type");
+        }
+    }
+    return uf;
+}
+
+}  // namespace faro

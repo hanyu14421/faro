@@ -1,0 +1,205 @@
+# Faro behaviour specification
+
+This document is the contract. Where the implementation has gaps, this file is
+right and the code is wrong.
+
+## 1. Service state model
+
+Four states only — this is dinit's model, not systemd's five:
+
+| state | meaning |
+|---|---|
+| `STOPPED` | not running, `pid == 0` |
+| `STARTING` | a start command is in flight (`ExecStartPre`, or the service itself has not confirmed) |
+| `STARTED` | running (or, for `scripted` with `RemainAfterExit=yes`, finished successfully) |
+| `STOPPING` | a stop command is in flight, the process has been signalled |
+
+`failed` is an orthogonal flag, not a state. A service can be `STOPPED` and
+`failed`, or `STOPPED` and healthy. Failure carries a *reason*: exit status,
+signal, timeout, `ExecStartPre` failure, or a broken dependency.
+
+`target` is the direction the manager has been asked to move the service
+(`STOPPED` or `STARTED`). `pinned` is the user's "do not start this" switch.
+These are dimensions, not states; do not fold them into the state enum.
+
+Cancellation is not a job. Reversing a pending start is "set target to STOPPED";
+reversing a pending stop is "set target to STARTED". There is no job object, no
+operation id, no cancel API (M0: `cancel` is intentionally absent).
+
+## 2. Process model
+
+| `Type=` | behaviour |
+|---|---|
+| `process` | the service is the direct child; `STARTED` once the fork succeeded; restart policy applies on exit |
+| `scripted` | the service is a command that runs to completion; `STARTED` on exit 0; with `RemainAfterExit=yes` it stays `STARTED` without a process; without it the unit ends `STOPPED` |
+| `oneshot` | accepted as an alias of `scripted` |
+
+Not supported, by decision: `notify`, `dbus`, `idle`, `forking` and any
+liveness probing beyond process exit. `bgprocess`/`PIDFile` are recognised
+directives but not implemented in M0.
+
+`ExecStartPre=` runs before the main command and must exit 0; it is not retried.
+`ExecStartPost=` is parsed but not executed in M0.
+
+## 3. Dependencies and activation
+
+Three relationship kinds, all names normalised by dropping `.service`:
+
+- `Requires=` — hard. If a required unit cannot start, the dependent fails.
+- `Wants=` — soft. The dependent starts the wanted unit but does not fail with it.
+- `After=` — ordering only, never activation.
+
+Activation is explicit and cascading: starting a unit starts what it requires
+and wants, in dependency order. Stopping a hard dependency stops the dependents
+that require it.
+
+`release` and `pin` are the two ways to say "the user, not the graph, decides":
+
+- `pin UNIT` — stop it now and forbid automatic or explicit starts until unpinned.
+- `unpin UNIT` — allow starts again.
+- `wake UNIT` — clear the "stopped because of failure" state and try again.
+
+`boot` is a root unit: the manager starts `default` (or the unit named by
+`--boot`) at boot. `enable`/`disable` will maintain `boot.d` symlinks in the
+units directory (M2); `mask` will create a link to `/dev/null` in the same
+directory so the loader sees the name but refuses to load it.
+
+## 4. Unit file syntax
+
+systemd INI: `[Unit]`, `[Service]`, `[Install]`. Keys are systemd's where
+semantics match; lowercase-hyphenated keys are dinit extensions. On conflict,
+lifecycle and dependency semantics come from dinit, syntax from systemd.
+
+### `[Unit]`
+
+| key | status |
+|---|---|
+| `Description=` | supported |
+| `Requires=`, `Wants=`, `After=` | supported |
+| `Before=` | accepted but ordering is not enforced in M0 |
+| `Conflicts=` | M2 |
+
+### `[Service]`
+
+| key | status |
+|---|---|
+| `Type=process\|scripted\|oneshot` | supported |
+| `ExecStart=` | required; argv is split honouring quotes and backslashes |
+| `ExecStartPre=` | supported (single command) |
+| `ExecStartPost=` | parsed, not executed in M0 |
+| `WorkingDirectory=` | supported |
+| `User=`, `Group=` | supported (name lookup, group list reset when dropping root) |
+| `Environment=`, `EnvironmentFile=` | supported |
+| `Restart=no\|on-failure\|always` | supported |
+| `RestartSec=` | supported |
+| `restart-limit-count=` | dinit extension, supported |
+| `RemainAfterExit=` | supported for `scripted` |
+| `KillSignal=`, `TimeoutStopSec=` | supported |
+| `PIDFile=`, `stop-command=`, `term-signal=`, `restart-delay=`, `failure-conditions=`, `smooth-recovery=` | recognised, not implemented in M0 |
+| `run-in-cgroup=` | recognised; placement lands in M4 |
+
+### `[Install]`
+
+`WantedBy=` is stored; symlink management arrives with enable/disable.
+
+## 5. Diagnostics
+
+Stable codes, `faro-check` and the manager agree on them:
+
+| code | severity | meaning |
+|---|---|---|
+| `FARO.E.UNIT.SYNTAX` | error | malformed INI |
+| `FARO.E.UNIT.OPEN` | error | file cannot be read |
+| `FARO.E.UNIT.TYPE` | error | unknown or unimplemented `Type=` |
+| `FARO.E.UNIT.EXEC` | error | `ExecStart=` missing |
+| `FARO.E.UNIT.ENV` | error | `Environment=` without `=` |
+| `FARO.E.UNIT.RESTART` | error | unknown `Restart=` |
+| `FARO.E.UNIT.KIND` | error | `.socket`/`.timer` unit, not implemented yet |
+| `FARO.E.UNIT.MISSING_DEP` | error | dependency name not found |
+| `FARO.E.UNIT.CYCLE` | error | dependency cycle |
+| `FARO.E.UNIT.DUPLICATE` | error | two units with the same name |
+| `FARO.E.SANDBOX.UNSUPPORTED` | error | any sandbox directive; never fixable |
+| `FARO.W.UNIT.UNKNOWN` | warning | unknown key |
+| `FARO.W.UNIT.NOT_IN_M0` | warning | known dinit directive, later milestone |
+| `FARO.W.UNIT.SECTION` | warning | unknown section |
+
+`check` is read-only by default; `fix` (M3) proposes, never deletes, and never
+touches a sandbox directive.
+
+## 6. Environment
+
+- Manager environment lives in `/etc/faro/environment` (M1), same syntax as the
+  process environment: `NAME=VALUE`, `#` comments, `!clear`, `!unset NAME`,
+  `!import`.
+- `setenv`/`unsetenv` change the manager environment and affect only services
+  started afterwards. Running services keep what they were spawned with.
+- No variable substitution of `$VAR` inside unit files in M0.
+- `PATH` is inherited, never injected or "corrected". A command that cannot be
+  found fails with `FARO.E.EXEC.NOT_FOUND`.
+- `User=`/`Group=`: setgid, then supplementary groups, then setuid, in that
+  order. Numeric IDs skip name lookup and keep the numeric group.
+
+## 7. Logging
+
+Text only. One file per unit under the log directory
+(`<log-dir>/<unit>.log`), opened append, mode 0640, service stdout/stderr
+redirected there. The manager never parses the stream to decide state.
+
+Planned (M3): ring buffer per unit for `catlog` tail, size cap with rotation,
+rate limiting with a dropped-line counter, and a `short` display format. A
+binary journal format is permanently out of scope.
+
+Disk failure must never take a service down: write errors are counted and
+logged, the service keeps running.
+
+## 8. cgroups
+
+Placement only:
+
+- `run-in-cgroup=PATH` — join an **existing** leaf cgroup.
+- Never create cgroups, never write `cgroup.procs` into non-leaf groups,
+- never set `MemoryMax`, `CPUQuota`, `TasksMax`, `IOWeight` or any controller
+  knob. Those directives are rejected as sandbox keys.
+
+Rationale: resource limits are policy; policy belongs to the container runtime
+or the administrator, not to PID 1 (see dinit's position).
+
+## 9. Environment detection
+
+The manager must know what kind of world it booted into:
+
+1. PID 1? `getpid() == 1` and `/proc/1/comm` matches our own name.
+2. Container? in order: `$container`, `/run/systemd/container`,
+   `/run/.containerenv`, `/.dockerenv`, `/proc/1/cgroup` non-root entries,
+   cgroup namespace (a cgroup path with `/` beyond the root slice).
+3. cgroup version: presence of `/sys/fs/cgroup/cgroup.controllers`.
+
+Behaviour matrix:
+
+| capability | PID 1, bare metal | PID 1, container | not PID 1 (supervisor) |
+|---|---|---|---|
+| start/stop units | yes | yes | yes |
+| early boot stages | yes | mount/sysctl skipped | skipped |
+| `shutdown`, `reboot` | yes | refused | refused |
+| reaping orphans | yes | yes | children only |
+| cgroup placement | yes | yes | yes |
+
+`faro-ctl environment` prints the snapshot (M1).
+
+## 10. Early boot
+
+Never half-done: every stage has four parts — precheck, execute, verify, record.
+A stage ends `COMPLETE` or `FATAL`; `FATAL` enters recovery, and PID 1 never
+exits. Stage progress is recorded under `/run/faro/boot-stage` so a restart can
+resume instead of repeating.
+
+Stages S0–S9 are described in `docs/EARLY-BOOT.md`.
+
+## 11. M0 scope
+
+Implemented: parsing, four-state machine, activation, process/scripted,
+ExecStartPre, restart with limit, control socket, status/list/is-started/
+is-failed/catlog/pin/unpin/signal/restart/shutdown, text logs, checker.
+
+Deliberately deferred: enable/disable/mask, timers, sockets, reload, environment
+file, cgroups, early boot, subscribe event stream.

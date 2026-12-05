@@ -1,0 +1,65 @@
+# Compatibility
+
+Faro takes dinit's runtime model and systemd's file format. This table states
+what is accepted, what does something, and what will never happen.
+
+## Permanent "no"
+
+These are not missing features; they are design decisions.
+
+| feature | verdict | reason |
+|---|---|---|
+| sandboxing (`ProtectSystem=`, `PrivateTmp=`, `NoNewPrivileges=`, `CapabilityBoundingSet=`, `SystemCallFilter=`, …) | **never** | isolation is the container's or VM's job; a supervisor that pretends to sandbox invites false confidence |
+| binary log format | **never** | logs must be greppable and tail-able with coreutils; no journal file format, no index |
+| cgroup resource limits (`MemoryMax=`, `CPUQuota=`, `TasksMax=`, `IOWeight=`) | **never** | policy belongs to whoever owns the cgroup tree |
+| D-Bus API, polkit, `sd_notify`, `sd_journal` | **never** | no library dependency, no daemon-to-daemon protocol |
+| five-state systemd model, job objects, `cancel` of a job | **never** | dinit's target model is smaller and easier to reason about |
+| `Notify=`, `BusName=`, `Forking=`, `Idle=` | **never** | liveness is process exit; anything else is guessing |
+
+## Supported now (M0)
+
+See `docs/SPEC.md` §4 for the directive table. In short: `Type=process`,
+`Type=scripted`/`oneshot`, `ExecStart`, `ExecStartPre`, `WorkingDirectory`,
+`User`, `Group`, `Environment`, `EnvironmentFile`, `Restart`, `RestartSec`,
+`restart-limit-count`, `RemainAfterExit`, `KillSignal`, `TimeoutStopSec`,
+`Requires`, `Wants`, `After`, `Description`.
+
+## Recognised, arriving later
+
+| directive / feature | milestone |
+|---|---|
+| `enable` / `disable` / `boot.d` symlinks, `mask` to `/dev/null` | M2 |
+| `reload`, `add-dep`, `rm-dep`, `unload` | M2 |
+| `/etc/faro/environment`, `!clear` / `!unset` / `!import`, `faro-ctl environment` | M1 |
+| `ExecStartPost`, `stop-command`, `term-signal`, `restart-delay`, `failure-conditions`, `smooth-recovery` | M1 |
+| `Timer` units (`OnCalendar`, monotonic, `Persistent`, `RandomizedDelaySec`) | M4 |
+| `Socket` units (`ListenStream`, `Accept=`, FD passing, backpressure) | M5 |
+| cgroup placement `run-in-cgroup=` | M4 |
+| early boot stages S0–S9 | M1–M3 |
+
+## Name mapping
+
+| dinit | faro |
+|---|---|
+| service description | `Description=` in `[Unit]` |
+| `type = process` | `Type=process` |
+| `command =` | `ExecStart=` |
+| `depends-on` | `Requires=` |
+| `waits-for` | `Wants=` |
+| `before`/`after` | `After=` (ordering is derived from it) |
+| `restart` (`always`/`on-failure`) | `Restart=always` / `Restart=on-failure` |
+| `restart-delay` | `RestartSec=` |
+| `restart-limit-count` | `restart-limit-count=` (kept verbatim) |
+| `smooth-recovery` | `smooth-recovery=` (kept verbatim) |
+| `run-in-cgroup` | `run-in-cgroup=` (kept verbatim) |
+| `dinitctl enable` | `faro-ctl enable` (M2) |
+| `dinitctl mask` | `faro-ctl mask` (M2) |
+
+## Behavioural differences we keep on purpose
+
+- `faro-ctl enable` will create the `boot.d` link *and* start the unit, like
+  dinit; unlike systemd, `enable` is not purely declarative.
+- `start` on a `STOPPED` unit that failed clears the failure flag; `wake` exists
+  for scripts that want to be explicit.
+- A `Wants=` dependency that fails does not fail the dependent, but the
+  dependent's `state` will show it started anyway — the graph is not rewritten.

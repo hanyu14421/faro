@@ -1,0 +1,10 @@
+option('tests', type: 'boolean', value: false,
+       description: 'Build the test suite (owned by the test maintainer)')
+option('cgroup', type: 'feature', value: 'auto',
+       description: 'Support run-in-cgroup (placement only, no limits)')
+option('static', type: 'boolean', value: false,
+       description: 'Prefer static linking when the toolchain supports it')
+option('default_units_dir', type: 'string', value: '/etc/faro/units',
+       description: 'Default unit directory baked into the build')
+option('default_socket', type: 'string', value: '/run/faro/control.sock',
+       description: 'Default control socket path baked into the build')

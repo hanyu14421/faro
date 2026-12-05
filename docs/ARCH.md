@@ -1,0 +1,73 @@
+# Architecture
+
+## Layers
+
+```
+ cli/            faro-ctl (client), faro-check (linter)
+ src/manager/    supervisor logic, control server, main()
+ src/unit/       INI reader, unit model, parser
+ src/ipc/        flat-JSON encode/decode for the control protocol
+ src/log/        text log writer
+ src/core/       service state machine (C), spawn/signal (C)
+ src/event/      event loop (C), child reaping (C)
+```
+
+C owns the bottom (syscalls, waitpid, epoll, signalfd). C++ owns the top (strings,
+containers, parsing). The boundary is `include/faro/*.h`, plain C ABI, no
+exceptions thrown across it.
+
+## Event loop
+
+Self-written, no dasynq, no libuv:
+
+- `epoll` for descriptors, `signalfd` for signals, monotonic clock for timers,
+  a small defer queue for work requested from callbacks.
+- Six invariants:
+  1. single-threaded; callbacks must not block;
+  2. signals are read only from `signalfd` (the mask is blocked process-wide);
+  3. `SIGCHLD` handling loops `waitpid(-1, WNOHANG)` until `ECHILD`, so orphans
+     inherited from other parents are reaped here;
+  4. PIDs are never trusted alone — the manager matches a child against a unit
+     by pid while the unit holds that pid, and bumps `generation` on every new
+     start;
+  5. timer deadlines come from the monotonic clock and are never re-based, so
+     they do not drift;
+  6. callbacks never re-enter the state machine; they post work and let the
+     manager finish its turn.
+
+`faro_loop_run_once()` returns after one epoll round, expired timers (max 64),
+and up to 64 deferred jobs.
+
+## Manager
+
+`Manager` owns the vector of `Unit`, the environment, and the run state. It is
+the only code that changes `faro_service` fields, other than the service
+functions in `src/core/service.c` which implement the documented transitions.
+
+Ordering of a start:
+
+1. `start()` sets `target = STARTED`;
+2. `advance()` resolves requirements: start hard deps first, mark broken chains;
+3. `start_unit()` sets `STARTING`, then `spawn_stage()` forks `ExecStartPre`
+   or the main command;
+4. child exit → `handle_child()` walks the pre/main chain, then hands the
+   status to `faro_service_on_exit()` for failure classification;
+5. restart is a timer, never a busy loop.
+
+## Source layout rules
+
+- One subsystem per directory; a file never reaches "sideways" into another
+  subsystem's private headers — `src/<sub>/<name>.hpp` includes only public
+  headers from `include/` or its own directory.
+- Maximum 700 lines per file.
+- The build is warning-free with `-Wall -Wextra -Wpedantic -Werror` plus a
+  curated extra set (see `meson.build`).
+- No globals except in `main.cpp`, where the signal callback needs a process-
+  wide handle.
+
+## Error policy
+
+- Library functions return negative errno (C) or fill a `std::string &err`
+  (C++); they never exit.
+- The manager logs, marks the unit failed with a reason, and continues.
+- PID 1 never exits on a unit failure; only an explicit shutdown ends it.

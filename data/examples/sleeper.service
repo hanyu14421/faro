@@ -1,0 +1,12 @@
+# Example: a long-running process unit.
+[Unit]
+Description=Example sleeper service
+
+[Service]
+Type=process
+ExecStart=/bin/sleep 3600
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

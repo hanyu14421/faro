@@ -329,6 +329,7 @@ bool Manager::reload(std::string &err)
                             : u.file.spec.type == SvcType::Triggered ? FARO_TYPE_TRIGGERED
                                                                      : FARO_TYPE_PROCESS;
                 u.completed_one_shot = false;
+                u.triggered = false;
             }
         } else {
             u.file = std::move(file);

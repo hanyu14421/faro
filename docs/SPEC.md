@@ -229,6 +229,10 @@ non-PID 1 supervisor using `--fstab` logs a warning and leaves the host root
 alone. A failed root remount is logged and boot continues, because `/` is
 already usable; this is not treated as a clean application of the options.
 
+After root is writable, early boot makes `/` recursively shared when the
+kernel permits it. A container or restricted mount namespace may refuse this
+propagation change; that is logged and boot continues.
+
 A mount target nested under another mount target gets an implicit hard
 dependency on its nearest parent mount (systemd does the same), so
 `/var/lib/data` cannot start before `/var` and `/var` cannot stop while

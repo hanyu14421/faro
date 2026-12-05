@@ -148,6 +148,17 @@ static int stage_s4_run(void)
     return access("/run/faro", W_OK) == 0 ? 0 : -1;
 }
 
+static int make_root_rshared(void)
+{
+    if (mount(NULL, "/", NULL, MS_REC | MS_SHARED, NULL) == 0) {
+        return 0;
+    }
+    /* A container or a restricted environment may refuse propagation
+     * changes.  Root is still usable, so report it and continue. */
+    fprintf(stderr, "faro: root rshared skipped: %s\n", strerror(errno));
+    return 0;
+}
+
 static int stage_s5_root_rw(void)
 {
     struct statvfs vfs;
@@ -155,17 +166,16 @@ static int stage_s5_root_rw(void)
     if (statvfs("/", &vfs) != 0) {
         return -1;
     }
-    if ((vfs.f_flag & ST_RDONLY) == 0) {
-        return 0;
+    if ((vfs.f_flag & ST_RDONLY) != 0) {
+        if (mount("/", "/", NULL, MS_REMOUNT, NULL) != 0) {
+            return -1;
+        }
+        if (statvfs("/", &vfs) != 0 || (vfs.f_flag & ST_RDONLY) != 0) {
+            errno = EROFS;
+            return -1;
+        }
     }
-    if (mount("/", "/", NULL, MS_REMOUNT, NULL) != 0) {
-        return -1;
-    }
-    if (statvfs("/", &vfs) != 0 || (vfs.f_flag & ST_RDONLY) != 0) {
-        errno = EROFS;
-        return -1;
-    }
-    return 0;
+    return make_root_rshared();
 }
 
 static int valid_machine_id(const char *s)

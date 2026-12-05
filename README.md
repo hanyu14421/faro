@@ -18,10 +18,12 @@ M0 — the kernel of the supervisor is in place:
 
 - four-state service model (`STOPPED` / `STARTING` / `STARTED` / `STOPPING`)
 - hard/soft dependencies (`depends-on`, `waits-for`, `depends-ms`), explicit ordering (`after`, `before`), activation cascade,
-  runtime `add-dep` / `rm-dep`
+  runtime `add-dep` / `rm-dep`, and dinit package directories (`waits-for.d`, `depends-on.d`)
 - `process`, `scripted`, `bgprocess` and `triggered` service types, `faro-exec-start-pre` / `faro-exec-start-post`,
   `stop-command`, `term-signal`, `rlimit-*`, restart policy with limits
-- dinit-style flat unit files (`key = value`, `+=`, `#` comments)
+- dinit-style flat unit files (`key = value`, `+=`, `#` comments); extensionless
+  service files are accepted, and `type = internal` makes a target
+- dinit dependency directories (`waits-for.d`, `depends-on.d`)
 - Unix socket control protocol (line-delimited JSON) with `faro-ctl`, including
   live `reload` on SIGHUP or command
 - manager environment file with `!clear` / `!unset` / `!import`

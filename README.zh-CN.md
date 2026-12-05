@@ -15,7 +15,8 @@ M0 已完整落地，后续功能继续按同一模型扩展：
 - 四态服务模型（`STOPPED` / `STARTING` / `STARTED` / `STOPPING`）
 - 硬/软依赖（`depends-on`、`waits-for`、`depends-ms`）、显式顺序（`after`、`before`）、激活级联，以及运行时 `add-dep` / `rm-dep`
 - `process`、`scripted`、`bgprocess`、`triggered` 服务类型；`faro-exec-start-pre` / `faro-exec-start-post`、`stop-command`、`term-signal`、带次数限制的重启策略
-- dinit 风格扁平 unit 文件（`key = value`、`+=`、`#` 注释）
+- dinit 风格扁平 unit 文件（`key = value`、`+=`、`#` 注释）；支持无后缀服务文件，`type = internal` 转为 target
+- dinit 依赖目录（`waits-for.d`、`depends-on.d`）
 - Unix socket 控制协议（逐行 JSON）与 `faro-ctl`；支持 SIGHUP 或命令触发的在线 `reload`
 - 管理器环境文件，支持 `!clear` / `!unset` / `!import`
 - `enable`/`disable`（`boot.d` 链接）、`mask`/`unmask`（链接到 `/dev/null`）、`unload`、`is-enabled`

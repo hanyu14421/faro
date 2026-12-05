@@ -23,7 +23,8 @@ See `docs/SPEC.md` §4 for the directive table. In short: `Type=process`,
 `User`, `Group`, `Environment`, `EnvironmentFile`, `Restart`, `RestartSec`,
 `restart-limit-count`, `RemainAfterExit`, `KillSignal`, `TimeoutStopSec`,
 `TimeoutStartSec`, `ExecReload`, `SuccessExitStatus`, `RestartPreventExitStatus`,
-`RestartForceExitStatus`, `UMask`, `Nice`,
+`RestartForceExitStatus`, `UMask`, `Nice`, `KillMode`, `SendSIGKILL`,
+`FinalKillSignal`, `smooth-recovery`,
 `ExecStartPost`, `stop-command`, `term-signal`, `restart-delay`,
 `Requires`, `Wants`, `After`, `Description`; plus `reload`, `add-dep`, `rm-dep`,
 `enable`/`disable` (`boot.d`), `mask`/`unmask` (`mask.d` → `/dev/null`),
@@ -38,7 +39,7 @@ manager environment file and `faro-ctl environment`.
 |---|---|
 
 
-| `smooth-recovery`, `PIDFile` | M2 |
+| `PIDFile` | M2 |
 | Timer and Socket units | M4/M5 |
 | `Timer` units (`OnCalendar` weekday/date/lists/steps, monotonic including `OnStartupSec`/`OnUnitActiveSec`, `AccuracySec`, `RandomizedDelaySec`, `RemainAfterElapse`, `Persistent`) | M4 |
 | `Socket` units (`ListenStream`/`Datagram`/`FIFO`/`Netlink`, `Accept=`, FD passing, `ReusePort`, `FreeBind`, `BindIPv6Only`, `PassCredentials`, ownership, `FileDescriptorName`, `Symlinks`, `ListenSequentialPacket`, queued `Accept=yes`) | M5 |

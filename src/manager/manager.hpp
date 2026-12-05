@@ -44,6 +44,7 @@ struct Unit {
     int restart_timer = -1;
     int stop_timer = -1;
     int start_timer = -1;
+    bool smooth_restarting = false;
     int restart_count = 0;
     bool restart_after_stop = false;
     Stage stage = Stage::None;

@@ -283,9 +283,11 @@ int Manager::start_unit(int idx)
     if (u.file.kind == UnitKind::Socket) {
         return start_socket(idx);
     }
-    if (u.svc.state != FARO_STOPPED) {
+    if (u.svc.state != FARO_STOPPED &&
+        !(u.smooth_restarting && u.svc.state == FARO_STARTING)) {
         return 0;
     }
+    u.smooth_restarting = false;
     u.svc.state = FARO_STARTING;
     u.svc.target = FARO_STARTED;
     u.svc.generation++;
@@ -485,7 +487,8 @@ void Manager::handle_restart_timer(int idx)
     Unit &u = units_[idx];
 
     u.restart_timer = -1;
-    if (shutting_down_ || u.svc.state != FARO_STOPPED || u.svc.target != FARO_STARTED) {
+    if (shutting_down_ || u.svc.target != FARO_STARTED ||
+        (u.svc.state != FARO_STOPPED && !(u.smooth_restarting && u.svc.state == FARO_STARTING))) {
         return;
     }
     (void)start_unit(idx);
@@ -501,8 +504,21 @@ void Manager::handle_stop_timer(int idx)
 
     u.stop_timer = -1;
     if (u.svc.pid > 0) {
-        note("WARN", "unit " + std::string(u.svc.name) + " did not stop in time, killing");
-        (void)faro_signal_service(u.svc.pid, SIGKILL);
+        if (!u.file.spec.send_sigkill) {
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             " did not stop in time; SendSIGKILL=no, leaving it");
+            release_stopped(idx, u.main_status);
+            return;
+        } else {
+            int sig = detail::signal_number(u.file.spec.final_kill_signal, SIGKILL);
+
+            note("WARN", "unit " + std::string(u.svc.name) + " did not stop in time, killing");
+            if (u.file.spec.kill_mode == KillMode::Process) {
+                (void)kill(u.svc.pid, sig);
+            } else {
+                (void)faro_signal_service(u.svc.pid, sig);
+            }
+        }
     } else if (u.svc.state != FARO_STOPPED) {
         release_stopped(idx, u.main_status);
     }
@@ -540,6 +556,8 @@ void Manager::stop_unit(int idx)
         return;
     }
     cancel_start_timer(idx);
+    cancel_restart_timer(idx);
+    u.smooth_restarting = false;
     if (u.svc.state == FARO_STOPPED) {
         u.svc.target = FARO_STOPPED;
         return;
@@ -552,7 +570,13 @@ void Manager::stop_unit(int idx)
             return;
         }
     } else if (u.svc.pid > 0) {
-        (void)faro_signal_service(u.svc.pid, stop_signal_of(u));
+        int sig = stop_signal_of(u);
+
+        if (u.file.spec.kill_mode == KillMode::ControlGroup) {
+            (void)faro_signal_service(u.svc.pid, sig);
+        } else {
+            (void)kill(u.svc.pid, sig);
+        }
     } else {
         release_stopped(idx, u.main_status);
         return;
@@ -658,6 +682,24 @@ void Manager::handle_child(pid_t pid, int status)
     faro_service_on_exit(&u.svc, status);
     u.svc.failed = detail::exit_is_failure(u.file.spec, status) ? 1 : 0;
     bool want_restart = detail::restart_wanted(u.file.spec, u.svc.failed != 0, status);
+
+    if (u.file.spec.smooth_recovery && u.svc.target == FARO_STARTED && want_restart &&
+        u.restart_count < u.file.spec.restart_limit) {
+        // dinit smooth-recovery: restart the process without publishing a
+        // stopped service, so dependents keep running and new dependents wait
+        // instead of treating the unit as failed.
+        u.restart_count++;
+        u.svc.state = FARO_STARTING;
+        u.svc.target = FARO_STARTED;
+        u.svc.failed = 0;
+        u.stage = Stage::None;
+        u.main_status = status;
+        u.smooth_restarting = true;
+        note("INFO", "unit " + std::string(u.svc.name) +
+                        ": smooth recovery, restarting without stopping dependents");
+        arm_restart(idx);
+        return;
+    }
 
     if (u.svc.target == FARO_STARTED && want_restart &&
         u.restart_count < u.file.spec.restart_limit) {

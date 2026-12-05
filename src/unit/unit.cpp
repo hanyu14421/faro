@@ -428,6 +428,8 @@ UnitFile parse_unit_file(const std::string &path)
                 for (const auto &n : split_list(e.value)) {
                     uf.spec.restart_force_exit_status.push_back(n);
                 }
+            } else if (key == "smooth-recovery") {
+                uf.spec.smooth_recovery = (e.value == "yes" || e.value == "true");
             } else if (key == "RemainAfterExit") {
                 uf.spec.remain_after_exit = (e.value == "yes" || e.value == "true");
             } else if (key == "KillSignal") {
@@ -449,6 +451,21 @@ UnitFile parse_unit_file(const std::string &path)
                 }
             } else if (key == "restart-delay") {
                 uf.spec.restart_sec = parse_sec(e.value, uf.spec.restart_sec);
+            } else if (key == "KillMode") {
+                if (e.value == "control-group" || e.value == "cgroup") {
+                    uf.spec.kill_mode = KillMode::ControlGroup;
+                } else if (e.value == "mixed") {
+                    uf.spec.kill_mode = KillMode::Mixed;
+                } else if (e.value == "process") {
+                    uf.spec.kill_mode = KillMode::Process;
+                } else {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.KILLMODE", e.line, key,
+                             "unsupported KillMode: " + e.value);
+                }
+            } else if (key == "SendSIGKILL") {
+                uf.spec.send_sigkill = (e.value == "yes" || e.value == "true");
+            } else if (key == "FinalKillSignal") {
+                uf.spec.final_kill_signal = e.value;
             } else if (key == "TimeoutStopSec") {
                 uf.spec.stop_timeout_sec = parse_sec(e.value, uf.spec.stop_timeout_sec);
             } else if (key == "TimeoutStartSec") {
@@ -470,8 +487,7 @@ UnitFile parse_unit_file(const std::string &path)
                          "faro joins this existing leaf cgroup at start; it never creates or limits one");
             } else if (key == "start-timeout") {
                 uf.spec.start_timeout_sec = parse_sec(e.value, uf.spec.start_timeout_sec);
-            } else if (key == "PIDFile" || key == "smooth-recovery" ||
-                       key == "stop-timeout") {
+            } else if (key == "PIDFile" || key == "stop-timeout") {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,
                          "dinit-style directive recognised but not implemented in M0");
             } else {

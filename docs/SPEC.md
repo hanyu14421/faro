@@ -104,13 +104,16 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 | `restart-limit-count=` | dinit extension, supported |
 | `RemainAfterExit=` | supported for `scripted` |
 | `KillSignal=`, `TimeoutStopSec=`, `TimeoutStartSec=` | supported (`TimeoutStartSec=` kills a stuck `ExecStartPre`/main/`ExecStartPost` phase and marks the start failed) |
+| `KillMode=` | `control-group` (default), `mixed`, `process`; `mixed` sends the stop signal to the main process and the final signal to the group |
+| `SendSIGKILL=`, `FinalKillSignal=` | supported (`SendSIGKILL=no` leaves the process alone after the stop timeout) |
+| `smooth-recovery=` | supported: process restarts while dependents keep running |
 | `stop-command=` | supported for `scripted` with `RemainAfterExit=` (replaces signalling) |
 | `ExecReload=` | supported; run by `faro-ctl reload UNIT` without changing state |
 | `UMask=`, `Nice=` | supported (applied in the child before exec) |
 | `term-signal=` | supported (stop signal, falls back to `KillSignal=` then `SIGTERM`) |
 | `restart-delay=` | supported (alias of `RestartSec=`) |
 | `failure-conditions=` | `none` / `process-stops` / `process-fails` (default), enforced |
-| `PIDFile=`, `smooth-recovery=`, `stop-timeout=` | recognised, not implemented yet |
+| `PIDFile=`, `stop-timeout=` | recognised, not implemented yet |
 | `run-in-cgroup=` | recognised; placement lands in M4 |
 
 ### `[Install]`
@@ -141,6 +144,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SOCKET.GROUP` | error | `SocketGroup=` cannot be resolved |
 | `FARO.E.UNIT.CONDITION` | error | `failure-conditions=` not one of none/process-stops/process-fails |
 | `FARO.E.UNIT.NICE` | error | `Nice=` outside -20..19 |
+| `FARO.E.UNIT.KILLMODE` | error | unknown `KillMode=` |
 | `FARO.E.UNIT.MISSING_DEP` | error | dependency name not found |
 | `FARO.E.UNIT.CYCLE` | error | dependency cycle |
 | `FARO.E.UNIT.DUPLICATE` | error | two units with the same name |

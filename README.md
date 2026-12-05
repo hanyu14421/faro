@@ -135,6 +135,7 @@ docs/              specification and compatibility notes
 - [`docs/IPC.md`](docs/IPC.md) — control protocol
 - [`docs/COMPAT.md`](docs/COMPAT.md) — supported / unsupported directives
 - [`docs/EARLY-BOOT.md`](docs/EARLY-BOOT.md) — early boot stages
+- [`docs/BOOT-LAYERS.md`](docs/BOOT-LAYERS.md) — planned bootstrap / mount-manager split
 - [`docs/PROVENANCE.md`](docs/PROVENANCE.md) — where the ideas come from
 
 ## Licence

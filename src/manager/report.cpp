@@ -14,6 +14,7 @@ std::string Manager::status_json(int idx) const
 
     out += "\"unit\":\"" + u.file.name + "\",";
     out += "\"type\":\"" + std::string(type_name(u.file.spec.type)) + "\",";
+    out += "\"kind\":\"" + std::string(kind_name(u.file.kind)) + "\",";
     out += "\"state\":\"" + std::string(faro_state_name(u.svc.state)) + "\",";
     out += "\"target\":\"" + std::string(faro_state_name(u.svc.target)) + "\",";
     out += "\"failed\":" + std::string(u.svc.failed != 0 ? "true" : "false") + ",";
@@ -35,7 +36,7 @@ std::string Manager::list_json() const
         if (i > 0) {
             out += " ";
         }
-        out += units_[i].file.name;
+        out += units_[i].key;
     }
     out += "\"}";
     return out;

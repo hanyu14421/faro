@@ -21,6 +21,15 @@ struct Diag {
 
 enum class SvcType { Process, Scripted };
 enum class RestartPolicy { No, OnFailure, Always };
+enum class UnitKind { Service, Timer };
+
+struct TimerSpec {
+    double on_boot_sec = -1;          // seconds since manager start, one-shot
+    double on_active_sec = -1;        // seconds since timer start, one-shot
+    double on_unit_inactive_sec = -1; // repeating interval
+    std::vector<std::string> on_calendar;
+    std::string unit;                 // target service, default "<base>.service"
+};
 
 struct ServiceSpec {
     std::string name;
@@ -57,9 +66,11 @@ struct ServiceSpec {
 };
 
 struct UnitFile {
-    std::string name;   // without the .service suffix
+    std::string name;   // without the unit suffix
+    UnitKind kind = UnitKind::Service;
     std::string path;
     ServiceSpec spec;
+    TimerSpec timer;
     std::vector<Diag> diags;
 
     bool ok() const;
@@ -71,5 +82,7 @@ std::string strip_unit_suffix(const std::string &name);
 std::string base_name(const std::string &path);
 const char *severity_name(Severity sev);
 const char *type_name(SvcType type);
+const char *kind_name(UnitKind kind);
+const char *kind_suffix(UnitKind kind);
 
 }  // namespace faro

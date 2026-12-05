@@ -63,6 +63,8 @@ cpp_core_sources = files(
   'src/unit/unit.cpp',
   'src/ipc/json.cpp',
   'src/manager/cgroup.cpp',
+  'src/manager/timer.cpp',
+  'src/manager/timer_calendar.cpp',
 )
 
 faro_core = static_library('faro_core',

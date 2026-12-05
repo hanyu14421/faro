@@ -130,7 +130,56 @@ int parse_sec(const std::string &text, int fallback)
     return parse_int(text, fallback);
 }
 
+// "10", "10s", "500ms", "5min", "2h", "1d" -> seconds, -1 on error.
+double parse_duration(const std::string &text, double fallback)
+{
+    if (text.empty()) {
+        return fallback;
+    }
+    char *end = nullptr;
+    errno = 0;
+    double v = std::strtod(text.c_str(), &end);
+
+    if (errno != 0 || end == text.c_str() || v < 0) {
+        return fallback;
+    }
+    std::string unit(end);
+    if (unit.empty() || unit == "s") {
+        return v;
+    }
+    if (unit == "ms") {
+        return v / 1000.0;
+    }
+    if (unit == "min") {
+        return v * 60.0;
+    }
+    if (unit == "h") {
+        return v * 3600.0;
+    }
+    if (unit == "d") {
+        return v * 86400.0;
+    }
+    return fallback;
+}
+
+bool ends_with(const std::string &s, const char *suffix)
+{
+    size_t n = std::strlen(suffix);
+
+    return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+}
+
 }  // namespace
+
+const char *kind_name(UnitKind kind)
+{
+    return (kind == UnitKind::Timer) ? "timer" : "service";
+}
+
+const char *kind_suffix(UnitKind kind)
+{
+    return (kind == UnitKind::Timer) ? ".timer" : ".service";
+}
 
 bool UnitFile::ok() const
 {
@@ -189,6 +238,12 @@ UnitFile parse_unit_file(const std::string &path)
 
     uf.path = path;
     uf.name = strip_unit_suffix(base_name(path));
+    if (ends_with(base_name(path), ".timer")) {
+        uf.kind = UnitKind::Timer;
+    } else if (ends_with(base_name(path), ".socket")) {
+        add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", 0, "",
+                 ".socket units are not implemented (planned for M5)");
+    }
 
     if (!in) {
         add_diag(uf, Severity::Error, "FARO.E.UNIT.OPEN", 0, "", "cannot open unit file");
@@ -321,9 +376,39 @@ UnitFile parse_unit_file(const std::string &path)
             continue;
         }
 
-        if (sec == "Socket" || sec == "Timer") {
+        if (sec == "Timer") {
+            if (uf.kind != UnitKind::Timer) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
+                         "[Timer] is only valid in a .timer unit");
+            } else if (key == "OnBootSec") {
+                uf.timer.on_boot_sec = parse_duration(e.value, -1);
+            } else if (key == "OnActiveSec") {
+                uf.timer.on_active_sec = parse_duration(e.value, -1);
+            } else if (key == "OnUnitInactiveSec") {
+                uf.timer.on_unit_inactive_sec = parse_duration(e.value, -1);
+            } else if (key == "OnCalendar") {
+                uf.timer.on_calendar.push_back(e.value);
+            } else if (key == "Unit") {
+                uf.timer.unit = strip_unit_suffix(e.value);
+            } else if (key == "Persistent") {
+                add_diag(uf, Severity::Warning, "FARO.W.TIMER.PERSISTENT", e.line, key,
+                         "Persistent= is not supported; a missed timer simply runs once on boot");
+            } else {
+                add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
+                         "unknown or unimplemented [Timer] directive");
+            }
+            continue;
+        }
+
+        if (sec == "Socket") {
             add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
-                     sec + " units are not implemented yet (planned for M4/M5)");
+                     "socket units are not implemented (planned for M5)");
+            continue;
+        }
+
+        if (uf.kind == UnitKind::Timer && sec == "Service") {
+            add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
+                     "[Service] is not valid in a .timer unit");
             continue;
         }
 
@@ -331,11 +416,23 @@ UnitFile parse_unit_file(const std::string &path)
                  "unknown section");
     }
 
-    if (uf.spec.type == SvcType::Process || uf.spec.type == SvcType::Scripted) {
-        if (uf.spec.exec_start.empty()) {
-            add_diag(uf, Severity::Error, "FARO.E.UNIT.EXEC", 0, "ExecStart",
-                     "ExecStart= is required for this service type");
+    if (uf.kind == UnitKind::Timer) {
+        if (uf.timer.on_boot_sec < 0 && uf.timer.on_active_sec < 0 &&
+            uf.timer.on_unit_inactive_sec < 0 && uf.timer.on_calendar.empty()) {
+            add_diag(uf, Severity::Error, "FARO.E.TIMER.EMPTY", 0, "",
+                     "timer needs at least one of OnBootSec=/OnActiveSec=/"
+                     "OnUnitInactiveSec=/OnCalendar=");
         }
+        if (uf.timer.unit.empty()) {
+            uf.timer.unit = uf.name;
+        }
+        if (!uf.spec.exec_start.empty()) {
+            add_diag(uf, Severity::Error, "FARO.E.TIMER.EXEC", 0, "ExecStart",
+                     "ExecStart= is not valid in a .timer unit; put it in the service");
+        }
+    } else if (uf.spec.exec_start.empty()) {
+        add_diag(uf, Severity::Error, "FARO.E.UNIT.EXEC", 0, "ExecStart",
+                 "ExecStart= is required for this service type");
     }
     return uf;
 }

@@ -124,7 +124,10 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.UNIT.EXEC` | error | `ExecStart=` missing |
 | `FARO.E.UNIT.ENV` | error | `Environment=` without `=` |
 | `FARO.E.UNIT.RESTART` | error | unknown `Restart=` |
-| `FARO.E.UNIT.KIND` | error | `.socket`/`.timer` unit, not implemented yet |
+| `FARO.E.UNIT.KIND` | error | `.socket` unit, or `[Timer]`/`[Service]` in the wrong kind |
+| `FARO.E.TIMER.EMPTY` | error | timer without any trigger |
+| `FARO.E.TIMER.EXEC` | error | `ExecStart=` inside a `.timer` |
+| `FARO.E.TIMER.CALENDAR` | error | `OnCalendar=` outside the supported subset |
 | `FARO.E.UNIT.MISSING_DEP` | error | dependency name not found |
 | `FARO.E.UNIT.CYCLE` | error | dependency cycle |
 | `FARO.E.UNIT.DUPLICATE` | error | two units with the same name |
@@ -215,7 +218,37 @@ resume instead of repeating.
 
 Stages S0–S9 are described in `docs/EARLY-BOOT.md`.
 
-## 11. M0 scope
+## 11. Timer units
+
+A `.timer` unit has no process. It is a scheduler entry that activates a
+service when one of its triggers elapses.
+
+```ini
+[Timer]
+Unit=backup.service          ; default: the timer's own base name
+OnBootSec=45s                ; since manager start, one-shot
+OnActiveSec=10min            ; since the timer started, one-shot
+OnUnitInactiveSec=1h         ; repeating interval
+OnCalendar=daily             ; repeating calendar expression
+```
+
+- The timer's state is `STARTED` while armed, `STOPPED` after `stop`; firing a
+  one-shot leaves it `STARTED` with no pending arm ("elapsed").
+- Firing sets the target's `target=STARTED`; the manager's normal activation
+  pass starts it with all dependency rules intact. A target that is already
+  running is not restarted.
+- Only one loop timer is armed per unit, at the earliest of the triggers.
+- `OnCalendar` supports: `minutely`, `hourly`, `daily`/`midnight`, `weekly`
+  (Monday 00:00), `monthly` (1st, 00:00), `yearly`, `HH:MM`, `HH:MM:SS`,
+  `*-*-* HH:MM[:SS]`. Anything else is a load error (`FARO.E.TIMER.CALENDAR`),
+  visible in `faro-check`.
+- `Persistent=` is accepted with a warning and ignored: a missed calendar run
+  happens once at the next boot, never at a guessed time.
+- `enable`/`disable`/`mask` use the full unit name (`backup.timer`), so a
+  service and a timer may share a base name; `start backup` resolves to the
+  service, `start backup.timer` to the timer.
+
+## 12. M0 scope
 
 Implemented: parsing, four-state machine, activation, process/scripted,
 `ExecStartPre`/`ExecStartPost`, `stop-command`, `term-signal`, restart with
@@ -224,5 +257,8 @@ signal/restart/release/wake/add-dep/rm-dep/setenv/unsetenv/reload/environment/
 shutdown, enable/disable/is-enabled/mask/unmask/unload, `boot.d` startup,
 manager environment file, host/container probe, text logs, checker.
 
-Deliberately deferred: timers, sockets, cgroups placement, early boot stages,
-subscribe event stream, `failure-conditions` enforcement.
+Implemented additionally: cgroup placement, early boot stages S0–S8, timer
+units (monotonic triggers + the OnCalendar subset below).
+
+Deliberately deferred: socket units, `subscribe` event stream,
+`failure-conditions` enforcement.

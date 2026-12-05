@@ -177,6 +177,7 @@ int main(int argc, char **argv)
             std::printf("Name:        %s\n", get(f, "unit").c_str());
             std::printf("Description: %s\n", get(f, "description").c_str());
             std::printf("Type:        %s\n", get(f, "type").c_str());
+            std::printf("Kind:        %s\n", get(f, "kind").c_str());
             std::printf("State:       %s\n", get(f, "state").c_str());
             std::printf("Target:      %s\n", get(f, "target").c_str());
             std::printf("Failed:      %s\n", get(f, "failed").c_str());

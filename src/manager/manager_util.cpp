@@ -85,7 +85,8 @@ std::vector<std::string> collect_units(const std::string &dir, std::error_code &
     for (const auto &entry : fs::directory_iterator(dir, ec)) {
         std::string name = entry.path().filename().string();
 
-        if (name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0) {
+        if ((name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0) ||
+            (name.size() > 6 && name.compare(name.size() - 6, 6, ".timer") == 0)) {
             paths.push_back(entry.path().string());
         }
     }

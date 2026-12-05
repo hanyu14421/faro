@@ -17,11 +17,14 @@ enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4 };
 
 struct Unit {
     UnitFile file;
+    std::string key;  // full name with kind suffix, e.g. "web.service", "backup.timer"
     faro_service svc{};
     std::vector<int> reqs;
     std::vector<int> wants;
     std::vector<int> after;
 
+    int timer_id = -1;
+    uint64_t timer_last_ns = 0;
     int restart_timer = -1;
     int stop_timer = -1;
     int restart_count = 0;
@@ -75,6 +78,7 @@ public:
     void handle_child(pid_t pid, int status);
 
     void handle_restart_timer(int idx);
+    void handle_timer_unit(int idx);
     void handle_stop_timer(int idx);
 
     std::string status_json(int idx) const;
@@ -90,6 +94,9 @@ private:
 
     void resolve_deps(std::string &err);
     int start_unit(int idx);
+    int start_timer(int idx);
+    void stop_timer(int idx);
+    void arm_timer(int idx);
     void spawn_next(int idx);
     void spawn_post(int idx);
     int spawn_command(int idx, const std::vector<std::string> &cmd, Stage stage, pid_t *out);
@@ -101,9 +108,10 @@ private:
     void cancel_stop_timer(int idx);
     int stop_signal_of(const Unit &u) const;
     void release_stopped(int idx, int status);
-    std::string boot_link(const std::string &name) const;
-    std::string mask_link(const std::string &name) const;
-    bool is_masked(const std::string &name) const;
+    std::string boot_link(const std::string &unit_file_name) const;
+    std::string mask_link(const std::string &unit_file_name) const;
+    bool is_masked(const std::string &unit_file_name) const;
+    std::string full_unit_name(const std::string &name) const;
 
     faro_loop *loop_;
     std::string units_dir_;
@@ -112,6 +120,7 @@ private:
     std::map<pid_t, ChildInfo> children_;
     std::vector<std::pair<std::string, std::string>> env_;
     std::string default_cgroup_;
+    uint64_t boot_ns_ = 0;
     bool shutting_down_ = false;
 };
 

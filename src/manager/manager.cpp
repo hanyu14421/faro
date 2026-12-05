@@ -1,6 +1,7 @@
 // Faro — supervisor implementation.
 // SPDX-License-Identifier: MIT
 #include "manager/manager.hpp"
+#include "manager/timer.hpp"
 
 #include "manager/manager_internal.hpp"
 
@@ -24,7 +25,8 @@ namespace faro {
 
 
 Manager::Manager(faro_loop *loop, std::string units_dir, std::string log_dir)
-    : loop_(loop), units_dir_(std::move(units_dir)), log_dir_(std::move(log_dir))
+    : loop_(loop), units_dir_(std::move(units_dir)), log_dir_(std::move(log_dir)),
+      boot_ns_(faro_now_ns())
 {
     for (char **e = environ; e != nullptr && *e != nullptr; e++) {
         std::string item = *e;
@@ -44,14 +46,59 @@ void Manager::note(const char *level, const std::string &msg)
     (void)fprintf(stderr, "faro: %s\n", msg.c_str());
 }
 
+
+namespace {
+
+bool timer_file_ok(const UnitFile &file, std::string &err)
+{
+    if (file.kind != UnitKind::Timer) {
+        return true;
+    }
+    for (const std::string &cal : file.timer.on_calendar) {
+        if (!timer_calendar_valid(cal, err)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 int Manager::index_of(const std::string &name) const
 {
     for (size_t i = 0; i < units_.size(); i++) {
-        if (units_[i].svc.name == name) {
+        if (units_[i].key == name) {
             return static_cast<int>(i);
         }
     }
-    return -1;
+    std::string norm = strip_unit_suffix(name);
+    bool want_timer = name.size() > 6 && name.compare(name.size() - 6, 6, ".timer") == 0;
+    bool want_service = name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0;
+    int service = -1;
+    int timer = -1;
+
+    for (size_t i = 0; i < units_.size(); i++) {
+        if (units_[i].file.name != norm) {
+            continue;
+        }
+        if (units_[i].file.kind == UnitKind::Timer) {
+            if (want_timer) {
+                return static_cast<int>(i);
+            }
+            if (timer < 0) {
+                timer = static_cast<int>(i);
+            }
+        } else if (service < 0) {
+            service = static_cast<int>(i);
+        }
+    }
+    if (want_service && service >= 0) {
+        return service;
+    }
+    if (service >= 0) {
+        return service;
+    }
+    return timer;
 }
 
 bool Manager::load(std::string &err)
@@ -65,7 +112,7 @@ bool Manager::load(std::string &err)
     }
 
     for (const auto &path : paths) {
-        if (is_masked(strip_unit_suffix(base_name(path)))) {
+        if (is_masked(base_name(path))) {
             note("INFO", "unit masked, not loading: " + base_name(path));
             continue;
         }
@@ -87,13 +134,32 @@ bool Manager::load(std::string &err)
             note("ERR", "skipping invalid unit " + base_name(path));
             continue;
         }
+        std::string timer_err;
 
+        if (!timer_file_ok(file, timer_err)) {
+            note("ERR", "skipping invalid timer " + base_name(path) + ": " + timer_err);
+            continue;
+        }
+
+        std::string key = file.name + kind_suffix(file.kind);
+        bool dup = false;
+
+        for (const auto &existing : units_) {
+            if (existing.key == key) {
+                dup = true;
+            }
+        }
+        if (dup) {
+            note("ERR", "duplicate unit definition: " + key);
+            continue;
+        }
         Unit u;
+        u.key = key;
         u.file = std::move(file);
         faro_service_init(&u.svc, u.file.name.c_str(),
                           u.file.spec.type == SvcType::Scripted ? FARO_TYPE_SCRIPTED
                                                                 : FARO_TYPE_PROCESS);
-        u.log_path = log_dir_ + "/" + u.file.name + ".log";
+        u.log_path = log_dir_ + "/" + (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log";
         units_.push_back(std::move(u));
     }
 
@@ -119,7 +185,7 @@ bool Manager::reload(std::string &err)
     units_.clear();
 
     for (const auto &path : paths) {
-        if (is_masked(strip_unit_suffix(base_name(path)))) {
+        if (is_masked(base_name(path))) {
             note("INFO", "unit masked, not loading: " + base_name(path));
             continue;
         }
@@ -134,10 +200,17 @@ bool Manager::reload(std::string &err)
             note("ERR", "skipping invalid unit " + base_name(path));
             continue;
         }
+        std::string timer_err;
+
+        if (!timer_file_ok(file, timer_err)) {
+            note("ERR", "skipping invalid timer " + base_name(path) + ": " + timer_err);
+            continue;
+        }
 
         Unit u;
+        u.key = file.name + kind_suffix(file.kind);
         auto it = std::find_if(old.begin(), old.end(), [&](const Unit &o) {
-            return o.svc.name == file.name;
+            return o.key == file.name + kind_suffix(file.kind);
         });
         std::string previous_type;
 
@@ -156,13 +229,13 @@ bool Manager::reload(std::string &err)
                                                                     : FARO_TYPE_PROCESS);
         }
         (void)previous_type;
-        u.log_path = log_dir_ + "/" + u.file.name + ".log";
+        u.log_path = log_dir_ + "/" + (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log";
         units_.push_back(std::move(u));
     }
 
     for (auto &o : old) {
-        if (o.svc.state != FARO_STOPPED && index_of(o.svc.name) < 0) {
-            note("WARN", "unit " + std::string(o.svc.name) +
+        if (o.svc.state != FARO_STOPPED && index_of(o.key) < 0) {
+            note("WARN", "unit " + o.key +
                              ": unit file disappeared while running, keeping state");
             units_.push_back(std::move(o));
         }

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "manager/cgroup.hpp"
+#include "manager/timer.hpp"
 #include "unit/unit.hpp"
 
 namespace {
@@ -122,6 +123,15 @@ int main(int argc, char **argv)
                     errors++;
                 } else if (d.sev == faro::Severity::Warning) {
                     warnings++;
+                }
+            }
+            for (const std::string &cal : uf.timer.on_calendar) {
+                std::string cal_err;
+
+                if (!faro::timer_calendar_valid(cal, cal_err)) {
+                    std::printf("%s: ERROR FARO.E.TIMER.CALENDAR [OnCalendar]: %s\n",
+                                file.c_str(), cal_err.c_str());
+                    errors++;
                 }
             }
             if (!uf.spec.cgroup_path.empty()) {

@@ -25,6 +25,8 @@ M0 — the kernel of the supervisor is in place:
 - manager environment file with `!clear` / `!unset` / `!import`
 - `enable`/`disable` with `boot.d` links, `mask`/`unmask` (link to `/dev/null`),
   `unload`, `is-enabled`
+- timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and
+  `OnCalendar=` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
 - early boot S0–S8 as PID 1 (proc/sys/dev/run, root-rw, machine-id, random-seed,
   hostname) with per-stage COMPLETE records and a recovery mode that never exits
 - cgroup placement: join an existing v2 leaf (`run-in-cgroup=`, `--cgroup-path`),

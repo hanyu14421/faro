@@ -27,6 +27,7 @@ std::vector<std::string> collect_units(const std::string &dir, std::error_code &
 
 void restart_timer_cb(void *user);
 void stop_timer_cb(void *user);
+void timer_unit_cb(void *user);
 void child_cb(pid_t pid, int status, void *user);
 
 }  // namespace detail

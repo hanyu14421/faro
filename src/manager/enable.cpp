@@ -20,49 +20,96 @@ bool make_directory(const std::string &path)
     return !ec;
 }
 
-std::string link_name(const std::string &dir, const std::string &unit)
+const char *k_kinds[] = {".service", ".timer"};
+
+std::string link_name(const std::string &dir, const std::string &unit_file_name)
 {
-    return dir + "/" + unit + ".service";
+    return dir + "/" + unit_file_name;
+}
+
+// Finds the on-disk suffix for a base name that is not loaded.
+std::string disk_suffix(const std::string &units_dir, const std::string &norm)
+{
+    std::error_code ec;
+
+    for (const char *suffix : k_kinds) {
+        if (fs::exists(units_dir + "/" + norm + suffix, ec)) {
+            return suffix;
+        }
+    }
+    return ".service";
+}
+
+std::string link_for(const std::string &dir, const std::string &units_dir,
+                     const std::string &norm)
+{
+    std::error_code ec;
+
+    for (const char *suffix : k_kinds) {
+        std::string name = norm + suffix;
+
+        if (fs::exists(link_name(dir, name), ec)) {
+            return name;
+        }
+    }
+    return norm + disk_suffix(units_dir, norm);
 }
 
 }  // namespace
 
-std::string Manager::boot_link(const std::string &name) const
+std::string Manager::boot_link(const std::string &unit_file_name) const
 {
-    return link_name(units_dir_ + "/boot.d", name);
+    return link_name(units_dir_ + "/boot.d", unit_file_name);
 }
 
-std::string Manager::mask_link(const std::string &name) const
+std::string Manager::mask_link(const std::string &unit_file_name) const
 {
-    return link_name(units_dir_ + "/mask.d", name);
+    return link_name(units_dir_ + "/mask.d", unit_file_name);
 }
 
-bool Manager::is_masked(const std::string &name) const
+bool Manager::is_masked(const std::string &unit_file_name) const
 {
     std::error_code ec;
 
-    return fs::exists(mask_link(name), ec);
+    return fs::exists(mask_link(unit_file_name), ec);
+}
+
+std::string Manager::full_unit_name(const std::string &name) const
+{
+    std::string norm = strip_unit_suffix(name);
+    int idx = index_of(norm);
+
+    if (idx >= 0) {
+        const UnitFile &f = units_[static_cast<size_t>(idx)].file;
+
+        return f.name + kind_suffix(f.kind);
+    }
+    return norm + disk_suffix(units_dir_, norm);
 }
 
 int Manager::enabled_state(const std::string &name) const
 {
+    std::string full = full_unit_name(name);
     std::error_code ec;
 
-    if (is_masked(name)) {
+    if (is_masked(full)) {
         return -1;
     }
-    return fs::exists(boot_link(name), ec) ? 1 : 0;
+    return fs::exists(boot_link(full), ec) ? 1 : 0;
 }
 
 int Manager::enable_unit(const std::string &name, std::string &err)
 {
     std::string norm = strip_unit_suffix(name);
+    int idx = index_of(norm);
 
-    if (index_of(norm) < 0) {
+    if (idx < 0) {
         err = "unit not loaded: " + norm;
         return -1;
     }
-    if (is_masked(norm)) {
+    std::string full = full_unit_name(norm);
+
+    if (is_masked(full)) {
         err = "unit is masked: " + norm;
         return -1;
     }
@@ -72,16 +119,16 @@ int Manager::enable_unit(const std::string &name, std::string &err)
     }
 
     std::error_code ec;
-    std::string link = boot_link(norm);
+    std::string link = boot_link(full);
 
     if (!fs::exists(link, ec)) {
-        fs::create_symlink("../" + norm + ".service", link, ec);
+        fs::create_symlink("../" + full, link, ec);
         if (ec) {
             err = "cannot create " + link + ": " + ec.message();
             return -1;
         }
     }
-    /* dinit's enable also asks for the service to be started. */
+    /* dinit's enable also asks for the unit to be started. */
     std::string start_err;
 
     if (start(norm, start_err) != 0) {
@@ -95,7 +142,8 @@ int Manager::disable_unit(const std::string &name, std::string &err)
 {
     std::string norm = strip_unit_suffix(name);
     std::error_code ec;
-    std::string link = boot_link(norm);
+    std::string full = link_for(units_dir_ + "/boot.d", units_dir_, norm);
+    std::string link = boot_link(full);
 
     if (!fs::exists(link, ec)) {
         err = "unit is not enabled: " + norm;
@@ -118,16 +166,18 @@ int Manager::mask_unit(const std::string &name, std::string &err)
         err = "unit is running, stop it before masking: " + norm;
         return -1;
     }
-    if (!fs::exists(units_dir_ + "/" + norm + ".service")) {
-        err = "unit file not found: " + norm;
+    std::string full = full_unit_name(norm);
+    std::error_code ec;
+
+    if (!fs::exists(units_dir_ + "/" + full, ec)) {
+        err = "unit file not found: " + full;
         return -1;
     }
     if (!make_directory(units_dir_ + "/mask.d")) {
         err = "cannot create mask.d";
         return -1;
     }
-    std::error_code ec;
-    std::string link = mask_link(norm);
+    std::string link = mask_link(full);
 
     if (!fs::exists(link, ec)) {
         fs::create_symlink("/dev/null", link, ec);
@@ -148,15 +198,18 @@ int Manager::unmask_unit(const std::string &name, std::string &err)
 {
     std::string norm = strip_unit_suffix(name);
     std::error_code ec;
-    std::string link = mask_link(norm);
+    bool removed = false;
 
-    if (!fs::exists(link, ec)) {
-        err = "unit is not masked: " + norm;
-        return -1;
+    for (const char *suffix : k_kinds) {
+        std::string link = mask_link(norm + suffix);
+
+        if (fs::exists(link, ec)) {
+            fs::remove(link, ec);
+            removed = true;
+        }
     }
-    fs::remove(link, ec);
-    if (ec) {
-        err = "cannot remove " + link + ": " + ec.message();
+    if (!removed) {
+        err = "unit is not masked: " + norm;
         return -1;
     }
     return reload(err) ? 0 : -1;
@@ -206,6 +259,8 @@ bool Manager::start_boot(std::string &err)
 
         if (file.size() > 8 && file.compare(file.size() - 8, 8, ".service") == 0) {
             names.push_back(file.substr(0, file.size() - 8));
+        } else if (file.size() > 6 && file.compare(file.size() - 6, 6, ".timer") == 0) {
+            names.push_back(file.substr(0, file.size() - 6));
         }
     }
     if (ec && ec != std::make_error_code(std::errc::no_such_file_or_directory)) {

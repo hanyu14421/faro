@@ -22,7 +22,7 @@ console; PID 1 does not exit. Progress is recorded in `/run/faro/boot-stage`
 | S3 | `/dev` not mounted or devtmpfs already present | `mount("devtmpfs", "/dev", MS_NOSUID)` | `/dev/null` open works |
 | S4 | `/run` not mounted | `mount("tmpfs", "/run", MS_NOSUID\|MS_NODEV, mode=0755,size=10%)` | create `/run/faro`, `/run/lock` (01777) |
 | S5 | root may be read-write | remount root `ro`, then make `/` `rshared`; skip remount for overlay/squashfs and for initramfs `rootfs` | `statvfs` reports read-only (except skipped types) |
-| S5.1 | root is a block device, fstab passno != 0, `fsck.<type>` exists | run the distribution `fsck -C … -t <type> <device>` | exit 0/1 continue, 2/4 fail boot, other conditions continue |
+| S5.1 | root is a block device, fstab passno != 0, `fsck.<type>` exists | run the distribution `fsck -C … -t <type> <device>` | exit 0/1 continue; any nonzero exit, abnormal termination or exec failure fails boot |
 | S5.2 | root may be read-only | remount root `rw`; skip overlay/squashfs and `rootfs` | `statvfs` reports writable |
 | S6 | `/etc/machine-id` unreadable | read it, else generate a random id and write `/run/machine-id` | 32 hex chars |
 | S7 | `/dev/urandom` present | write 32 bytes from `/dev/urandom` to `/run/faro/random-seed` (0600) | write succeeds |

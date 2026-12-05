@@ -322,7 +322,9 @@ static int run_root_fsck(const char *dev, const char *fstype, int force, const c
         return -1;
     }
     if (!WIFEXITED(status)) {
-        return 0;
+        fprintf(stderr, "faro: root fsck terminated abnormally\n");
+        errno = EIO;
+        return -1;
     }
     int code = WEXITSTATUS(status);
     if (code == 0) {
@@ -332,8 +334,13 @@ static int run_root_fsck(const char *dev, const char *fstype, int force, const c
         fprintf(stderr, "faro: root fsck repaired filesystem, continuing\n");
         return 0;
     }
-    if (code == 2 || code == 4) {
-        fprintf(stderr, "faro: root fsck failed with status %d\n", code);
+    if (code == 2) {
+        fprintf(stderr, "faro: root fsck requires a reboot (status 2)\n");
+        errno = EIO;
+        return -1;
+    }
+    if (code == 4) {
+        fprintf(stderr, "faro: root fsck could not repair the filesystem (status 4)\n");
         errno = EIO;
         return -1;
     }
@@ -341,7 +348,12 @@ static int run_root_fsck(const char *dev, const char *fstype, int force, const c
         errno = ENOENT;
         return -1;
     }
-    return 0;
+    /* 8=operational error, 16=usage, 32=cancelled, 128=shared-library
+     * failure, and any future fsck exit code: do not treat an unknown
+     * failure as a clean root. */
+    fprintf(stderr, "faro: root fsck failed with status %d\n", code);
+    errno = EIO;
+    return -1;
 }
 
 static int stage_s5_root_ro(void)

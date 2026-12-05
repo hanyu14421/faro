@@ -115,6 +115,7 @@ core_dep = declare_dependency(
 executable('faro',
   ['src/manager/main.cpp', 'src/manager/manager.cpp', 'src/manager/report.cpp', 'src/manager/spawn_host.cpp',
    'src/manager/manager_util.cpp', 'src/manager/enable.cpp',
+   'src/manager/device.cpp',
    'src/manager/mount.cpp',
    'src/manager/swap.cpp',
    'src/env/detect.cpp',

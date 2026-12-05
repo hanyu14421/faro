@@ -628,6 +628,12 @@ UnitFile parse_unit_file(const std::string &path)
             } else if (key == "faro-mount-timeout") {
                 uf.mount.timeout_sec = parse_int(val, 0);
                 continue;
+            } else if (key == "faro-mount-device-wait") {
+                uf.mount.device_wait_sec = parse_int(val, 5);
+                if (uf.mount.device_wait_sec < 0) {
+                    uf.mount.device_wait_sec = 0;
+                }
+                continue;
             } else if (key == "faro-mount-auto") {
                 uf.mount.auto_start = bool_value(val);
                 continue;

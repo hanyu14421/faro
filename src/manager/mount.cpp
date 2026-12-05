@@ -12,11 +12,13 @@
 #include <signal.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <vector>
 
 #include "faro/loop.h"
 #include "faro/spawn.h"
+#include "manager/device.hpp"
 
 namespace faro {
 namespace {
@@ -113,6 +115,31 @@ bool starts_with(const std::string &s, const char *p)
     return s.compare(0, std::strlen(p), p) == 0;
 }
 
+bool has_option(const std::string &options, const char *name)
+{
+    for (const std::string &opt : split_commas(options)) {
+        if (opt == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Options that change mount flags/data.  Boot policy words are ignored so a
+ * root entry of just "defaults" does not cause a pointless remount. */
+bool has_remount_options(const std::string &options)
+{
+    for (const std::string &opt : split_commas(options)) {
+        if (opt.empty() || opt == "defaults" || opt == "auto" || opt == "noauto" ||
+            opt == "nofail" || opt == "user" || opt == "nouser" || opt == "owner" ||
+            opt == "group" || opt == "users" || starts_with(opt, "x-systemd.")) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
 struct MountArgs {
     unsigned long flags = 0;
     std::string data;
@@ -192,6 +219,24 @@ bool parse_mount_options(const std::string &options, MountArgs &args)
 
 int do_mount(const MountSpec &spec)
 {
+    std::string source;
+    std::string error;
+    int attempts = spec.device_wait_sec > 0 ? spec.device_wait_sec * 10 : 0;
+    int rc;
+
+    for (;;) {
+        rc = resolve_device_spec(spec.what, source, error);
+        if (rc == 0 || rc != ENOENT || attempts <= 0) {
+            break;
+        }
+        attempts--;
+        struct timespec pause{0, 100 * 1000 * 1000};
+
+        (void)nanosleep(&pause, nullptr);
+    }
+    if (rc != 0) {
+        return rc;
+    }
     if (is_mount_point(spec.where)) {
         return 0;
     }
@@ -203,7 +248,7 @@ int do_mount(const MountSpec &spec)
     parse_mount_options(spec.options, args);
     const char *fstype = spec.fstype.empty() ? nullptr : spec.fstype.c_str();
     const char *data = args.data.empty() ? nullptr : args.data.c_str();
-    const char *what = spec.what.c_str();
+    const char *what = source.c_str();
 
     if (mount(what, spec.where.c_str(), fstype, args.flags, data) != 0) {
         return errno;
@@ -304,6 +349,43 @@ std::vector<std::string> fstab_fields(const std::string &line)
 }
 
 }  // namespace
+
+/* Apply the fstab root entry after S5 has made / writable.  The kernel already
+ * mounted /, so this is a remount: source is ignored, and only flags/data
+ * options matter.  Non-PID1 supervisors skip this to avoid touching a host
+ * filesystem when --fstab is used explicitly. */
+void Manager::remount_root()
+{
+    if (root_remount_attempted_ || !root_fstab_valid_) {
+        return;
+    }
+    root_remount_attempted_ = true;
+    if (!root_fstab_.auto_start) {
+        note("INFO", "root fstab entry skipped: noauto");
+        return;
+    }
+    if (!has_remount_options(root_fstab_.options)) {
+        note("INFO", "root fstab entry has no remount options");
+        return;
+    }
+    if (getpid() != 1) {
+        note("WARN", "root fstab options ignored: not PID 1");
+        return;
+    }
+    MountArgs args;
+
+    parse_mount_options(root_fstab_.options, args);
+    args.flags |= MS_REMOUNT;
+    const char *data = args.data.empty() ? nullptr : args.data.c_str();
+
+    if (mount(nullptr, "/", nullptr, args.flags, data) != 0) {
+        int rc = errno;
+
+        note("ERR", "root remount with fstab options failed: " + std::string(std::strerror(rc)));
+        return;
+    }
+    note("INFO", "root remounted with fstab options: " + root_fstab_.options);
+}
 
 namespace detail {
 
@@ -635,6 +717,9 @@ std::string normalized_mount_path(const std::string &path)
     std::vector<std::string> parts;
     std::string cur;
 
+    if (path.empty() || path[0] != '/') {
+        return path;
+    }
     for (size_t i = 0; i <= path.size(); i++) {
         if (i == path.size() || path[i] == '/') {
             if (!cur.empty()) {
@@ -890,7 +975,7 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
             su.file.path = path;
             su.file.swap.what = what;
             su.file.swap.options = options;
-            su.file.swap.auto_start = options.find("noauto") == std::string::npos;
+            su.file.swap.auto_start = !has_option(options, "noauto");
             su.file.spec.description = "generated from " + path;
             su.log_path = log_dir_ + "/" + sname + ".log";
             faro_service_init(&su.svc, sname.c_str(), FARO_TYPE_PROCESS);
@@ -903,7 +988,17 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
             continue;
         }
         if (where == "/") {
-            note("INFO", "fstab root entry ignored; the kernel mounts / before faro starts");
+            if (root_fstab_valid_) {
+                note("WARN", path + ":" + std::to_string(line_no) +
+                                ": duplicate root entry; using the last one");
+            }
+            root_fstab_ = MountSpec{};
+            root_fstab_.what = what;
+            root_fstab_.where = "/";
+            root_fstab_.fstype = fstype;
+            root_fstab_.options = options;
+            root_fstab_.auto_start = !has_option(options, "noauto");
+            root_fstab_valid_ = true;
             continue;
         }
         std::string name = escape_mount_name(where);
@@ -931,7 +1026,7 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         u.file.mount.where = where;
         u.file.mount.fstype = fstype;
         u.file.mount.options = options;
-        u.file.mount.auto_start = options.find("noauto") == std::string::npos;
+        u.file.mount.auto_start = !has_option(options, "noauto");
         u.file.spec.description = "generated from " + path;
         u.log_path = log_dir_ + "/" + name + ".log";
         faro_service_init(&u.svc, name.c_str(), FARO_TYPE_PROCESS);
@@ -944,6 +1039,7 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
 /* fstab entries that are not noauto are mounted as part of boot. */
 void Manager::start_fstab_mounts()
 {
+    remount_root();
     for (size_t i = 0; i < units_.size(); i++) {
         Unit &u = units_[i];
 

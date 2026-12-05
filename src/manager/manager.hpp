@@ -198,6 +198,7 @@ private:
     void link_mount_parents();
     void link_service_mounts_for();
     void link_swap_file_mounts();
+    void remount_root();
     void cancel_mount_helper(int idx);
     std::string boot_link(const std::string &unit_file_name) const;
     std::string mask_link(const std::string &unit_file_name) const;
@@ -209,6 +210,9 @@ private:
     std::string log_dir_;
     std::string state_dir_;  // persistent timer state
     std::string fstab_path_; // imported at load and after reload
+    MountSpec root_fstab_;
+    bool root_fstab_valid_ = false;
+    bool root_remount_attempted_ = false;
     std::vector<Unit> units_;
     std::map<pid_t, ChildInfo> children_;
     std::vector<std::pair<std::string, std::string>> env_;

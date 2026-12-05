@@ -186,18 +186,35 @@ Mount units have no process; `where=` is the mount point.
 
 | key | status |
 |---|---|
-| `what =` | source device, path or `none` |
+| `what =` | source device, path or `none`; `UUID=`, `LABEL=`, `PARTUUID=` and `PARTLABEL=` resolve through `/dev/disk/by-*` |
 | `where =` | absolute mount point; created if missing |
 | `fstype =` | filesystem type; empty lets the kernel decide |
 | `options =` | comma-separated mount options; standard `ro/rw/nosuid/nodev/noexec/...` map to `MS_*` flags, everything else becomes filesystem data |
 | `faro-mount-lazy = yes` | use `MNT_DETACH` when stopping |
 | `faro-mount-auto = yes` | start during boot without a `boot.d` link (fstab entries default to this unless `noauto`) |
 | `faro-mount-timeout =` | seconds before the mount helper is killed (default 30; `0` disables) |
+| `faro-mount-device-wait =` | seconds the helper retries a missing `/dev/disk/by-*` link (default 5; `0` disables) |
 
 `faro --fstab FILE` imports `/etc/fstab`. Each non-swap entry with an
 absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
 loaded but not started. The fstab is imported again after `reload`.
 Generated names use systemd-style escaping (`/mnt/data` → `mnt-data.mount`).
+
+Device identifiers are resolved at mount time, not at load time, so a device
+that appears late can still be used. `UUID=`/`LABEL=`/`PARTUUID=`/
+`PARTLABEL=` map to `/dev/disk/by-uuid`, `by-label`, `by-partuuid` and
+`by-partlabel`. These links are normally created by udev; a machine without
+udev must use an explicit `/dev/...` path. A missing link is retried for
+`faro-mount-device-wait` seconds, then the mount fails with `ENOENT`.
+
+The `/` entry is not turned into a unit: the kernel already mounted root,
+so faro records its options and applies them with `MS_REMOUNT` after early
+boot has made `/` writable, before starting other fstab mounts. `noauto` is
+respected. Applying root options is only attempted when faro is PID 1; a
+non-PID 1 supervisor using `--fstab` logs a warning and leaves the host root
+alone. A failed root remount is logged and boot continues, because `/` is
+already usable; this is not treated as a clean application of the options.
+
 A mount target nested under another mount target gets an implicit hard
 dependency on its nearest parent mount (systemd does the same), so
 `/var/lib/data` cannot start before `/var` and `/var` cannot stop while
@@ -223,15 +240,18 @@ A swap unit uses `type = swap`; the file suffix `.swap` also selects it.
 
 | key | status |
 |---|---|
-| `what =` | device or swap file |
+| `what =` | device, swap file, or `UUID=`/`LABEL=`/`PARTUUID=`/`PARTLABEL=` |
 | `options =` | `sw`, `pri=N`, `discard`, `discard=once`, `discard=pages` |
 | `faro-swap-auto = yes` | start during boot (fstab swap entries default to this unless `noauto`) |
 
 `swapon(2)`/`swapoff(2)` are used directly; `/proc/swaps` is checked so a
-second start is idempotent. fstab entries with `swap` in the filesystem field
-become `<escaped-what>.swap`; `noauto` is respected. A swap file path also
-gets an implicit hard dependency on the deepest mount unit containing it,
-because the filesystem must be mounted before `swapon` can open the file.
+second start is idempotent. Device identifiers are resolved through the same
+`/dev/disk/by-*` paths as mount units; unlike mount helpers, swap start has
+no device wait, so the link must exist when the swap unit starts. fstab
+entries with `swap` in the filesystem field become `<escaped-what>.swap`;
+`noauto` is respected. A swap file path also gets an implicit hard dependency
+on the deepest mount unit containing it, because the filesystem must be
+mounted before `swapon` can open the file.
 
 ### Timer keys
 

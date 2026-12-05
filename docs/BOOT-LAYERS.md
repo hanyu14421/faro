@@ -78,7 +78,8 @@ manager subsystem, not a boot stage.
   not mounted by bootstrap.
 - Lines that cannot be represented (unknown helper, malformed field count) are
   diagnostics; the boot continues.
-- The root entry is not imported; bootstrap owns root.
+- The root entry is not turned into a mount unit; its options are applied as
+  a `MS_REMOUNT` of `/` after bootstrap has made root writable.
 - `/proc`, `/sys`, `/dev`, `/run` entries are ignored if already owned by
   bootstrap.
 - `noauto` lines are loaded but not activated; `x-systemd.*` options are

@@ -34,13 +34,16 @@ M0 — the kernel of the supervisor is in place:
 - socket units: `faro-listen-stream`/`faro-listen-datagram`/`faro-listen-fifo`, `faro-accept = yes|no`,
   fd 3 + `LISTEN_FDS`/`LISTEN_PID` passing
 - mount units: `type = mount` with `what`/`where`/`fstype`/`options`, plus
-  `/etc/fstab` import via `--fstab` (`noauto` respected); nested mounts get
-  implicit parent dependencies, `faro-requires-mounts-for` mirrors systemd,
-  mounts run in a child helper with a timeout, and shutdown stops dependents
-  before unmounting
+  `/etc/fstab` import via `--fstab` (`noauto` respected); `UUID=`/`LABEL=`/
+  `PARTUUID=`/`PARTLABEL=` resolve through `/dev/disk/by-*` at mount time,
+  fstab `/` options are applied with `MS_REMOUNT` before other mounts, nested
+  mounts get implicit parent dependencies, `faro-requires-mounts-for` mirrors
+  systemd, mounts run in a child helper with a timeout, and shutdown stops
+  dependents before unmounting
 - swap units: `type = swap` with `what`/`options` (`pri`, `discard`), also
-  generated from fstab swap entries; swap files automatically require their
-  containing mount, and `swapon(2)`/`swapoff(2)` run without external tools
+  generated from fstab swap entries, with the same `UUID=`/`LABEL=` device
+  resolution; swap files automatically require their containing mount, and
+  `swapon(2)`/`swapoff(2)` run without external tools
 - timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and
   `faro-on-calendar` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
 - early boot S0–S8 as PID 1 (proc/sys/dev/run, root-rw, machine-id, random-seed,

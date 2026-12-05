@@ -1,6 +1,7 @@
 // Faro — swap units.
 // SPDX-License-Identifier: MIT
 #include "manager/manager.hpp"
+#include "manager/device.hpp"
 
 #include <cerrno>
 #include <cstdio>
@@ -104,8 +105,17 @@ int Manager::start_swap(int idx)
         u.svc.failed = 1;
         return -1;
     }
-    if (!swap_active(u.file.swap.what)) {
-        if (swapon(u.file.swap.what.c_str(), flags) != 0) {
+    std::string what;
+    std::string resolve_error;
+
+    if (resolve_device_spec(u.file.swap.what, what, resolve_error) != 0) {
+        note("ERR", "swap " + std::string(u.svc.name) + " failed: " + resolve_error);
+        u.svc.target = FARO_STOPPED;
+        u.svc.failed = 1;
+        return -1;
+    }
+    if (!swap_active(what)) {
+        if (swapon(what.c_str(), flags) != 0) {
             int rc = errno;
 
             note("ERR", "swap " + std::string(u.svc.name) + " failed: " + std::strerror(rc));
@@ -130,7 +140,26 @@ void Manager::stop_swap(int idx)
         release_dependencies(idx);
         return;
     }
-    if (swap_active(u.file.swap.what) && swapoff(u.file.swap.what.c_str()) != 0) {
+    std::string what;
+    std::string resolve_error;
+
+    if (resolve_device_spec(u.file.swap.what, what, resolve_error) != 0) {
+        note("ERR", "swap " + std::string(u.svc.name) + " stop failed: " + resolve_error);
+        if (shutting_down_) {
+            note("ERR", "unit " + std::string(u.svc.name) +
+                            ": leaving unresolved swap for kernel shutdown");
+            u.svc.state = FARO_STOPPED;
+            u.svc.failed = 1;
+            u.svc.last_status = 1;
+            release_dependencies(idx);
+            return;
+        }
+        u.svc.state = FARO_STARTED;
+        u.svc.failed = 1;
+        u.svc.last_status = 1;
+        return;
+    }
+    if (swap_active(what) && swapoff(what.c_str()) != 0) {
         int rc = errno;
 
         note("ERR", "swapoff " + std::string(u.svc.name) + " failed: " + std::strerror(rc));

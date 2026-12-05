@@ -143,6 +143,16 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
             child_fail(status_fd, 126, errno);
         }
     }
+    for (int i = 0; i < spec->rlimit_count; i++) {
+        const struct faro_rlimit_spec *rl = &spec->rlimits[i];
+        struct rlimit value = {rl->soft, rl->hard};
+
+        /* Apply after dropping privileges: a user service must not be able to
+         * raise a limit above the hard limit its target user is allowed. */
+        if (setrlimit(rl->resource, &value) != 0) {
+            child_fail(status_fd, 126, errno);
+        }
+    }
 
     {
         char *const *argv = spec->argv;

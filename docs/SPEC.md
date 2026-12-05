@@ -88,13 +88,15 @@ to say "the user, not the graph, decides":
 At startup the manager starts every unit linked from `<units>/boot.d`
 (`enable` maintains those links). `enable` creates the link **and** asks the
 unit to start, like dinit; `disable` removes the link but leaves a running
-service alone. Boot.d units other than mount/swap units are given
-`local-fs.target` as a hard dependency, so a critical local mount failure
-prevents them from starting; mount/swap units are already covered by the
-barrier or handled separately. A boot.d service that creates devices needed
-by fstab, such as a udev implementation, should set
-`faro-before-local-fs = yes`; it is exempted from the hard barrier and every
-local fstab mount is ordered after it, avoiding a dependency cycle.
+service alone. The boot list is represented by an in-memory `faro-boot.target`:
+it has a hard requirement on `local-fs.target` and `wants` the non-early
+boot.d units. Wants are pulled only after local-fs succeeds, so a critical
+local mount failure leaves those units unstarted. Mount/swap links are
+activated directly because a `noauto` entry may still be explicitly enabled.
+A boot.d service that creates devices needed by fstab, such as a udev
+implementation, should set `faro-before-local-fs = yes`; it starts directly
+before the barrier and every local fstab mount is ordered after it, avoiding
+a dependency cycle.
 
 `mask` creates `<units>/mask.d/<name>.service -> /dev/null`; the loader refuses
 to load masked names entirely, so they cannot be started by command, by

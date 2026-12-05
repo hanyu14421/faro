@@ -801,6 +801,17 @@ void Manager::advance()
 
             bool blocked = false;
             bool broken = false;
+            bool deps_ready = true;
+            for (int dep : u.reqs) {
+                if (units_[static_cast<size_t>(dep)].svc.state != FARO_STARTED) {
+                    deps_ready = false;
+                }
+            }
+            for (int dep : u.milestones) {
+                if (units_[static_cast<size_t>(dep)].svc.state != FARO_STARTED) {
+                    deps_ready = false;
+                }
+            }
             for (int dep : u.reqs) {
                 Unit &d = units_[static_cast<size_t>(dep)];
 
@@ -823,6 +834,9 @@ void Manager::advance()
                 /* dinit waits-for: pull the unit in and wait until its start
                  * attempt finishes (success or failure); failure does not
                  * block the waiter. */
+                if (u.gate_wants && !deps_ready) {
+                    break;
+                }
                 if (d.svc.state == FARO_STOPPED && d.svc.failed == 0) {
                     if (d.svc.target != FARO_STARTED) {
                         d.svc.target = FARO_STARTED;

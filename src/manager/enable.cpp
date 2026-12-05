@@ -248,6 +248,53 @@ int Manager::unload_unit(const std::string &name, std::string &err)
     return 0;
 }
 
+/* The boot.d list is a waits-for set, not a hard dependency chain.  A single
+ * in-memory boot gate holds the local-fs requirement and pulls the boot.d
+ * units only after local-fs has succeeded.  Early device managers are
+ * started directly and are not part of this wants set. */
+int Manager::ensure_boot_target(const std::vector<std::string> &names, int local_fs)
+{
+    int idx = index_of("faro-boot.target");
+
+    if (idx < 0) {
+        Unit u;
+
+        u.id = next_id_++;
+        u.key = "faro-boot.target";
+        u.file.name = "faro-boot";
+        u.file.kind = UnitKind::Target;
+        u.file.path = units_dir_ + "/boot.d";
+        u.file.spec.description = "generated boot gate";
+        u.log_path = log_dir_ + "/faro-boot.target.log";
+        faro_service_init(&u.svc, "faro-boot.target", FARO_TYPE_PROCESS);
+        units_.push_back(std::move(u));
+        idx = index_of("faro-boot.target");
+    }
+
+    Unit &gate = units_[static_cast<size_t>(idx)];
+    gate.gate_wants = true;
+    if (local_fs >= 0 && std::find(gate.reqs.begin(), gate.reqs.end(), local_fs) == gate.reqs.end()) {
+        gate.reqs.push_back(local_fs);
+    }
+    for (const auto &name : names) {
+        int unit = index_of(name);
+
+        if (unit < 0 || unit == idx || unit == local_fs) {
+            continue;
+        }
+        Unit &u = units_[static_cast<size_t>(unit)];
+
+        if (u.file.kind == UnitKind::Mount || u.file.kind == UnitKind::Swap ||
+            u.file.spec.before_local_fs) {
+            continue;
+        }
+        if (std::find(gate.wants.begin(), gate.wants.end(), unit) == gate.wants.end()) {
+            gate.wants.push_back(unit);
+        }
+    }
+    return idx;
+}
+
 bool Manager::start_boot(std::string &err)
 {
     std::error_code ec;
@@ -276,6 +323,11 @@ bool Manager::start_boot(std::string &err)
         units_[static_cast<size_t>(local_fs)].svc.target = FARO_STARTED;
         units_[static_cast<size_t>(local_fs)].auto_pulled = false;
     }
+    int boot_gate = ensure_boot_target(names, local_fs);
+    if (boot_gate >= 0) {
+        units_[static_cast<size_t>(boot_gate)].svc.target = FARO_STARTED;
+        units_[static_cast<size_t>(boot_gate)].auto_pulled = false;
+    }
 
     for (const auto &name : names) {
         int idx = index_of(name);
@@ -285,24 +337,18 @@ bool Manager::start_boot(std::string &err)
             continue;
         }
         Unit &u = units_[static_cast<size_t>(idx)];
-        u.svc.target = FARO_STARTED;
-        u.auto_pulled = false;
 
-        /* Boot units wait for the local-fs barrier.  Mount and swap units
-         * are already pulled by the barrier (or handled separately), and
-         * adding a reverse edge to them would create a dependency cycle. */
-        if (local_fs >= 0 && idx != local_fs && !u.file.spec.before_local_fs &&
-            u.file.kind != UnitKind::Mount && u.file.kind != UnitKind::Swap) {
-            bool already = false;
-            for (int dep : u.reqs) {
-                if (dep == local_fs) {
-                    already = true;
-                    break;
-                }
-            }
-            if (!already) {
-                u.reqs.push_back(local_fs);
-            }
+        if (idx == local_fs || idx == boot_gate) {
+            continue;
+        }
+        if (u.file.kind == UnitKind::Mount || u.file.kind == UnitKind::Swap) {
+            /* boot.d explicitly activates these; local auto mounts are also
+             * pulled by the local-fs barrier, but noauto entries need this. */
+            u.svc.target = FARO_STARTED;
+            u.auto_pulled = false;
+        } else if (u.file.spec.before_local_fs) {
+            u.svc.target = FARO_STARTED;
+            u.auto_pulled = false;
         }
     }
     advance();

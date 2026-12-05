@@ -64,6 +64,7 @@ struct Unit {
     bool restart_after_stop = false;
     bool triggered = false;
     bool auto_pulled = false;  // activated only because another unit depends on it
+    bool gate_wants = false;   // do not pull wants until reqs/milestones are STARTED
     Stage stage = Stage::None;
     size_t step = 0;
     pid_t main_pid = 0;
@@ -163,6 +164,7 @@ private:
 
     void resolve_deps(std::string &err);
     int ensure_local_fs_target();
+    int ensure_boot_target(const std::vector<std::string> &names, int local_fs);
     void publish_events();
     int start_unit(int idx);
     int socket_owner_of(int service_idx) const;

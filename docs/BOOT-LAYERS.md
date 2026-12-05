@@ -96,8 +96,10 @@ Per-mount policy, defaulting to the fstab intent:
 
 - Implemented now: local fstab mounts are aggregated by an in-memory
   `local-fs.target`; `faro-mount-critical` entries are milestones whose
-  failure fails the target and therefore blocks boot.d units. Other mount
-  failures are recorded but do not block the target.
+  failure fails the target. A generated `faro-boot.target` requires
+  `local-fs.target` and pulls the boot.d wants only after it succeeds, so
+  failed critical mounts leave boot services unstarted. Other mount failures
+  are recorded but do not block the target.
 - A boot.d device manager that fstab needs sets `faro-before-local-fs = yes`;
   it starts before the barrier and local mounts wait for it, so the barrier
   does not deadlock on `/dev/disk/by-*` links.

@@ -110,8 +110,9 @@ Still to add:
    `pre-local`, `local`, `login`, `shutdown`. They can be internal units or a
    manager-level phase enum; `boot.d` should be `waits-for.d` on the boot
    phase, not the whole boot.
-2. **fsck**: root fsck before remount rw; all-fsck before mount -a; cmdline
-   flags; unrecoverable -> recovery shell rather than a fatal stage.
+2. **fsck**: root fsck before remount rw is implemented in S5.1; still to add
+   all-fsck before mount -a, the full cmdline matrix, and unrecoverable ->
+   recovery shell rather than a fatal stage.
 3. **Mount order**: batch `mount -a` initially (same include/exclude net
    types as dinit), then per-mount state for later recovery/unmount; `/tmp`
    tmpfs as its own step.

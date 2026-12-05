@@ -229,9 +229,17 @@ non-PID 1 supervisor using `--fstab` logs a warning and leaves the host root
 alone. A failed root remount is logged and boot continues, because `/` is
 already usable; this is not treated as a clean application of the options.
 
-After root is writable, early boot makes `/` recursively shared when the
-kernel permits it. A container or restricted mount namespace may refuse this
-propagation change; that is logged and boot continues.
+Early boot makes `/` recursively shared when the kernel permits it. A
+container or restricted mount namespace may refuse this propagation change;
+that is logged and boot continues.
+
+When faro is PID 1 it follows the dinit root sequence: remount `/` read-only
+and rshared, optionally run the distribution `fsck.<type>` for the root block
+device when fstab passno is not zero, then remount `/` read-write. The
+`fastboot`/`fsck.mode=skip` command line and `forcefsck`/`fsck.mode=force`,
+`fsckfix`/`fsck.repair=yes`, `fsck.repair=no` are honoured. A fsck exit status
+of 2 (reboot requested) or 4 (uncorrected errors) fails the boot stage; other
+non-zero statuses are left to the distribution checker, as dinit does.
 
 A mount target nested under another mount target gets an implicit hard
 dependency on its nearest parent mount (systemd does the same), so

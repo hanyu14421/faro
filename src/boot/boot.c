@@ -9,6 +9,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define STAGE_FILE "/run/faro/boot-stage"
@@ -159,15 +160,269 @@ static int make_root_rshared(void)
     return 0;
 }
 
-static int stage_s5_root_rw(void)
+static int read_root_mount(char *dev, size_t devlen, char *fstype, size_t fstypelen)
 {
+    FILE *f = fopen("/proc/self/mounts", "re");
+    char line[512];
+
+    if (f == NULL) {
+        return -1;
+    }
+    while (fgets(line, sizeof(line), f) != NULL) {
+        char d[256] = {0};
+        char mnt[256] = {0};
+        char t[64] = {0};
+
+        if (sscanf(line, "%255s %255s %63s %*s %*s %*s", d, mnt, t) != 3) {
+            continue;
+        }
+        if (strcmp(mnt, "/") != 0) {
+            continue;
+        }
+        snprintf(dev, devlen, "%s", d);
+        snprintf(fstype, fstypelen, "%s", t);
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    return -1;
+}
+
+static int root_fstype_is_meta(const char *fstype)
+{
+    return strcmp(fstype, "overlay") == 0 || strcmp(fstype, "squashfs") == 0;
+}
+
+static int root_fstab_passno(void)
+{
+    FILE *f = fopen("/etc/fstab", "re");
+    char line[512];
+
+    if (f == NULL) {
+        return 1;
+    }
+    while (fgets(line, sizeof(line), f) != NULL) {
+        char dev[256] = {0};
+        char mnt[256] = {0};
+        char type[64] = {0};
+        char opts[256] = {0};
+        int dump = 0;
+        int passno = 0;
+        int n;
+
+        if (line[0] == '#') {
+            continue;
+        }
+        n = sscanf(line, "%255s %255s %63s %255s %d %d",
+                   dev, mnt, type, opts, &dump, &passno);
+        if (n >= 2 && strcmp(mnt, "/") == 0) {
+            fclose(f);
+            return n >= 6 && passno == 0 ? 0 : 1;
+        }
+    }
+    fclose(f);
+    return 1;
+}
+
+/* 0 = run fsck, 1 = skip by kernel command line, -1 = read error. */
+static int fsck_settings(int *force, const char **repair)
+{
+    FILE *f = fopen("/proc/cmdline", "re");
+    char buf[512] = {0};
+
+    *force = 0;
+    *repair = "-a";
+    if (f == NULL) {
+        return -1;
+    }
+    if (fgets(buf, sizeof(buf), f) == NULL) {
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+
+    char *save = NULL;
+    for (char *tok = strtok_r(buf, " \t\n", &save); tok != NULL;
+         tok = strtok_r(NULL, " \t\n", &save)) {
+        if (strcmp(tok, "fastboot") == 0 || strcmp(tok, "fsck.mode=skip") == 0) {
+            return 1;
+        }
+        if (strcmp(tok, "forcefsck") == 0 || strcmp(tok, "fsck.mode=force") == 0) {
+            *force = 1;
+        } else if (strcmp(tok, "fsckfix") == 0 || strcmp(tok, "fsck.repair=yes") == 0) {
+            *repair = "-y";
+        } else if (strcmp(tok, "fsck.repair=no") == 0) {
+            *repair = "-n";
+        }
+    }
+    return 0;
+}
+
+static int run_root_fsck(const char *dev, const char *fstype, int force, const char *repair)
+{
+    char fsck[64] = {0};
+    char checker[64];
+    char arg_c[] = "-C";
+    char arg_f[] = "-f";
+    char arg_t[] = "-t";
+    char repair_buf[3];
+    char type_buf[64];
+    char dev_buf[256];
+    int checker_ok;
+
+    if (access("/sbin/fsck", X_OK) == 0) {
+        snprintf(fsck, sizeof(fsck), "%s", "/sbin/fsck");
+    } else if (access("/usr/sbin/fsck", X_OK) == 0) {
+        snprintf(fsck, sizeof(fsck), "%s", "/usr/sbin/fsck");
+    } else {
+        return 0;
+    }
+    snprintf(checker, sizeof(checker), "/sbin/fsck.%s", fstype);
+    checker_ok = access(checker, X_OK) == 0;
+    if (!checker_ok) {
+        snprintf(checker, sizeof(checker), "/usr/sbin/fsck.%s", fstype);
+        checker_ok = access(checker, X_OK) == 0;
+    }
+    if (!checker_ok) {
+        return 0;
+    }
+    snprintf(repair_buf, sizeof(repair_buf), "%s", repair);
+    snprintf(type_buf, sizeof(type_buf), "%s", fstype);
+    snprintf(dev_buf, sizeof(dev_buf), "%s", dev);
+
+    char *argv[10];
+    int n = 0;
+    argv[n++] = fsck;
+    argv[n++] = arg_c;
+    if (force) {
+        argv[n++] = arg_f;
+    }
+    argv[n++] = repair_buf;
+    argv[n++] = arg_t;
+    argv[n++] = type_buf;
+    argv[n++] = dev_buf;
+    argv[n] = NULL;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        execv(fsck, argv);
+        _exit(127);
+    }
+
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited < 0) {
+        errno = EIO;
+        return -1;
+    }
+    if (!WIFEXITED(status)) {
+        return 0;
+    }
+    int code = WEXITSTATUS(status);
+    if (code == 0) {
+        return 0;
+    }
+    if (code == 1) {
+        fprintf(stderr, "faro: root fsck repaired filesystem, continuing\n");
+        return 0;
+    }
+    if (code == 2 || code == 4) {
+        fprintf(stderr, "faro: root fsck failed with status %d\n", code);
+        errno = EIO;
+        return -1;
+    }
+    if (code == 127) {
+        errno = ENOENT;
+        return -1;
+    }
+    return 0;
+}
+
+static int stage_s5_root_ro(void)
+{
+    char dev[256] = {0};
+    char fstype[64] = {0};
     struct statvfs vfs;
 
+    if (read_root_mount(dev, sizeof(dev), fstype, sizeof(fstype)) != 0) {
+        return -1;
+    }
+    if (root_fstype_is_meta(fstype)) {
+        return 0;
+    }
+    if (strcmp(fstype, "rootfs") != 0) {
+        if (statvfs("/", &vfs) != 0) {
+            return -1;
+        }
+        if ((vfs.f_flag & ST_RDONLY) == 0) {
+            if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY, NULL) != 0) {
+                return -1;
+            }
+            if (statvfs("/", &vfs) != 0 || (vfs.f_flag & ST_RDONLY) == 0) {
+                errno = EBUSY;
+                return -1;
+            }
+        }
+    }
+    return make_root_rshared();
+}
+
+static int stage_s5_fsck_root(void)
+{
+    char dev[256] = {0};
+    char fstype[64] = {0};
+    const char *repair = "-a";
+    int force = 0;
+
+    if (read_root_mount(dev, sizeof(dev), fstype, sizeof(fstype)) != 0) {
+        return -1;
+    }
+    if (root_fstype_is_meta(fstype) || strcmp(fstype, "rootfs") == 0) {
+        return 0;
+    }
+    if (root_fstab_passno() == 0) {
+        return 0;
+    }
+    if (strncmp(dev, "/dev/", 5) != 0) {
+        return 0;
+    }
+    struct stat st;
+    if (stat(dev, &st) != 0 || !S_ISBLK(st.st_mode)) {
+        return 0;
+    }
+    int skip = fsck_settings(&force, &repair);
+    if (skip == 1) {
+        return 0;
+    }
+    if (skip < 0) {
+        return -1;
+    }
+    return run_root_fsck(dev, fstype, force, repair);
+}
+
+static int stage_s5_root_rw(void)
+{
+    char dev[256] = {0};
+    char fstype[64] = {0};
+    struct statvfs vfs;
+
+    if (read_root_mount(dev, sizeof(dev), fstype, sizeof(fstype)) != 0) {
+        return -1;
+    }
+    if (root_fstype_is_meta(fstype) || strcmp(fstype, "rootfs") == 0) {
+        return 0;
+    }
     if (statvfs("/", &vfs) != 0) {
         return -1;
     }
     if ((vfs.f_flag & ST_RDONLY) != 0) {
-        if (mount("/", "/", NULL, MS_REMOUNT, NULL) != 0) {
+        if (mount(NULL, "/", NULL, MS_REMOUNT, NULL) != 0) {
             return -1;
         }
         if (statvfs("/", &vfs) != 0 || (vfs.f_flag & ST_RDONLY) != 0) {
@@ -300,7 +555,9 @@ static const struct stage k_stages[] = {
     {"S2", "sysfs", stage_s2_sys, 0},
     {"S3", "devtmpfs", stage_s3_dev, 0},
     {"S4", "runtime-dir", stage_s4_run, 0},
-    {"S5", "root-rw", stage_s5_root_rw, 1},
+    {"S5", "root-ro", stage_s5_root_ro, 1},
+    {"S5.1", "fsck-root", stage_s5_fsck_root, 1},
+    {"S5.2", "root-rw", stage_s5_root_rw, 1},
     {"S6", "machine-id", stage_s6_machine_id, 0},
     {"S7", "random-seed", stage_s7_random_seed, 0},
     {"S8", "hostname", stage_s8_hostname, 1},

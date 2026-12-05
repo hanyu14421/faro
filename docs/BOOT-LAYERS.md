@@ -1,9 +1,11 @@
 # Early boot: planned two-layer split
 
 Status: design note. See `DINIT-BOOT-REFERENCE.md` for the bare-metal dinit
-service graph this plan was checked against. The current code still runs one `faro_boot_run()`
-sequence (S0–S9). This document fixes the boundary before the code is split,
-so the mount manager can grow without turning bootstrap into a mount library.
+service graph this plan was checked against. The current code still runs one
+`faro_boot_run()` sequence, with the root phase now split into S5/S5.1/S5.2
+(`root-ro` → `fsck-root` → `root-rw`). This document fixes the boundary before
+the code is split, so the mount manager can grow without turning bootstrap into
+a mount library.
 
 ## Why split
 
@@ -100,8 +102,9 @@ Per-mount policy, defaulting to the fstab intent:
   `ForceUnmount=yes` retries with `MNT_FORCE`/`MNT_DETACH` where supported.
 - Recovery mode mounts `/` read-only if writable remount failed, starts the
   recovery shell, and exposes `faro-ctl` for manual mount/umount.
-- No implicit `fsck`: filesystem checking is an external unit if wanted, not a
-  hidden mount-manager side effect.
+- No implicit all-filesystem `fsck`: only the root check belongs to bootstrap;
+  checking other filesystems is an external unit if wanted, not a hidden
+  mount-manager side effect.
 
 ### Interface between layers
 

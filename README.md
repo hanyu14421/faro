@@ -46,8 +46,9 @@ M0 — the kernel of the supervisor is in place:
   `swapon(2)`/`swapoff(2)` run without external tools
 - timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and
   `faro-on-calendar` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
-- early boot S0–S8 as PID 1 (proc/sys/dev/run, root-rw, machine-id, random-seed,
-  hostname) with per-stage COMPLETE records and a recovery mode that never exits
+- early boot S0–S8 as PID 1 (proc/sys/dev/run, root-ro/fsck-root/root-rw,
+  machine-id, random-seed, hostname) with per-stage COMPLETE records and a
+  recovery mode that never exits
 - cgroup placement: join an existing v2 leaf (`run-in-cgroup=`, `--cgroup-path`),
   never create or limit
 - host/container/cgroup probe, `faro-ctl environment`

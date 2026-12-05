@@ -34,8 +34,10 @@ M0 — the kernel of the supervisor is in place:
 - socket units: `faro-listen-stream`/`faro-listen-datagram`/`faro-listen-fifo`, `faro-accept = yes|no`,
   fd 3 + `LISTEN_FDS`/`LISTEN_PID` passing
 - mount units: `type = mount` with `what`/`where`/`fstype`/`options`, plus
-  `/etc/fstab` import via `--fstab` (`noauto` respected); shutdown stops
-  dependents before unmounting
+  `/etc/fstab` import via `--fstab` (`noauto` respected); mounts run in a child
+  helper with a timeout, and shutdown stops dependents before unmounting
+- swap units: `type = swap` with `what`/`options` (`pri`, `discard`), also
+  generated from fstab swap entries; `swapon(2)`/`swapoff(2)` without external tools
 - timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and
   `faro-on-calendar` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
 - early boot S0–S8 as PID 1 (proc/sys/dev/run, root-rw, machine-id, random-seed,

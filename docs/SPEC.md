@@ -102,7 +102,7 @@ start of a line or preceded by whitespace; double quotes and backslashes
 protect values and command arguments.
 
 File suffixes keep faro's naming convention: `.service`, `.timer`, `.socket`,
-`.target`, `.mount`. A `.service` is a process unit by default; `type =` selects the
+`.target`, `.mount`, `.swap`. A `.service` is a process unit by default; `type =` selects the
 dinit service type. `type = timer` and `type = socket` are faro extensions for
 the scheduler and socket kinds.
 
@@ -188,11 +188,30 @@ Mount units have no process; `where=` is the mount point.
 | `options =` | comma-separated mount options; standard `ro/rw/nosuid/nodev/noexec/...` map to `MS_*` flags, everything else becomes filesystem data |
 | `faro-mount-lazy = yes` | use `MNT_DETACH` when stopping |
 | `faro-mount-auto = yes` | start during boot without a `boot.d` link (fstab entries default to this unless `noauto`) |
+| `faro-mount-timeout =` | seconds before the mount helper is killed (default 30; `0` disables) |
 
 `faro --fstab FILE` imports `/etc/fstab`. Each non-swap entry with an
 absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
 loaded but not started. The fstab is imported again after `reload`.
 Generated names use systemd-style escaping (`/mnt/data` → `mnt-data.mount`).
+
+`mount(2)` runs in a forked helper, so a slow NFS or FUSE mount does not
+block the manager loop. The parent waits on a status pipe; `STARTED` is
+published only when the helper reports success.
+
+### Swap keys
+
+A swap unit uses `type = swap`; the file suffix `.swap` also selects it.
+
+| key | status |
+|---|---|
+| `what =` | device or swap file |
+| `options =` | `sw`, `pri=N`, `discard`, `discard=once`, `discard=pages` |
+| `faro-swap-auto = yes` | start during boot (fstab swap entries default to this unless `noauto`) |
+
+`swapon(2)`/`swapoff(2)` are used directly; `/proc/swaps` is checked so a
+second start is idempotent. fstab entries with `swap` in the filesystem field
+become `<escaped-what>.swap`; `noauto` is respected.
 
 ### Timer keys
 
@@ -244,6 +263,8 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.MOUNT.WHAT` | error | mount unit without `what=` |
 | `FARO.E.MOUNT.WHERE` | error | mount unit without an absolute `where=` |
 | `FARO.E.MOUNT.EXEC` | error | `command=` used in a `.mount` unit |
+| `FARO.E.SWAP.WHAT` | error | swap unit without `what=` |
+| `FARO.E.SWAP.EXEC` | error | `command=` used in a `.swap` unit |
 | `FARO.E.TIMER.EMPTY` | error | timer without any trigger |
 | `FARO.E.TIMER.EXEC` | error | `command =` inside a timer |
 | `FARO.E.TIMER.CALENDAR` | error | `faro-on-calendar` outside the supported subset |
@@ -554,7 +575,8 @@ Implemented additionally: cgroup placement, early boot stages S0–S8, timer
 units (monotonic triggers + the `faro-on-calendar` subset below).
 
 Implemented additionally: socket units (socket activation, both modes),
-mount units and `/etc/fstab` import, target units, bgprocess/triggered/chain-to.
+mount units with an asynchronous helper and `/etc/fstab` import, swap units,
+target units, bgprocess/triggered/chain-to, dependency release.
 
 Deliberately deferred: nothing from the first-version scope; remaining gaps are
 listed in COMPAT.md.

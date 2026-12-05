@@ -5,14 +5,17 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <signal.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
+#include "faro/loop.h"
 #include "faro/spawn.h"
 
 namespace faro {
@@ -214,7 +217,9 @@ std::string escape_mount_name(const std::string &where)
 {
     std::string out;
 
-    for (size_t i = 1; i < where.size(); i++) {
+    size_t i = (where.size() > 1 && where[0] == '/') ? 1 : 0;
+
+    for (; i < where.size(); i++) {
         unsigned char c = static_cast<unsigned char>(where[i]);
 
         if (c == '/') {
@@ -300,6 +305,45 @@ std::vector<std::string> fstab_fields(const std::string &line)
 
 }  // namespace
 
+namespace detail {
+
+struct MountTag {
+    Manager *mgr = nullptr;
+    uint64_t unit_id = 0;
+};
+
+void mount_status_cb(int fd, unsigned revents, void *user)
+{
+    MountTag *tag = static_cast<MountTag *>(user);
+    int rc = EIO;
+    int value = 0;
+    ssize_t n;
+
+    (void)revents;
+    do {
+        n = read(fd, &value, sizeof(value));
+    } while (n < 0 && errno == EINTR);
+    if (n == static_cast<ssize_t>(sizeof(value))) {
+        rc = value;
+    }
+    if (tag != nullptr && tag->mgr != nullptr) {
+        tag->mgr->handle_mount_result(tag->unit_id, rc);
+    }
+    delete tag;
+}
+
+void mount_timeout_cb(void *user)
+{
+    MountTag *tag = static_cast<MountTag *>(user);
+
+    if (tag != nullptr && tag->mgr != nullptr) {
+        tag->mgr->handle_mount_timeout(tag->unit_id);
+    }
+    delete tag;
+}
+
+}  // namespace detail
+
 int Manager::start_mount(int idx)
 {
     Unit &u = units_[idx];
@@ -311,18 +355,150 @@ int Manager::start_mount(int idx)
     u.svc.target = FARO_STARTED;
     u.svc.failed = 0;
     u.stage = Stage::None;
-    int rc = do_mount(u.file.mount);
+    if (is_mount_point(u.file.mount.where)) {
+        u.svc.state = FARO_STARTED;
+        u.svc.pid = 0;
+        return 0;
+    }
+    int pfd[2];
 
-    if (rc != 0) {
-        note("ERR", "mount " + std::string(u.svc.name) + " failed: " + std::strerror(rc));
-        u.svc.state = FARO_STOPPED;
-        u.svc.target = FARO_STOPPED;
-        u.svc.failed = 1;
+    if (pipe2(pfd, O_CLOEXEC) != 0) {
+        fail_start(idx, "cannot create mount status pipe: " + std::string(std::strerror(errno)));
         return -1;
     }
-    u.svc.state = FARO_STARTED;
-    u.svc.pid = 0;
+    pid_t pid = fork();
+
+    if (pid == 0) {
+        int rc;
+
+        close(pfd[0]);
+        sigset_t none;
+        sigemptyset(&none);
+        (void)sigprocmask(SIG_SETMASK, &none, nullptr);
+        rc = do_mount(u.file.mount);
+        do {
+            ssize_t n = write(pfd[1], &rc, sizeof(rc));
+            if (n >= 0) {
+                break;
+            }
+            if (errno != EINTR) {
+                break;
+            }
+        } while (true);
+        _exit(0);
+    }
+    close(pfd[1]);
+    if (pid < 0) {
+        int rc = errno;
+
+        close(pfd[0]);
+        fail_start(idx, "cannot fork mount helper: " + std::string(std::strerror(rc)));
+        return -1;
+    }
+    u.mount_fd = pfd[0];
+    u.mount_pid = pid;
+    detail::MountTag *fd_tag = new detail::MountTag{this, u.id};
+
+    if (faro_loop_add_fd(loop_, u.mount_fd, FARO_EV_READ, detail::mount_status_cb, fd_tag) < 0) {
+        delete fd_tag;
+        cancel_mount_helper(idx);
+        fail_start(idx, "cannot watch mount helper");
+        return -1;
+    }
+    if (u.file.mount.timeout_sec > 0) {
+        detail::MountTag *timer_tag = new detail::MountTag{this, u.id};
+        uint64_t delay = static_cast<uint64_t>(u.file.mount.timeout_sec) * 1000000000ull;
+
+        u.mount_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay,
+                                           detail::mount_timeout_cb, timer_tag);
+        if (u.mount_timer < 0) {
+            delete timer_tag;
+        }
+    }
     return 0;
+}
+
+void Manager::cancel_mount_helper(int idx)
+{
+    Unit &u = units_[idx];
+
+    if (u.mount_fd >= 0) {
+        (void)faro_loop_del_fd(loop_, u.mount_fd);
+        close(u.mount_fd);
+        u.mount_fd = -1;
+    }
+    if (u.mount_timer >= 0) {
+        detail::MountTag *tag =
+            static_cast<detail::MountTag *>(faro_loop_cancel_timer(loop_, u.mount_timer));
+
+        delete tag;
+        u.mount_timer = -1;
+    }
+    if (u.mount_pid > 0) {
+        (void)kill(u.mount_pid, SIGKILL);
+        u.mount_pid = 0;
+    }
+}
+
+void Manager::handle_mount_result(uint64_t unit_id, int rc)
+{
+    int idx = index_of_id(unit_id);
+
+    if (idx < 0) {
+        return;
+    }
+    Unit &u = units_[idx];
+
+    u.mount_pid = 0;
+    if (u.mount_fd >= 0) {
+        (void)faro_loop_del_fd(loop_, u.mount_fd);
+        close(u.mount_fd);
+        u.mount_fd = -1;
+    }
+    if (u.mount_timer >= 0) {
+        detail::MountTag *tag =
+            static_cast<detail::MountTag *>(faro_loop_cancel_timer(loop_, u.mount_timer));
+
+        delete tag;
+        u.mount_timer = -1;
+    }
+    if (rc == 0) {
+        if (u.svc.target == FARO_STOPPED) {
+            int flags = u.file.mount.lazy ? MNT_DETACH : 0;
+
+            (void)umount2(u.file.mount.where.c_str(), flags);
+            u.svc.state = FARO_STOPPED;
+            release_dependencies(idx);
+            return;
+        }
+        u.svc.state = FARO_STARTED;
+        u.svc.failed = 0;
+        u.svc.pid = 0;
+        return;
+    }
+    fail_start(idx, "mount failed: " + std::string(std::strerror(rc)));
+}
+
+void Manager::handle_mount_timeout(uint64_t unit_id)
+{
+    int idx = index_of_id(unit_id);
+
+    if (idx < 0) {
+        return;
+    }
+    Unit &u = units_[idx];
+
+    u.mount_timer = -1;
+    if (u.mount_fd >= 0) {
+        (void)faro_loop_del_fd(loop_, u.mount_fd);
+        close(u.mount_fd);
+        u.mount_fd = -1;
+    }
+    if (u.mount_pid > 0) {
+        (void)kill(u.mount_pid, SIGKILL);
+        u.mount_pid = 0;
+    }
+    fail_start(idx, "mount timed out");
 }
 
 void Manager::stop_mount(int idx)
@@ -331,6 +507,12 @@ void Manager::stop_mount(int idx)
 
     u.svc.target = FARO_STOPPED;
     if (u.svc.state == FARO_STOPPED) {
+        return;
+    }
+    if (u.svc.state == FARO_STARTING) {
+        cancel_mount_helper(idx);
+        u.svc.state = FARO_STOPPED;
+        release_dependencies(idx);
         return;
     }
     int flags = u.file.mount.lazy ? MNT_DETACH : 0;
@@ -395,6 +577,42 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         std::string fstype = decode_fstab_field(f[2]);
         std::string options = decode_fstab_field(f[3]);
 
+        if (fstype == "swap") {
+            if (what.empty()) {
+                note("WARN", path + ":" + std::to_string(line_no) +
+                                ": ignoring swap entry without a device");
+                continue;
+            }
+            std::string sname = escape_mount_name(what);
+            std::string skey = sname + ".swap";
+            bool sexists = false;
+
+            for (const auto &existing : units_) {
+                if (existing.key == skey) {
+                    sexists = true;
+                    break;
+                }
+            }
+            if (sexists) {
+                note("INFO", "fstab swap " + what + " skipped: " + skey + " already loaded");
+                continue;
+            }
+            Unit su;
+
+            su.id = next_id_++;
+            su.key = skey;
+            su.file.name = sname;
+            su.file.kind = UnitKind::Swap;
+            su.file.path = path;
+            su.file.swap.what = what;
+            su.file.swap.options = options;
+            su.file.swap.auto_start = options.find("noauto") == std::string::npos;
+            su.file.spec.description = "generated from " + path;
+            su.log_path = log_dir_ + "/" + sname + ".log";
+            faro_service_init(&su.svc, sname.c_str(), FARO_TYPE_PROCESS);
+            units_.push_back(std::move(su));
+            continue;
+        }
         if (where.empty() || where[0] != '/') {
             note("WARN", path + ":" + std::to_string(line_no) +
                             ": ignoring entry with non-absolute mount point: " + where);
@@ -402,10 +620,6 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         }
         if (where == "/") {
             note("INFO", "fstab root entry ignored; the kernel mounts / before faro starts");
-            continue;
-        }
-        if (fstype == "swap") {
-            note("INFO", "fstab swap entry ignored; swap units are not implemented yet");
             continue;
         }
         std::string name = escape_mount_name(where);

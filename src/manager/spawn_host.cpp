@@ -574,6 +574,9 @@ int Manager::start_unit(int idx)
     if (u.file.kind == UnitKind::Mount) {
         return start_mount(idx);
     }
+    if (u.file.kind == UnitKind::Swap) {
+        return start_swap(idx);
+    }
     if (u.svc.state != FARO_STOPPED &&
         !(u.smooth_restarting && u.svc.state == FARO_STARTING)) {
         return 0;
@@ -1005,6 +1008,10 @@ void Manager::stop_unit(int idx)
     }
     if (u.file.kind == UnitKind::Mount) {
         stop_mount(idx);
+        return;
+    }
+    if (u.file.kind == UnitKind::Swap) {
+        stop_swap(idx);
         return;
     }
     cancel_start_timer(idx);

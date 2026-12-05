@@ -102,17 +102,26 @@ int Manager::index_of(const std::string &name) const
     bool want_service = name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0;
     bool want_target = name.size() > 7 && name.compare(name.size() - 7, 7, ".target") == 0;
     bool want_mount = name.size() > 6 && name.compare(name.size() - 6, 6, ".mount") == 0;
+    bool want_swap = name.size() > 5 && name.compare(name.size() - 5, 5, ".swap") == 0;
     int service = -1;
     int timer = -1;
     int sock = -1;
     int target = -1;
     int mount = -1;
+    int swap = -1;
 
     for (size_t i = 0; i < units_.size(); i++) {
         if (units_[i].file.name != norm) {
             continue;
         }
-        if (units_[i].file.kind == UnitKind::Mount) {
+        if (units_[i].file.kind == UnitKind::Swap) {
+            if (want_swap) {
+                return static_cast<int>(i);
+            }
+            if (swap < 0) {
+                swap = static_cast<int>(i);
+            }
+        } else if (units_[i].file.kind == UnitKind::Mount) {
             if (want_mount) {
                 return static_cast<int>(i);
             }
@@ -144,6 +153,9 @@ int Manager::index_of(const std::string &name) const
             service = static_cast<int>(i);
         }
     }
+    if (want_swap && swap >= 0) {
+        return swap;
+    }
     if (want_mount && mount >= 0) {
         return mount;
     }
@@ -164,6 +176,9 @@ int Manager::index_of(const std::string &name) const
     }
     if (mount >= 0) {
         return mount;
+    }
+    if (swap >= 0) {
+        return swap;
     }
     return timer;
 }

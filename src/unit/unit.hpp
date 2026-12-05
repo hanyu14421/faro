@@ -24,7 +24,7 @@ enum class NotifyAccess { Main, All };
 enum class RestartPolicy { No, OnFailure, Always, OnSuccess, OnAbnormal, OnAbort };
 enum class FailureConditions { None, ProcessStops, ProcessFails };
 enum class KillMode { ControlGroup, Mixed, Process };
-enum class UnitKind { Service, Timer, Socket, Target, Mount };
+enum class UnitKind { Service, Timer, Socket, Target, Mount, Swap };
 
 struct TimerSpec {
     double on_boot_sec = -1;          // seconds since manager start, one-shot
@@ -72,7 +72,13 @@ struct MountSpec {
     std::string options;               // comma-separated mount options
     bool lazy = false;                 // use MNT_DETACH on stop
     bool auto_start = false;           // fstab entry without noauto
-    int timeout_sec = 0;               // reserved; blocking mount for now
+    int timeout_sec = 30;              // kill the mount helper after this delay
+};
+
+struct SwapSpec {
+    std::string what;        // device or swap file
+    std::string options;     // sw, pri=N, discard[=once|pages]
+    bool auto_start = false;
 };
 
 struct ServiceSpec {
@@ -138,6 +144,7 @@ struct UnitFile {
     TimerSpec timer;
     SocketSpec socket;
     MountSpec mount;
+    SwapSpec swap;
     std::vector<Diag> diags;
 
     bool ok() const;

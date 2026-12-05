@@ -48,6 +48,9 @@ struct Unit {
     int stop_timer = -1;
     int start_timer = -1;
     int bg_poll_timer = -1;
+    int mount_fd = -1;       // status pipe for an in-flight mount helper
+    pid_t mount_pid = 0;     // helper child performing mount(2)
+    int mount_timer = -1;
     bool smooth_restarting = false;
     int notify_fd = -1;
     int watchdog_timer = -1;
@@ -80,6 +83,7 @@ public:
     bool load_environment(const std::string &path, std::string &err);
     bool load_fstab(const std::string &path, std::string &err);
     void start_fstab_mounts();
+    void start_fstab_swaps();
 
     int index_of(const std::string &name) const;
     int index_of_id(uint64_t id) const;
@@ -129,6 +133,8 @@ public:
     void handle_stop_timer(int idx);
     void handle_start_timer(int idx);
     void handle_bg_poll(uint64_t unit_id);
+    void handle_mount_result(uint64_t unit_id, int rc);
+    void handle_mount_timeout(uint64_t unit_id);
     void arm_bg_poll(int idx);
     void cancel_bg_poll(int idx);
     void handle_notify(int idx);
@@ -160,6 +166,8 @@ private:
     int start_socket(int idx);
     int start_mount(int idx);
     void stop_mount(int idx);
+    int start_swap(int idx);
+    void stop_swap(int idx);
     void stop_socket(int idx);
     void stop_timer(int idx);
     void arm_start_timer(int idx);
@@ -182,6 +190,7 @@ private:
     int stop_signal_of(const Unit &u) const;
     void release_stopped(int idx, int status);
     void release_dependencies(int idx);
+    void cancel_mount_helper(int idx);
     std::string boot_link(const std::string &unit_file_name) const;
     std::string mask_link(const std::string &unit_file_name) const;
     bool is_masked(const std::string &unit_file_name) const;

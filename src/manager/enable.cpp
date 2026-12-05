@@ -20,7 +20,7 @@ bool make_directory(const std::string &path)
     return !ec;
 }
 
-const char *k_kinds[] = {".service", ".timer", ".target", ".socket", ".mount"};
+const char *k_kinds[] = {".service", ".timer", ".target", ".socket", ".mount", ".swap"};
 
 std::string link_name(const std::string &dir, const std::string &unit_file_name)
 {
@@ -269,6 +269,7 @@ bool Manager::start_boot(std::string &err)
     }
     std::sort(names.begin(), names.end());
     start_fstab_mounts();
+    start_fstab_swaps();
 
     for (const auto &name : names) {
         int idx = index_of(name);

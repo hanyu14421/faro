@@ -92,6 +92,9 @@ core_sources = files(
 cpp_core_sources = files(
   'src/unit/ini.cpp',
   'src/unit/unit.cpp',
+  'src/unit/unit_util.cpp',
+  'src/unit/unit_lines.cpp',
+  'src/unit/unit_apply.cpp',
   'src/ipc/json.cpp',
   'src/manager/cgroup.cpp',
   'src/manager/notify.cpp',

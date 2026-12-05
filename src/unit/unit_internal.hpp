@@ -1,0 +1,45 @@
+// Faro — unit parser internal interfaces.
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "unit/ini.hpp"
+#include "unit/unit.hpp"
+
+namespace faro {
+
+namespace unit_detail {
+
+void add_diag(UnitFile &uf, Severity sev, const char *code, int line,
+              const std::string &key, const std::string &message);
+std::vector<std::string> split_list(const std::string &value);
+std::vector<std::string> split_command(const std::string &value);
+bool is_sandbox_key(const std::string &key);
+std::vector<std::string> split_ws(const std::string &text);
+bool parse_id(const std::string &text, bool group, int &out);
+int parse_int(const std::string &text, int fallback);
+int parse_sec(const std::string &text, int fallback);
+double parse_duration(const std::string &text, double fallback);
+bool ends_with(const std::string &s, const char *suffix);
+std::string trim_copy(const std::string &s);
+std::string lower_copy(const std::string &s);
+std::string scalar_value(const std::string &raw);
+bool bool_value(const std::string &raw);
+
+struct RawEntry {
+    int line = 0;
+    std::string key;
+    std::string value;
+    bool append = false;
+};
+
+std::vector<RawEntry> parse_dinit_lines(const std::string &text,
+                                        std::vector<IniProblem> &problems);
+
+}  // namespace unit_detail
+
+void apply_ini(UnitFile &uf, const Ini &ini);
+
+}  // namespace faro

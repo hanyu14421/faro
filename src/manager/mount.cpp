@@ -150,7 +150,7 @@ bool has_remount_options(const std::string &options)
         if (opt.empty() || opt == "defaults" || opt == "auto" || opt == "noauto" ||
             opt == "nofail" || opt == "user" || opt == "nouser" || opt == "owner" ||
             opt == "group" || opt == "users" || opt == "_netdev" ||
-            starts_with(opt, "x-systemd.")) {
+            starts_with(opt, "faro-mount-critical") || starts_with(opt, "x-systemd.")) {
             continue;
         }
         return true;
@@ -171,7 +171,8 @@ bool parse_mount_options(const std::string &options, MountArgs &args)
         }
         if (opt == "defaults" || opt == "auto" || opt == "noauto" || opt == "nofail" ||
             opt == "user" || opt == "nouser" || opt == "owner" || opt == "group" ||
-            opt == "users" || opt == "_netdev" || starts_with(opt, "x-systemd.")) {
+            opt == "users" || opt == "_netdev" || starts_with(opt, "faro-mount-critical") ||
+            starts_with(opt, "x-systemd.")) {
             continue;
         }
         if (opt == "ro") {
@@ -1059,6 +1060,8 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         u.file.mount.fstype = fstype;
         u.file.mount.options = options;
         u.file.mount.network = has_option(options, "_netdev") || is_network_fstype(fstype);
+        u.file.mount.critical = has_option(options, "faro-mount-critical") ||
+                                has_option(options, "faro-mount-critical=yes");
         u.file.mount.auto_start = !has_option(options, "noauto");
         u.file.spec.description = "generated from " + path;
         u.log_path = log_dir_ + "/" + name + ".log";
@@ -1069,12 +1072,69 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
     return true;
 }
 
+/* Create the local-fs barrier from the fstab graph.  It starts after every
+ * local auto mount has finished; a failed critical mount makes the target
+ * fail, while a non-critical failure only records the mount unit. */
+int Manager::ensure_local_fs_target()
+{
+    int idx = index_of("local-fs.target");
+
+    if (idx < 0) {
+        Unit u;
+
+        u.id = next_id_++;
+        u.key = "local-fs.target";
+        u.file.name = "local-fs";
+        u.file.kind = UnitKind::Target;
+        u.file.path = fstab_path_;
+        u.file.spec.description = "generated from fstab";
+        u.log_path = log_dir_ + "/local-fs.target.log";
+        faro_service_init(&u.svc, "local-fs.target", FARO_TYPE_PROCESS);
+        units_.push_back(std::move(u));
+        idx = index_of("local-fs.target");
+    }
+
+    Unit &target = units_[static_cast<size_t>(idx)];
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
+        if (u.file.kind != UnitKind::Mount || !u.file.mount.auto_start ||
+            u.file.mount.network || static_cast<int>(i) == idx) {
+            continue;
+        }
+        bool in_wants = false;
+        for (int dep : target.wants) {
+            if (dep == static_cast<int>(i)) {
+                in_wants = true;
+                break;
+            }
+        }
+        if (!in_wants) {
+            target.wants.push_back(static_cast<int>(i));
+        }
+        if (u.file.mount.critical) {
+            bool in_ms = false;
+            for (int dep : target.milestones) {
+                if (dep == static_cast<int>(i)) {
+                    in_ms = true;
+                    break;
+                }
+            }
+            if (!in_ms) {
+                target.milestones.push_back(static_cast<int>(i));
+            }
+        }
+    }
+    return idx;
+}
+
 /* fstab entries that are not noauto are mounted as part of boot.  Network
  * filesystems are deferred until network.target or network-online.target,
  * matching the localmount/netmount split. */
 void Manager::start_fstab_mounts()
 {
     remount_root();
+    ensure_local_fs_target();
     for (size_t i = 0; i < units_.size(); i++) {
         Unit &u = units_[i];
 

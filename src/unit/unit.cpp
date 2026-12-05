@@ -659,6 +659,9 @@ UnitFile parse_unit_file(const std::string &path)
                     uf.mount.device_wait_sec = 0;
                 }
                 continue;
+            } else if (key == "faro-mount-critical") {
+                uf.mount.critical = bool_value(val);
+                continue;
             } else if (key == "faro-mount-auto") {
                 uf.mount.auto_start = bool_value(val);
                 continue;

@@ -88,7 +88,10 @@ to say "the user, not the graph, decides":
 At startup the manager starts every unit linked from `<units>/boot.d`
 (`enable` maintains those links). `enable` creates the link **and** asks the
 unit to start, like dinit; `disable` removes the link but leaves a running
-service alone.
+service alone. Boot.d units other than mount/swap units are given
+`local-fs.target` as a hard dependency, so a critical local mount failure
+prevents them from starting; mount/swap units are already covered by the
+barrier or handled separately.
 
 `mask` creates `<units>/mask.d/<name>.service -> /dev/null`; the loader refuses
 to load masked names entirely, so they cannot be started by command, by
@@ -194,6 +197,7 @@ Mount units have no process; `where=` is the mount point.
 | `faro-mount-auto = yes` | start during boot without a `boot.d` link (fstab entries default to this unless `noauto`) |
 | `faro-mount-timeout =` | seconds before the mount helper is killed (default 30; `0` disables) |
 | `faro-mount-device-wait =` | seconds the helper retries a missing `/dev/disk/by-*` link (default 5; `0` disables) |
+| `faro-mount-critical = yes` | failure fails `local-fs.target`; fstab accepts `faro-mount-critical` or `faro-mount-critical=yes` |
 
 `faro --fstab FILE` imports `/etc/fstab`. Each non-swap entry with an
 absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
@@ -205,6 +209,16 @@ network filesystem type (`nfs`, `nfs4`, `cifs`, `smbfs`, `9p`, ...) are held
 until `network.target` or `network-online.target` reaches `STARTED`; without
 such a target they remain stopped and can be started with `faro-ctl`.
 This is the localmount/netmount split, not a per-mount timeout.
+
+Faro maintains an in-memory `local-fs.target` for the local fstab graph.
+It `wants` every local auto mount, so it waits for each attempt to finish.
+Mounts with `faro-mount-critical` are also `milestones`: if such a mount
+fails, `local-fs.target` fails and boot.d units do not start. A non-critical
+mount failure is logged and left failed, but does not block the target.
+`noauto` entries are never pulled by the target. The `/` entry is not part
+of this policy; root recovery is handled by the early root stages.
+`faro-mount-critical` on a network entry is currently ignored by this
+local-only barrier; network entries wait for a network target instead.
 
 Mount points must be absolute and must not contain `.` or `..` components.
 Faro does not try to resolve symlinks when matching mount units; a lexical

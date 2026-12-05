@@ -38,8 +38,9 @@ M0 — the kernel of the supervisor is in place:
   `PARTUUID=`/`PARTLABEL=` resolve through `/dev/disk/by-*` at mount time,
   fstab `/` options are applied with `MS_REMOUNT` before other mounts, nested
   mounts get implicit parent dependencies, `faro-requires-mounts-for` mirrors
-  systemd, mounts run in a child helper with a timeout, and shutdown stops
-  dependents before unmounting
+  systemd, mounts run in a child helper with a timeout, local fstab mounts
+  aggregate into `local-fs.target`, and `faro-mount-critical` failures block
+  boot; shutdown stops dependents before unmounting
 - swap units: `type = swap` with `what`/`options` (`pri`, `discard`), also
   generated from fstab swap entries, with the same `UUID=`/`LABEL=` device
   resolution; swap files automatically require their containing mount, and

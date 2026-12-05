@@ -162,6 +162,7 @@ private:
     };
 
     void resolve_deps(std::string &err);
+    int ensure_local_fs_target();
     void publish_events();
     int start_unit(int idx);
     int socket_owner_of(int service_idx) const;

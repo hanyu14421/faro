@@ -94,8 +94,12 @@ manager subsystem, not a boot stage.
 
 Per-mount policy, defaulting to the fstab intent:
 
-- `MountFailureAction=emergency|continue|ignore`, default `emergency` for
-  units required by `local-fs.target`, `continue` otherwise.
+- Implemented now: local fstab mounts are aggregated by an in-memory
+  `local-fs.target`; `faro-mount-critical` entries are milestones whose
+  failure fails the target and therefore blocks boot.d units. Other mount
+  failures are recorded but do not block the target.
+- Planned: `MountFailureAction=emergency|continue|ignore`, default `emergency`
+  for units required by `local-fs.target`, `continue` otherwise.
 - On `mount(2)` failure: record errno, retry once with `LazyUnmount` cleanup of
   a stale mount point, then apply the policy.
 - On `umount` `EBUSY`: optional `fuser -k` equivalent is **not** built in;

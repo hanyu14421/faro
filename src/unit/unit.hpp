@@ -73,6 +73,7 @@ struct MountSpec {
     bool lazy = false;                 // use MNT_DETACH on stop
     bool auto_start = false;           // fstab entry without noauto
     bool network = false;              // _netdev or a network filesystem type
+    bool critical = false;             // failure must fail local-fs.target
     int timeout_sec = 30;              // kill the mount helper after this delay
     int device_wait_sec = 5;           // wait for UUID=/LABEL= symlinks to appear
 };

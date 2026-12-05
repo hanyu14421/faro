@@ -271,6 +271,12 @@ bool Manager::start_boot(std::string &err)
     start_fstab_mounts();
     start_fstab_swaps();
 
+    int local_fs = index_of("local-fs.target");
+    if (local_fs >= 0) {
+        units_[static_cast<size_t>(local_fs)].svc.target = FARO_STARTED;
+        units_[static_cast<size_t>(local_fs)].auto_pulled = false;
+    }
+
     for (const auto &name : names) {
         int idx = index_of(name);
 
@@ -278,8 +284,26 @@ bool Manager::start_boot(std::string &err)
             note("WARN", "boot.d refers to unloaded unit " + name);
             continue;
         }
-        units_[static_cast<size_t>(idx)].svc.target = FARO_STARTED;
-        units_[static_cast<size_t>(idx)].auto_pulled = false;
+        Unit &u = units_[static_cast<size_t>(idx)];
+        u.svc.target = FARO_STARTED;
+        u.auto_pulled = false;
+
+        /* Boot units wait for the local-fs barrier.  Mount and swap units
+         * are already pulled by the barrier (or handled separately), and
+         * adding a reverse edge to them would create a dependency cycle. */
+        if (local_fs >= 0 && idx != local_fs && u.file.kind != UnitKind::Mount &&
+            u.file.kind != UnitKind::Swap) {
+            bool already = false;
+            for (int dep : u.reqs) {
+                if (dep == local_fs) {
+                    already = true;
+                    break;
+                }
+            }
+            if (!already) {
+                u.reqs.push_back(local_fs);
+            }
+        }
     }
     advance();
     return true;

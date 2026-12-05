@@ -20,7 +20,7 @@ M0 — the kernel of the supervisor is in place:
 - hard/soft dependencies (`depends-on`, `waits-for`, `depends-ms`), explicit ordering (`after`, `before`), activation cascade,
   runtime `add-dep` / `rm-dep`
 - `process`, `scripted`, `bgprocess` and `triggered` service types, `faro-exec-start-pre` / `faro-exec-start-post`,
-  `stop-command`, `term-signal`, restart policy with limits
+  `stop-command`, `term-signal`, `rlimit-*`, restart policy with limits
 - dinit-style flat unit files (`key = value`, `+=`, `#` comments)
 - Unix socket control protocol (line-delimited JSON) with `faro-ctl`, including
   live `reload` on SIGHUP or command

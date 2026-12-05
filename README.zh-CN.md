@@ -31,6 +31,7 @@ M0 已完整落地，后续功能继续按同一模型扩展：
 - 作为 PID 1 的早期启动 S0–S8（proc/sys/dev/run，root-ro/fsck-root/root-rw，machine-id，random-seed，hostname），逐阶段 COMPLETE 记录，以及绝不退出的 recovery 模式
 - 根 fsck 结果严格处理：仅 0/1 视为成功；2（要求重启）、4（无法修复）、其他非零状态、异常终止和 exec 失败都会让启动阶段失败
 - cgroup 放置：加入已存在的 v2 叶子（`run-in-cgroup`、`--cgroup-path`），从不创建或设限
+- 进程资源限制：`rlimit-*`（`soft[:hard]`、数字或 `unlimited`），在降权后、exec 前应用
 - 主机/容器/cgroup 探测，`faro-ctl environment`
 - unit 检查器与稳定诊断码（`faro-check`）
 - 自写事件循环：epoll + signalfd + 单调时钟 timer + defer 队列

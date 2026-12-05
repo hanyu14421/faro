@@ -8,3 +8,5 @@ option('default_units_dir', type: 'string', value: '/etc/faro/units',
        description: 'Default unit directory baked into the build')
 option('default_socket', type: 'string', value: '/run/faro/control.sock',
        description: 'Default control socket path baked into the build')
+option('c23', type: 'boolean', value: true,
+       description: 'Build C with -std=c23/-std=c2x when the compiler has it')

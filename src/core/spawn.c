@@ -13,11 +13,10 @@
 
 extern char **environ;
 
-#include "faro/attrs.h"
 #include "faro/loop.h"
 #include "faro/spawn.h"
 
-static FARO_NORETURN void child_run(const struct faro_spawn_spec *spec)
+static _Noreturn void child_run(const struct faro_spawn_spec *spec)
 {
     sigset_t empty;
 

@@ -6,19 +6,41 @@ project('faro', ['c', 'cpp'],
     'warning_level=3',
     'werror=true',
     'c_std=c18',
-    'cpp_std=c++20',
+    'cpp_std=c++17',
     'b_ndebug=if-release',
   ])
 
 cc = meson.get_compiler('c')
 cxx = meson.get_compiler('cpp')
 
-# C23 where the compiler has it (GCC 9+ understands -std=c2x), C18 otherwise.
-# Only features GCC 11 already accepts are used (attributes, [[noreturn]]);
-# nullptr/constexpr/typeof stay out so musl-gcc builds keep working.
-if cc.has_argument('-std=c2x')
-  add_project_arguments('-std=c2x', language: 'c')
+# C23 where the compiler names it, c2x where that is the spelling (GCC 11),
+# plain C18 otherwise. Only standard attributes are used, never GNU ones.
+c_std_flag = ''
+if get_option('c23')
+  if cc.has_argument('-std=c23')
+    c_std_flag = '-std=c23'
+  elif cc.has_argument('-std=c2x')
+    c_std_flag = '-std=c2x'
+  endif
 endif
+if c_std_flag != ''
+  add_project_arguments(c_std_flag, language: 'c')
+endif
+
+# Feature-test the standard attributes instead of trusting __STDC_VERSION__:
+# GCC 11 reports C2x but ignores [[noreturn]]. Compilers without them get the
+# empty fallbacks from attrs.h.
+have_attrs = false
+if c_std_flag != ''
+  have_attrs = cc.compiles('''
+    [[nodiscard]] int f(void);
+    int f(void) { return 1; }
+    int main(void) { int x = f(); (void)x; return 0; }
+  ''', args: c_std_flag)
+endif
+conf = configuration_data()
+conf.set('FARO_HAVE_C23_ATTRS', have_attrs ? 1 : 0)
+configure_file(output: 'faro_config.h', configuration: conf)
 
 c_warn_candidates = [
   '-Wshadow', '-Wstrict-prototypes', '-Wmissing-prototypes',
@@ -54,6 +76,7 @@ add_project_arguments('-D_GNU_SOURCE', language: ['c', 'cpp'])
 
 inc = include_directories('include')
 inc_src = include_directories('src')
+inc_build = include_directories('.')
 
 core_sources = files(
   'src/event/loop.c',
@@ -78,13 +101,13 @@ cpp_core_sources = files(
 
 faro_core = static_library('faro_core',
   core_sources + cpp_core_sources,
-  include_directories: [inc, inc_src],
+  include_directories: [inc_build, inc, inc_src],
   install: false,
 )
 
 core_dep = declare_dependency(
   link_with: faro_core,
-  include_directories: [inc, inc_src],
+  include_directories: [inc_build, inc, inc_src],
 )
 
 executable('faro',

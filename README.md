@@ -50,7 +50,7 @@ meson setup build
 ninja -C build
 ```
 
-Requirements: Linux, a C18/C++20 toolchain, Meson ≥ 1.1, Ninja. No third-party
+Requirements: Linux, a C18/C++17 toolchain (GCC 11+ or Clang 18+), Meson ≥ 1.1, Ninja. No third-party
 libraries. glibc and musl are both supported; the build is warning-free
 (`-Werror`).
 

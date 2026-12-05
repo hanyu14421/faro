@@ -3,7 +3,7 @@
 ## Languages
 
 - C18 for the kernel side: syscalls, buffers, fixed-size structures, callbacks.
-- C++20 for the model side: strings, containers, parsing, the manager.
+- C++17 for the model side: strings, containers, parsing, the manager.
 - Anything crossing the boundary is C ABI in `include/faro/*.h` with
   `extern "C"` guards. No exceptions cross it; C functions return negative errno.
 
@@ -36,19 +36,20 @@
 
 The build is `-Werror` with `warning_level=3` plus extra flags. If a warning
 appears, fix the code; do not add a suppression without a comment explaining
-why the warning is wrong.
+why the warning is wrong. Every configuration in the build matrix below must be
+warning-free, not just the default one.
 
 ## Commits
 
 Present tense, imperative mood, scoped by area: `event: add defer queue`,
 `unit: reject sandbox directives`. One logical change per commit.
 
-## C standard policy (C23 where harmless)
+## C standard policy (partial C23, standard-only)
 
-The C side is written for C18 and *built* as `-std=c2x` whenever the compiler
-accepts the flag (`meson.build` probes `has_argument('-std=c2x')`). That keeps
-musl-gcc / older GCC working while letting modern compilers check against C23
-and enabling the standard attribute spellings:
+No GNU extensions. The C sources are written for C18 and *optionally* built as
+`-std=c23` (`-std=c2x` on GCC 11, which lacks the new spelling). Selecting C23
+only enables standard features that improve type safety, readability or
+concision; everything must still compile as C18.
 
 ```c
 [[nodiscard]] int faro_loop_add_timer(...);   /* via FARO_NODISCARD */
@@ -56,22 +57,67 @@ and enabling the standard attribute spellings:
 [[fallthrough]];                              /* via FARO_FALLTHROUGH */
 ```
 
-`include/faro/attrs.h` maps these to `__attribute__((...))` when
-`__STDC_VERSION__ < 202000L`, so the same sources compile warning-free either
-way. The annotation has already paid for itself: `faro_loop_add_timer` is
-`[[nodiscard]]`, which caught two ignored returns in `main` that would have
-silently stopped the manager tick when the timer table filled up.
+`include/faro/attrs.h` no longer maps to `__attribute__((...))`. It includes
+`faro_config.h` when the build provides one (via `__has_include`) and expands
+the attributes to nothing otherwise, so a C18 fallback is warning-free on any
+compiler. Attribute availability is feature-tested with `cc.compiles()` because
+GCC 11 advertises C2x yet *ignores* `[[noreturn]]` (`-Werror=attributes`
+fails); `__STDC_VERSION__` alone cannot be trusted.
 
-Deliberately **not** used, because GCC 11's C front end does not implement them
-and musl builds would break:
+`_Noreturn` (C11) stays for C functions; `[[noreturn]]` is not used in C.
+
+Deliberately **not** used, even under `-std=c23`, because they either split the
+two dialects or are unverified on the oldest supported compiler:
 
 - `nullptr`, `constexpr`, `auto` type inference, `typeof`/`typeof_unqual`
-- `bool`/`true`/`false` as keywords (`<stdbool.h>` is still the portable way)
+- `bool`/`true`/`false` as keywords (`<stdbool.h>` remains the portable form)
 - `enum E : int` fixed underlying types
-- `[[noreturn]]` in C (GCC 11 "ignores" it and `-Werror=attributes` fails);
-  `_Noreturn` remains, despite C23 marking it deprecated
 - `#embed`, `#elifdef`, digit separators `1'000`
 
 Rule of thumb: a C23 feature may be adopted only after `cc.compiles()` proves
-the toolchain accepts it, and only when it removes a real bug class
-(`[[nodiscard]]`) rather than decorating code.
+both GCC and Clang accept it in both modes, and only when it removes a real bug
+class rather than decorating code.
+
+### Build matrix (must stay green)
+
+| compiler | mode | `faro_config.h` | notes |
+|---|---|---|---|
+| GCC 11.4 | `-std=c2x` | attrs on | default build |
+| GCC 11.4 | `-Dc23=false` (C18) | attrs off | fallback, musl-style toolchains |
+| Clang 18.1.8 | `-std=c23` | attrs on | |
+| Clang 18.1.8 | `-Dc23=false` (C18) | attrs off | |
+
+Both compilers are exercised locally before a change is pushed; the tree must
+build with zero warnings in all four cells. Clang is not required to build faro,
+but a change that only builds under GCC is not accepted.
+
+Headers remain usable outside Meson: `attrs.h` compiles as C18 with attributes
+off when no generated `faro_config.h` is on the include path, which is what the
+test harness and editors see.
+
+## C++ policy (C++17 base, C++23 only in tests)
+
+- C++17 is the minimum for the model side *and* for the test framework and
+  test helpers. The runtime and all three binaries stay at C++17.
+- C++23 is allowed **only** in test code, only for features that measurably
+  improve the tests (e.g. `std::expected`, deducing `this`, `std::print`), and
+  only behind a compiler feature test. A C++17 path must remain:
+
+```meson
+cpp23 = cxx.has_argument('-std=c++23')
+if cpp23
+  test_cpp_args += ['-std=c++23']
+endif
+```
+
+- The C core (`src/event`, `src/core`, `src/log`, `src/boot`) must not acquire
+  a C++ runtime dependency. This is checked, not assumed:
+
+```sh
+for o in build/libfaro_core.a.p/src_{event,core,log,boot}_*.c.o; do
+  nm -u "$o" | grep -E '(_Z|__cxa)' && echo "C++ runtime leaked into $o"
+done
+```
+
+The C++ layer (`src/unit`, `src/manager`, CLIs) may use the standard library
+freely; only the C objects are held to the no-runtime rule.

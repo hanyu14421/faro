@@ -27,7 +27,7 @@ console; PID 1 does not exit. Progress is recorded in `/run/faro/boot-stage`
 | S6 | `/etc/machine-id` unreadable | read it, else generate a random id and write `/run/machine-id` | 32 hex chars |
 | S7 | `/dev/urandom` present | write 32 bytes from `/dev/urandom` to `/run/faro/random-seed` (0600) | write succeeds |
 | S8 | `/proc/sys/kernel/hostname` | write `hostname` from `/etc/faro/hostname` if present | read back equals |
-| S9 | units dir readable | start the `boot` root unit | manager reports at least one STARTED child |
+| S9 | units dir readable | start `faro-boot.target` and wait for `local-fs.target` | manager reports the boot transaction complete or failed |
 
 Container/no-PID1 adjustments, following systemd's detection rules:
 
@@ -44,8 +44,9 @@ instead of trusting the mount call (`/proc/self/stat` read), mount with
 permissions, and skip root remount/fsck inside containers.
 
 What we do not take: runlevels, `svcdir`, `udev`/`mdev` handling, fsck for
-non-root filesystems, swap, hwclock, `restorecon`. Those are either obsolete or
-belong to the distribution.
+non-root filesystems, hwclock, `restorecon`. Swap is a manager unit with its
+own state, not an early-boot stage; non-root filesystems are external units or
+distribution policy.
 
 ## Recovery
 

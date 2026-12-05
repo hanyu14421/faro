@@ -1,11 +1,14 @@
-# Early boot: planned two-layer split
+# Early boot layers
 
-Status: design note. See `DINIT-BOOT-REFERENCE.md` for the bare-metal dinit
-service graph this plan was checked against. The current code still runs one
-`faro_boot_run()` sequence, with the root phase now split into S5/S5.1/S5.2
-(`root-ro` → `fsck-root` → `root-rw`). This document fixes the boundary before
-the code is split, so the mount manager can grow without turning bootstrap into
-a mount library.
+Status: implemented as a code boundary. Bootstrap lives in `src/boot/boot.c`;
+mount, swap and fstab handling live in `src/manager/mount.cpp` and
+`src/manager/swap.cpp`. The two layers are not separate binaries and share no
+private state: bootstrap finishes, then the manager builds and activates the
+mount graph.
+
+This document fixes that boundary so new mount features do not turn bootstrap
+into a mount library. `DINIT-BOOT-REFERENCE.md` records the dinit graph this
+shape was checked against.
 
 ## Why split
 
@@ -14,10 +17,9 @@ That means console, `/proc`, `/sys`, `/dev`, `/run`, a writable root and the
 machine identity. It is a fixed sequence with no per-unit state.
 
 Mounts are different. A mount has its own identity, dependencies, ordering,
-failure handling, retry and teardown. Modelling it as "stage S5" forces every
-new mount feature into a global stage machine and makes rollback and recovery
-coarse. They should be a unit kind managed by the same four-state engine as
-services.
+failure policy and teardown. Modelling it as another boot stage would force
+every mount feature into a global stage machine and make recovery coarse.
+Mounts are units managed by the same four-state engine as services.
 
 ## Bootstrap layer
 
@@ -25,27 +27,34 @@ Owns, in order:
 
 | stage | responsibility |
 |---|---|
-| B0 | console: `/dev/console`, stdio of PID 1 |
-| B1 | `/proc` |
-| B2 | `/sys` (and `/sys/fs/cgroup` visibility check) |
-| B3 | `/dev`: devtmpfs, then static device nodes only if devtmpfs is unavailable |
-| B4 | `/run`, `/run/faro`, log and state directories |
-| B5 | root filesystem: remount read-write, fall back to read-only with a warning |
-| B6 | machine identity: `/etc/machine-id` fallback, random seed, hostname |
+| S0 | console: `/dev/console`, stdio of PID 1 |
+| S1 | `/proc` |
+| S2 | `/sys` (and `/sys/fs/cgroup` visibility check) |
+| S3 | `/dev`: devtmpfs, then static device nodes only if devtmpfs is unavailable |
+| S4 | `/run`, `/run/faro`, log and state directories |
+| S5 | root read-only remount and recursive shared propagation |
+| S5.1 | root fsck when fstab passno is nonzero and `fsck.<type>` exists |
+| S5.2 | root read-write remount |
+| S6 | machine identity: `/etc/machine-id` fallback |
+| S7 | random seed |
+| S8 | hostname |
 
-Guarantees handed to the next layer:
+S9 is not a bootstrap step: it is the manager's `start_boot`, which starts
+`faro-boot.target`, waits for `local-fs.target` and then pulls the `boot.d`
+units. Recovery is a `main` path, not another stage.
 
-- PID 1 has a usable stdio and can log.
+Guarantees handed to the manager:
+
+- PID 1 has usable stdio and can log.
 - `/proc`, `/sys`, `/dev`, `/run` exist and are mounted.
-- Root is mounted (possibly read-only) and the unit/log/state directories exist.
+- Root is mounted read-write when possible; a container may skip the remount.
 - No service unit has been started yet.
 
-Outcome is still `COMPLETE` or `FATAL`. `FATAL` enters recovery; PID 1 does not
-exit. Container detection skips the stages that need privileges or hardware,
-as today.
+Outcome is `COMPLETE` or `FATAL`. `FATAL` enters recovery; PID 1 does not exit.
+Container detection skips stages that need privileges or hardware.
 
-Bootstrap must not know about `/etc/fstab`, mount units, or block devices. Its
-only mount operations are the ones above.
+Bootstrap must not know about `/etc/fstab`, mount units or block devices
+outside the root check. Its only mount operations are the ones above.
 
 ## Mount manager layer
 
@@ -54,105 +63,86 @@ manager subsystem, not a boot stage.
 
 ### Unit surface
 
-- New unit kind `mount`, name `<escaped-path>.mount` using systemd escaping
-  (leading `/`, `/` → `-`, other unsafe bytes → `\xNN`).
-- Keys: `What=`, `Where=`, `Type=`, `Options=`, `DirectoryMode=`,
-  `TimeoutSec=`, `LazyUnmount=`, `ForceUnmount=`.
-- Optional companion `automount` is **not** planned: no autofs, no udev
-  hotplug in this scope.
+- Unit kind `mount`, name `<escaped-path>.mount` using systemd-style escaping
+  (leading `/`, `/` → `-`, unsafe bytes → `\xNN`).
+- Keys: `what`, `where`, `fstype`, `options`, `faro-mount-lazy`,
+  `faro-mount-auto`, `faro-mount-timeout`, `faro-mount-device-wait`,
+  `faro-mount-critical`, `faro-mount-failure = emergency|continue`.
+- `swap` is a separate unit kind: `what`, `options` (`pri`, `discard`),
+  `faro-swap-auto`, generated from fstab or defined directly.
 - Existing four states are reused: `STOPPED` (not mounted), `STARTING`
   (`mount(2)` in progress or helper running), `STARTED` (mounted), `STOPPING`
-  (`umount(2)` in progress). Failure is the flag + reason, no job ids.
+  (unmount in progress). Failure is the flag plus reason, no job ids.
+- `automount`/autofs is not planned.
 
 ### Dependency surface
 
-- `Requires=`/`Wants=`/`After=` work unchanged between mounts and services.
-- A mount may depend on a device by path (`Requires=/dev/sda1` is expressed as
-  a device unit or as `What=` identity); without udev this is a static path
-  check, not hotplug.
-- `Before=`/`After=` gives the ordering that today would be fstab line order.
-- A service that needs a path can use `RequiresMountsFor=`; it expands to
-  `Requires=` + `After=` on the corresponding `.mount` units.
+- `depends-on`, `waits-for`, `depends-ms`, `after` and `before` work unchanged
+  between mounts and services.
+- A mount nested below another mount point gets an implicit hard dependency on
+  its nearest parent. A swap file gets an implicit hard dependency on the
+  deepest mount unit containing it; a swap file without a dedicated mount unit
+  is warned and left to the already-mounted root.
+- `faro-requires-mounts-for` resolves a service path to the deepest containing
+  mount unit.
+- Device identifiers (`UUID=`, `LABEL=`, `PARTUUID=`, `PARTLABEL=`) are
+  resolved at mount time, not load time.
 
 ### fstab import
 
-- `/etc/fstab` is translated into mount units at load time (a generator step),
-  not mounted by bootstrap.
+- `/etc/fstab` is translated into mount and swap units at load time.
 - Local entries are activated by the boot transaction. `_netdev` and network
-  filesystem types wait for `network.target` / `network-online.target`, which
-  mirrors dinit's `early-fs-fstab` + `netmount` split.
-- Lines that cannot be represented (unknown helper, malformed field count) are
-  diagnostics; the boot continues.
-- The root entry is not turned into a mount unit; its options are applied as
-  a `MS_REMOUNT` of `/` after bootstrap has made root writable.
-- `/proc`, `/sys`, `/dev`, `/run` entries are ignored if already owned by
-  bootstrap.
-- `noauto` lines are loaded but not activated; `x-systemd.*` options are
-  recognised only where they map to a real key, otherwise warned.
+  filesystem types wait for `network.target` / `network-online.target`.
+- `noauto` lines are loaded but not activated; `faro-ctl start` can start them.
+- The root entry is not a mount unit: its options are applied with
+  `MS_REMOUNT` after bootstrap makes root writable.
+- Incomplete or non-absolute entries are diagnostics; boot continues.
+- `reload` is definition-only. New mount/swap entries load as `STOPPED`;
+  existing definitions are kept; removed entries are not unmounted.
 
 ### Failure and recovery
 
-Per-mount policy, defaulting to the fstab intent:
-
-- Implemented now: local fstab mounts are aggregated by an in-memory
-  `local-fs.target`; `faro-mount-critical` entries are milestones whose
-  failure fails the target. A generated `faro-boot.target` requires
-  `local-fs.target` and pulls the boot.d wants only after it succeeds, so
-  failed critical mounts leave boot services unstarted. Other mount failures
-  are recorded but do not block the target. Both generated targets keep
-  their dependency names across `reload`, so their graph does not disappear
-  when the units directory is re-read.
-- Implemented now: a failed critical mount also marks the boot transaction
-  failed. `main` enters recovery, starts `/etc/faro/emergency-shell` if it
-  exists, and otherwise keeps the control socket available; boot.d services
-  stay unstarted.
+- Local fstab mounts are aggregated by an in-memory `local-fs.target`.
+  `faro-mount-failure=emergency` entries are milestones: their failure fails
+  the target and the boot transaction.
+- A generated `faro-boot.target` requires `local-fs.target` and pulls the
+  `boot.d` wants only after it succeeds.
+- `continue` records the failed unit and lets boot proceed. There is no
+  `ignore`: every failed mount remains visible.
+- An invalid `faro-mount-failure` value is an error and is treated as
+  `emergency` (fail closed).
+- A failed critical mount makes `main` enter recovery, start
+  `/etc/faro/emergency-shell` if executable, and keep the control socket
+  available; boot services stay unstarted.
 - A boot.d device manager that fstab needs sets `faro-before-local-fs = yes`;
-  it starts before the barrier and local mounts wait for it, so the barrier
-  does not deadlock on `/dev/disk/by-*` links.
-- `faro-mount-failure = emergency|continue`, default `emergency` for
-  critical mount units and `continue` otherwise. There is no `ignore`:
-  every failed mount remains marked failed.
-- On `mount(2)` failure: record errno, retry once with `LazyUnmount` cleanup of
-  a stale mount point, then apply the policy.
-- On `umount` `EBUSY`: optional `fuser -k` equivalent is **not** built in;
-  `ForceUnmount=yes` retries with `MNT_FORCE`/`MNT_DETACH` where supported.
-- Recovery mode mounts `/` read-only if writable remount failed, starts the
-  recovery shell, and exposes `faro-ctl` for manual mount/umount.
-- No implicit all-filesystem `fsck`: only the root check belongs to bootstrap;
-  checking other filesystems is an external unit if wanted, not a hidden
-  mount-manager side effect.
+  it starts before the barrier and local mounts wait for it.
+- No implicit all-filesystem fsck. Only the root check belongs to bootstrap;
+  other filesystems are external units if wanted.
+- Shutdown stops dependents first. A busy mount gets a lazy `MNT_DETACH`; if
+  that also fails the unit stays failed, the failure is counted, and PID 1
+  reports the unclean shutdown before the final syscall. Active swap is
+  stopped with `swapoff(2)`.
 
 ### Interface between layers
 
-Bootstrap returns a small immutable record:
+The interface is a completed boot stage, not a shared C struct: bootstrap
+returns success/fatal plus the mounted root; the manager then owns the fstab
+graph. Bootstrap never calls mount units, and the mount manager does not re-run
+boot stages or re-probe assumptions bootstrap already established.
 
-```c
-struct faro_bootstrap_result {
-    int root_is_read_only;
-    int have_devtmpfs;
-    const char *root_mount_source;
-};
-```
+## Maintenance rules
 
-The mount manager consumes it; it does not re-probe `/proc/mounts` assumptions
-that bootstrap already established. Bootstrap never calls the mount manager.
-
-## Migration order
-
-1. Extract mount/umount helpers and path escaping into `src/mount/`.
-2. Add `UnitKind::Mount` parsing and state transitions; no fstab yet.
-3. Add the fstab generator and `local-fs.target` semantics.
-4. Move the remaining S5/S8 logic (root remount, mount ordering) into the
-   mount manager; bootstrap keeps only B0–B6.
-5. Only then consider `RequiresMountsFor=` and mount failure policy refinements.
-
-Each step must keep the current early-boot tests green; the split is not a
-rewrite of the stage runner in one go.
+1. New mount/swap behaviour belongs to `src/manager`, not `src/boot`.
+2. New root behaviour belongs to `src/boot` and must be reflected in
+   `EARLY-BOOT.md` and `SPEC.md`.
+3. A new mount key updates `SPEC.md`, this file only when the layer boundary
+   changes, and `COMPAT.md` when support status changes.
+4. No second mount implementation in a shell helper; the unit graph is the
+   only source of mount state.
 
 ## Non-goals
 
-- udev, hotplug device discovery, network mounts with implicit network
-  dependencies, autofs, swap units, btrfs subvolume policy.
-- Mount namespaces per service (the cgroup sandbox decision already rejected
-  per-service isolation beyond cgroup placement).
+- udev, hotplug discovery, autofs.
+- Network mount dependencies beyond explicit `network.target` waits.
+- Per-service mount namespaces.
 - Binary mount state databases.

@@ -73,7 +73,7 @@ int bind_unix(const SocketListen &l, const SocketSpec &spec, int type, std::stri
         (void)close(fd);
         return -1;
     }
-    if (type == SOCK_STREAM && listen(fd, spec.backlog) != 0) {
+    if ((type == SOCK_STREAM || type == SOCK_SEQPACKET) && listen(fd, spec.backlog) != 0) {
         err = "listen " + l.address + ": " + std::string(std::strerror(errno));
         (void)close(fd);
         (void)unlink(l.address.c_str());
@@ -167,7 +167,7 @@ int bind_inet(const SocketListen &l, const SocketSpec &spec, int type, std::stri
             fd = -1;
             continue;
         }
-        if (type == SOCK_STREAM && listen(fd, spec.backlog) != 0) {
+        if ((type == SOCK_STREAM || type == SOCK_SEQPACKET) && listen(fd, spec.backlog) != 0) {
             (void)close(fd);
             fd = -1;
             continue;
@@ -293,6 +293,39 @@ void close_all(Unit &u)
 
 }  // namespace
 
+void Manager::socket_watch(int idx)
+{
+    Unit &u = units_[idx];
+
+    if (u.socket_watching) {
+        return;
+    }
+    u.socket_watching = true;
+    for (int fd : u.socket_fds) {
+        SocketTag *tag = new SocketTag{this, idx};
+
+        if (faro_loop_add_fd(loop_, fd, FARO_EV_READ, detail::socket_cb, tag) < 0) {
+            delete tag;
+        } else {
+            u.socket_tags.push_back(tag);
+        }
+    }
+}
+
+void Manager::socket_unwatch(int idx)
+{
+    Unit &u = units_[idx];
+
+    for (int fd : u.socket_fds) {
+        (void)faro_loop_del_fd(loop_, fd);
+    }
+    for (SocketTag *tag : u.socket_tags) {
+        delete tag;
+    }
+    u.socket_tags.clear();
+    u.socket_watching = false;
+}
+
 int Manager::socket_owner_of(int service_idx) const
 {
     for (size_t i = 0; i < units_.size(); i++) {
@@ -331,8 +364,14 @@ int Manager::start_socket(int idx)
         } else if (l.kind == ListenKind::Netlink) {
             fd = bind_netlink(l, spec, err);
         } else if (!l.address.empty() && l.address[0] == '/') {
-            fd = bind_unix(l, spec, l.kind == ListenKind::Datagram ? SOCK_DGRAM : SOCK_STREAM,
-                           path, err);
+            int type = SOCK_STREAM;
+
+            if (l.kind == ListenKind::Datagram) {
+                type = SOCK_DGRAM;
+            } else if (l.kind == ListenKind::SeqPacket) {
+                type = SOCK_SEQPACKET;
+            }
+            fd = bind_unix(l, spec, type, path, err);
         } else {
             fd = bind_inet(l, spec, l.kind == ListenKind::Datagram ? SOCK_DGRAM : SOCK_STREAM,
                            err);
@@ -347,6 +386,32 @@ int Manager::start_socket(int idx)
         }
         u.socket_fds.push_back(fd);
         if (!path.empty()) {
+            bool created = false;
+
+            for (const std::string &alias : spec.symlinks) {
+                (void)unlink(alias.c_str());
+                if (symlink(l.address.c_str(), alias.c_str()) != 0) {
+                    err = "symlink " + alias + " -> " + l.address + ": " +
+                          std::string(std::strerror(errno));
+                    break;
+                }
+                u.socket_links.push_back(alias);
+                created = true;
+            }
+            if (!spec.symlinks.empty() && !created) {
+                u.socket_fds.pop_back();
+                (void)close(fd);
+                close_all(u);
+                for (const std::string &a : u.socket_links) {
+                    (void)unlink(a.c_str());
+                }
+                u.socket_links.clear();
+                u.svc.state = FARO_STOPPED;
+                u.svc.target = FARO_STOPPED;
+                u.svc.failed = 1;
+                note("ERR", "socket " + u.key + " failed to bind: " + err);
+                return -1;
+            }
             u.socket_paths.push_back(path);
         }
     }
@@ -354,16 +419,7 @@ int Manager::start_socket(int idx)
     u.svc.target = FARO_STARTED;
     u.svc.generation++;
     u.svc.failed = 0;
-    u.socket_watching = true;
-    for (int fd : u.socket_fds) {
-        SocketTag *tag = new SocketTag{this, idx};
-
-        if (faro_loop_add_fd(loop_, fd, FARO_EV_READ, detail::socket_cb, tag) < 0) {
-            delete tag;
-        } else {
-            u.socket_tags.push_back(tag);
-        }
-    }
+    socket_watch(idx);
     return 0;
 }
 
@@ -382,6 +438,14 @@ void Manager::stop_socket(int idx)
         (void)close(u.socket_conn_fd);
         u.socket_conn_fd = -1;
     }
+    for (int fd : u.socket_pending) {
+        (void)close(fd);
+    }
+    u.socket_pending.clear();
+    for (const std::string &p : u.socket_links) {
+        (void)unlink(p.c_str());
+    }
+    u.socket_links.clear();
     close_all(u);
     u.socket_watching = false;
     u.socket_spawn_pending = false;
@@ -405,30 +469,38 @@ void Manager::socket_event(int idx)
     Unit &svc = units_[static_cast<size_t>(service_idx)];
 
     if (u.file.socket.accept) {
-        if (svc.svc.state != FARO_STOPPED || u.socket_fds.empty()) {
-            return;
-        }
-        int cfd = accept4(u.socket_fds[0], nullptr, nullptr, SOCK_CLOEXEC);
+        constexpr size_t kQueueCap = 64;
+        constexpr size_t kQueueLow = 32;
 
-        if (cfd < 0) {
-            if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                note("ERR", "socket " + u.key + ": accept failed: " +
-                                std::string(std::strerror(errno)));
+        if (!u.socket_watching && u.socket_pending.size() < kQueueLow) {
+            socket_watch(idx);
+        }
+        if (u.socket_watching && u.socket_pending.size() < kQueueCap) {
+            // One accept per readiness event: the listeners stay blocking so
+            // Accept=no services can call accept() themselves, and epoll will
+            // report the fd again while connections are queued.
+            int cfd = accept4(u.socket_fds[0], nullptr, nullptr, SOCK_CLOEXEC);
+
+            if (cfd < 0) {
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    note("ERR", "socket " + u.key + ": accept failed: " +
+                                    std::string(std::strerror(errno)));
+                }
+            } else {
+                u.socket_pending.push_back(cfd);
             }
-            return;
+            if (u.socket_pending.size() >= kQueueCap) {
+                socket_unwatch(idx);
+            }
         }
-        u.socket_conn_fd = cfd;
-        u.socket_spawn_pending = true;
-        for (int fd : u.socket_fds) {
-            (void)faro_loop_del_fd(loop_, fd);
+        if (svc.svc.state == FARO_STOPPED && u.socket_conn_fd < 0 &&
+            !u.socket_spawn_pending && !u.socket_pending.empty()) {
+            u.socket_conn_fd = u.socket_pending.front();
+            u.socket_pending.erase(u.socket_pending.begin());
+            u.socket_spawn_pending = true;
+            svc.svc.target = FARO_STARTED;
+            svc.svc.failed = 0;
         }
-        for (SocketTag *tag : u.socket_tags) {
-            delete tag;
-        }
-        u.socket_tags.clear();
-        u.socket_watching = false;
-        svc.svc.target = FARO_STARTED;
-        svc.svc.failed = 0;
         return;
     }
     if (svc.svc.state == FARO_STOPPED) {
@@ -459,23 +531,33 @@ void Manager::advance_sockets()
         Unit &svc = units_[static_cast<size_t>(service_idx)];
 
         if (svc.svc.state != FARO_STOPPED) {
+            // The service owns the connected fd now; the parent copy is only
+            // closed after it exits.
+            u.socket_spawn_pending = false;
             continue;
         }
-        if (u.socket_conn_fd >= 0) {
+        // An fd assigned to a service that is about to start must survive the
+        // advance pass; closing it here would hand over a closed descriptor.
+        if (u.socket_conn_fd >= 0 && !u.socket_spawn_pending) {
             (void)close(u.socket_conn_fd);
             u.socket_conn_fd = -1;
         }
-        if (!u.socket_watching) {
-            u.socket_watching = true;
-            for (int fd : u.socket_fds) {
-                SocketTag *tag = new SocketTag{this, static_cast<int>(i)};
-
-                if (faro_loop_add_fd(loop_, fd, FARO_EV_READ, detail::socket_cb, tag) < 0) {
-                    delete tag;
-                } else {
-                    u.socket_tags.push_back(tag);
-                }
+        if (u.socket_spawn_pending && svc.svc.target != FARO_STARTED) {
+            if (u.socket_conn_fd >= 0) {
+                (void)close(u.socket_conn_fd);
+                u.socket_conn_fd = -1;
             }
+            u.socket_spawn_pending = false;
+        }
+        if (!u.socket_pending.empty()) {
+            u.socket_conn_fd = u.socket_pending.front();
+            u.socket_pending.erase(u.socket_pending.begin());
+            u.socket_spawn_pending = true;
+            svc.svc.target = FARO_STARTED;
+            svc.svc.failed = 0;
+        }
+        if (u.socket_pending.size() < 32 && !u.socket_watching) {
+            socket_watch(static_cast<int>(i));
         }
     }
 }

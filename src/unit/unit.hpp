@@ -26,8 +26,10 @@ enum class UnitKind { Service, Timer, Socket };
 
 struct TimerSpec {
     double on_boot_sec = -1;          // seconds since manager start, one-shot
+    double on_startup_sec = -1;       // alias of OnBootSec for a PID 1 manager
     double on_active_sec = -1;        // seconds since timer start, one-shot
-    double on_unit_inactive_sec = -1; // repeating interval
+    double on_unit_active_sec = -1;   // repeating interval while the target runs
+    double on_unit_inactive_sec = -1; // repeating interval after the target stops
     std::vector<std::string> on_calendar;
     std::string unit;                 // target service, default "<base>.service"
     double accuracy_sec = 0.0;        // fire up to this early (0 = exact)
@@ -36,7 +38,7 @@ struct TimerSpec {
     bool persistent = false;          // catch up missed OnCalendar events
 };
 
-enum class ListenKind { Stream, Datagram, Fifo, Netlink };
+enum class ListenKind { Stream, Datagram, Fifo, Netlink, SeqPacket };
 
 enum class V6Only { Default, Both, Ipv6Only };
 
@@ -57,7 +59,8 @@ struct SocketSpec {
     bool free_bind = false;       // FreeBind= (IP_FREEBIND)
     bool pass_credentials = false; // PassCredentials= (SO_PASSCRED)
     V6Only v6_only = V6Only::Default;  // BindIPv6Only=
-    std::vector<std::string> symlinks; // Symlinks= not implemented, parsed empty
+    std::string file_descriptor_name;  // FileDescriptorName= for LISTEN_FDNAMES
+    std::vector<std::string> symlinks; // Symlinks= aliases for unix sockets
 };
 
 struct ServiceSpec {

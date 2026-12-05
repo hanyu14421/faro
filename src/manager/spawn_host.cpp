@@ -79,13 +79,20 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
         if (si >= 0) {
             Unit &su = units_[si];
 
-            pass_names = su.file.name;
+            pass_names = su.file.socket.file_descriptor_name.empty()
+                             ? su.file.name
+                             : su.file.socket.file_descriptor_name;
             if (su.file.socket.accept) {
                 if (su.socket_spawn_pending && su.socket_conn_fd >= 0) {
                     pass_fds.push_back(su.socket_conn_fd);
                 }
             } else {
                 pass_fds = su.socket_fds;
+                for (size_t k = 1; k < pass_fds.size(); k++) {
+                    pass_names += ":" + (su.file.socket.file_descriptor_name.empty()
+                                             ? su.file.name
+                                             : su.file.socket.file_descriptor_name);
+                }
             }
         }
     }

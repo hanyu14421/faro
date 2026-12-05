@@ -106,6 +106,27 @@ bool is_sandbox_key(const std::string &key)
     return false;
 }
 
+std::vector<std::string> split_ws(const std::string &text)
+{
+    std::vector<std::string> out;
+    size_t i = 0;
+
+    while (i < text.size()) {
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) {
+            i++;
+        }
+        size_t start = i;
+
+        while (i < text.size() && text[i] != ' ' && text[i] != '\t') {
+            i++;
+        }
+        if (i > start) {
+            out.push_back(text.substr(start, i - start));
+        }
+    }
+    return out;
+}
+
 // Numeric id or a name resolved through /etc/passwd or /etc/group.
 bool parse_id(const std::string &text, bool group, int &out)
 {
@@ -443,8 +464,12 @@ UnitFile parse_unit_file(const std::string &path)
                          "[Timer] is only valid in a .timer unit");
             } else if (key == "OnBootSec") {
                 uf.timer.on_boot_sec = parse_duration(e.value, -1);
+            } else if (key == "OnStartupSec") {
+                uf.timer.on_startup_sec = parse_duration(e.value, -1);
             } else if (key == "OnActiveSec") {
                 uf.timer.on_active_sec = parse_duration(e.value, -1);
+            } else if (key == "OnUnitActiveSec") {
+                uf.timer.on_unit_active_sec = parse_duration(e.value, -1);
             } else if (key == "OnUnitInactiveSec") {
                 uf.timer.on_unit_inactive_sec = parse_duration(e.value, -1);
             } else if (key == "OnCalendar") {
@@ -478,6 +503,8 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.socket.listen.push_back({ListenKind::Fifo, e.value});
             } else if (key == "ListenNetlink") {
                 uf.socket.listen.push_back({ListenKind::Netlink, e.value});
+            } else if (key == "ListenSequentialPacket") {
+                uf.socket.listen.push_back({ListenKind::SeqPacket, e.value});
             } else if (key == "Accept") {
                 uf.socket.accept = (e.value == "yes" || e.value == "true");
             } else if (key == "Service") {
@@ -519,9 +546,10 @@ UnitFile parse_unit_file(const std::string &path)
                     add_diag(uf, Severity::Warning, "FARO.W.SOCKET.V6ONLY", e.line, key,
                              "BindIPv6Only= expects default, both or ipv6-only");
                 }
+            } else if (key == "FileDescriptorName") {
+                uf.socket.file_descriptor_name = e.value;
             } else if (key == "Symlinks") {
-                add_diag(uf, Severity::Warning, "FARO.W.SOCKET.SYMLINK", e.line, key,
-                         "Symlinks= is not implemented; bind the extra path instead");
+                uf.socket.symlinks = split_ws(e.value);
             } else {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
                          "unknown or unimplemented [Socket] directive");
@@ -546,11 +574,12 @@ UnitFile parse_unit_file(const std::string &path)
     }
 
     if (uf.kind == UnitKind::Timer) {
-        if (uf.timer.on_boot_sec < 0 && uf.timer.on_active_sec < 0 &&
+        if (uf.timer.on_boot_sec < 0 && uf.timer.on_startup_sec < 0 &&
+            uf.timer.on_active_sec < 0 && uf.timer.on_unit_active_sec < 0 &&
             uf.timer.on_unit_inactive_sec < 0 && uf.timer.on_calendar.empty()) {
             add_diag(uf, Severity::Error, "FARO.E.TIMER.EMPTY", 0, "",
-                     "timer needs at least one of OnBootSec=/OnActiveSec=/"
-                     "OnUnitInactiveSec=/OnCalendar=");
+                     "timer needs at least one of OnBootSec=/OnStartupSec=/"
+                     "OnActiveSec=/OnUnitActiveSec=/OnUnitInactiveSec=/OnCalendar=");
         }
         if (uf.timer.unit.empty()) {
             uf.timer.unit = uf.name;
@@ -567,6 +596,18 @@ UnitFile parse_unit_file(const std::string &path)
         if (uf.socket.listen.size() > 4) {
             add_diag(uf, Severity::Error, "FARO.E.SOCKET.MANY", 0, "",
                      "at most 4 listen sockets per unit are supported");
+        }
+        if (!uf.socket.symlinks.empty()) {
+            for (const SocketListen &l : uf.socket.listen) {
+                if (l.kind != ListenKind::Stream && l.kind != ListenKind::Datagram &&
+                    l.kind != ListenKind::SeqPacket) {
+                    add_diag(uf, Severity::Error, "FARO.E.SOCKET.SYMLINK", 0, "Symlinks",
+                             "Symlinks= needs unix socket listeners");
+                } else if (l.address.empty() || l.address[0] != '/') {
+                    add_diag(uf, Severity::Error, "FARO.E.SOCKET.SYMLINK", 0, "Symlinks",
+                             "Symlinks= needs absolute unix socket paths");
+                }
+            }
         }
         if (uf.socket.listen.empty()) {
             add_diag(uf, Severity::Error, "FARO.E.SOCKET.EMPTY", 0, "",

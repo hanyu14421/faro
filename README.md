@@ -41,9 +41,12 @@ M0 — the kernel of the supervisor is in place:
 - text logs only, one file per unit
 
 - timers: monotonic and `OnCalendar` (weekday/date/lists/ranges/steps),
-  `AccuracySec`, `RandomizedDelaySec`, `RemainAfterElapse`, `Persistent`
-- socket activation: unix/TCP/UDP/FIFO/netlink, `Accept=yes|no`, fd passing,
-  `ReusePort`, `FreeBind`, `BindIPv6Only`, `PassCredentials`, socket ownership
+  `OnStartupSec`, `OnUnitActiveSec`, `AccuracySec`, `RandomizedDelaySec`,
+  `RemainAfterElapse`, `Persistent`
+- socket activation: unix/TCP/UDP/FIFO/netlink/seqpacket, `Accept=yes|no`
+  with a bounded connection queue, fd passing, `ReusePort`, `FreeBind`,
+  `BindIPv6Only`, `PassCredentials`, `FileDescriptorName`, `Symlinks`,
+  socket ownership
 
 See `docs/SPEC.md` for the full behaviour contract.
 

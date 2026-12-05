@@ -62,8 +62,9 @@ struct NextFire {
 };
 
 NextFire next_fire(const TimerSpec &spec, uint64_t mono_now, uint64_t boot_ns,
-                   uint64_t last_mono, time_t last_wall, bool inactive_ok,
-                   uint64_t inactive_since, std::string &err)
+                   uint64_t last_mono, time_t last_wall, bool active_ok,
+                   uint64_t active_since, bool inactive_ok, uint64_t inactive_since,
+                   std::string &err)
 {
     NextFire best;
     auto consider = [&](int64_t mono, time_t wall) {
@@ -75,6 +76,12 @@ NextFire next_fire(const TimerSpec &spec, uint64_t mono_now, uint64_t boot_ns,
     };
     time_t wall_now = wall_seconds();
 
+    if (last_mono == 0 && spec.on_startup_sec >= 0) {
+        int64_t offset = seconds_to_ns(spec.on_startup_sec);
+
+        consider(static_cast<int64_t>(boot_ns) + offset,
+                 wall_now + static_cast<time_t>(spec.on_startup_sec));
+    }
     if (last_mono == 0 && spec.on_boot_sec >= 0) {
         int64_t offset = seconds_to_ns(spec.on_boot_sec);
 
@@ -86,6 +93,12 @@ NextFire next_fire(const TimerSpec &spec, uint64_t mono_now, uint64_t boot_ns,
 
         consider(static_cast<int64_t>(mono_now) + offset,
                  wall_now + static_cast<time_t>(spec.on_active_sec));
+    }
+    if (active_ok && spec.on_unit_active_sec >= 0 && active_since != 0) {
+        int64_t offset = seconds_to_ns(spec.on_unit_active_sec);
+
+        consider(static_cast<int64_t>(active_since) + offset,
+                 wall_now + static_cast<time_t>(spec.on_unit_active_sec));
     }
     if (inactive_ok && spec.on_unit_inactive_sec >= 0 && inactive_since != 0) {
         int64_t offset = seconds_to_ns(spec.on_unit_inactive_sec);
@@ -293,8 +306,15 @@ void Manager::advance_timers()
         if (target.state != FARO_STOPPED) {
             u.timer_target_was_active = true;
             u.timer_inactive_since_ns = 0;
+            if (u.timer_active_since_ns == 0) {
+                u.timer_active_since_ns = faro_now_ns();
+                if (u.file.timer.on_unit_active_sec >= 0 && u.timer_id < 0) {
+                    arm_timer(static_cast<int>(i));
+                }
+            }
             continue;
         }
+        u.timer_active_since_ns = 0;
         if (u.timer_target_was_active && u.timer_inactive_since_ns == 0) {
             u.timer_inactive_since_ns = faro_now_ns();
             if (u.file.timer.on_unit_inactive_sec >= 0 && u.timer_id < 0) {
@@ -343,7 +363,15 @@ void Manager::handle_timer_unit(int idx)
     u.timer_inactive_since_ns = 0;
 
     int t = index_of(u.file.timer.unit);
+    bool target_active_now =
+        t >= 0 && units_[static_cast<size_t>(t)].svc.state != FARO_STOPPED;
 
+    if (target_active_now && u.file.timer.on_unit_active_sec >= 0) {
+        // Repeating OnUnitActiveSec: count the next interval from this fire.
+        u.timer_active_since_ns = faro_now_ns();
+    } else if (!target_active_now) {
+        u.timer_active_since_ns = 0;
+    }
     if (t < 0) {
         note("ERR", "timer " + u.file.name + ": target unit not loaded: " + u.file.timer.unit);
     } else if (units_[static_cast<size_t>(t)].svc.state == FARO_STOPPED) {
@@ -355,7 +383,7 @@ void Manager::handle_timer_unit(int idx)
 
     std::string err;
     NextFire nf = next_fire(u.file.timer, faro_now_ns(), boot_ns_, u.timer_last_ns,
-                            u.timer_last_wall, false, 0, err);
+                            u.timer_last_wall, false, 0, false, 0, err);
 
     if (!err.empty()) {
         note("ERR", "timer " + u.file.name + ": " + err);
@@ -389,7 +417,8 @@ void Manager::arm_timer(int idx)
     }
     std::string err;
     NextFire nf = next_fire(u.file.timer, faro_now_ns(), boot_ns_, u.timer_last_ns,
-                            u.timer_last_wall, !target_active, inactive_since, err);
+                            u.timer_last_wall, target_active, u.timer_active_since_ns,
+                            !target_active, inactive_since, err);
 
     if (!err.empty()) {
         note("ERR", "timer " + u.file.name + ": " + err);

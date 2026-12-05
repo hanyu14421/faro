@@ -27,6 +27,8 @@ struct Unit {
 
     std::vector<int> socket_fds;
     std::vector<std::string> socket_paths;   // unix sockets we created
+    std::vector<std::string> socket_links;   // Symlinks= aliases to remove
+    std::vector<int> socket_pending;         // Accept=yes queued connections
     std::vector<SocketTag *> socket_tags;
     bool socket_watching = false;
     bool socket_spawn_pending = false;
@@ -37,6 +39,7 @@ struct Unit {
     time_t timer_next_wall = 0;      // nominal onset of the armed trigger
     uint64_t timer_next_ns = 0;      // monotonic deadline (before accuracy jitter)
     uint64_t timer_inactive_since_ns = 0;  // when the target last stopped
+    uint64_t timer_active_since_ns = 0;    // when the target last started / fired
     bool timer_target_was_active = false;
     int restart_timer = -1;
     int stop_timer = -1;
@@ -100,6 +103,8 @@ public:
     void socket_event(int idx);
     void advance_sockets();
     void advance_timers();
+    void socket_watch(int idx);
+    void socket_unwatch(int idx);
     void handle_stop_timer(int idx);
 
     std::string status_json(int idx) const;

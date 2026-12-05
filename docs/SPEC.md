@@ -141,7 +141,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SANDBOX.UNSUPPORTED` | error | any sandbox directive; never fixable |
 | `FARO.W.UNIT.UNKNOWN` | warning | unknown key |
 | `FARO.W.SOCKET.V6ONLY` | warning | `BindIPv6Only=` not default/both/ipv6-only |
-| `FARO.W.SOCKET.SYMLINK` | warning | `Symlinks=` not implemented |
+| `FARO.E.SOCKET.SYMLINK` | error | `Symlinks=` with a non-unix listener |
 | `FARO.W.TIMER.PERSISTENT` | warning | `Persistent=` without `OnCalendar=` |
 | `FARO.W.UNIT.NOT_IN_M0` | warning | known dinit directive, later milestone |
 | `FARO.W.UNIT.SECTION` | warning | unknown section |
@@ -243,7 +243,9 @@ service when one of its triggers elapses.
 [Timer]
 Unit=backup.service          ; default: the timer's own base name
 OnBootSec=45s                ; since manager start, one-shot
+OnStartupSec=45s             ; same anchor (alias kept for syntax parity)
 OnActiveSec=10min            ; since the timer started, one-shot
+OnUnitActiveSec=5min         ; repeating while the target runs
 OnUnitInactiveSec=1h         ; repeating interval after the target stops
 OnCalendar=Mon-Fri 02:30     ; repeating calendar expression
 AccuracySec=1s               ; fire up to this early (default 0 = exact)
@@ -259,6 +261,9 @@ Persistent=yes               ; catch up a missed OnCalendar run (calendar only)
   pass starts it with all dependency rules intact. A target that is already
   running is not restarted.
 - Only one loop timer is armed per unit, at the earliest of the triggers.
+- `OnUnitActiveSec=` repeats while the target is active, counting from the
+  moment it became active (and from the last fire when it triggers against an
+  already-running target).
 - `OnUnitInactiveSec=` only counts after the target has actually run and then
   stopped; a target that never started does not arm it. The reference instant
   is the moment the manager observes the target reaching `STOPPED`.
@@ -297,6 +302,7 @@ ListenStream=/run/web.sock      ; unix stream
 ListenStream=127.0.0.1:8080     ; or [::1]:8080, or just 8080 (0.0.0.0)
 ListenDatagram=/run/dgram.sock  ; unix datagram, or host:port for UDP
 ListenFIFO=/run/pipe            ; mkfifo + O_RDWR
+ListenSequentialPacket=/run/se.packet ; unix SOCK_SEQPACKET (Accept=no)
 ListenNetlink=route 0x1         ; AF_NETLINK, protocol name or number + group mask
 Service=web.service             ; default: same base name
 SocketMode=0660                 ; mode for created unix sockets/FIFO
@@ -307,6 +313,8 @@ ReusePort=yes                   ; SO_REUSEPORT
 FreeBind=yes                    ; IP_FREEBIND
 BindIPv6Only=both               ; default | both | ipv6-only
 PassCredentials=yes             ; SO_PASSCRED on unix sockets
+FileDescriptorName=web          ; name exposed through LISTEN_FDNAMES
+Symlinks=/run/www.sock          ; extra aliases for unix listeners
 Accept=no                       ; default
 ```
 
@@ -314,12 +322,12 @@ Accept=no                       ; default
   first connection it starts the service, which takes over `accept()`. The
   parent never reads from the socket. Re-triggering only happens when the
   service is `STOPPED`.
-- `Accept=yes`: exactly one stream listener. The manager accepts the
-  connection itself, starts the service with the **connected** fd, and stops
-  watching until that service exits; further connections wait in the kernel
-  backlog. One connection is handled at a time by design — that is the whole
-  point of inetd style, without spawning parallel instances behind the
-  operator's back.
+- `Accept=yes`: exactly one stream listener. The manager keeps accepting while
+  the service runs and queues up to 64 connected fds; the service is started
+  with the **connected** fd, one connection at a time (inetd semantics, no
+  hidden parallel instances). The queue is drained as services exit, so a
+  burst of clients does not overflow the kernel backlog; when the queue is full
+  the listener is temporarily removed from the loop.
 - Up to 4 listeners per unit (fd 3,4,5,6). All are opened before the unit is
   considered started; any bind failure rolls back and leaves `failed=1`.
 - Unix socket paths are unlinked before bind (stale-socket recovery) and
@@ -331,8 +339,12 @@ Accept=no                       ; default
   unique port id. Binding groups needs privileges, exactly as with raw netlink.
 - `BindIPv6Only=default` leaves the kernel default alone; `both` sets
   `IPV6_V6ONLY=0`, `ipv6-only` sets it to 1.
-- `FileDescriptorName=` and `Symlinks=` are not implemented and warn; unknown
-  keys never silently change behaviour.
+- `FileDescriptorName=` is repeated once per passed fd in `LISTEN_FDNAMES`
+  (colon-separated), defaulting to the unit name.
+- `Symlinks=` creates aliases to the bound unix path after bind and removes
+  them on stop; it is a load error for non-unix listeners.
+- Sequence-packet listeners are unix-only (`SOCK_SEQPACKET`, connection
+  oriented, `Accept=no`).
 
 ## 13. Failure conditions
 

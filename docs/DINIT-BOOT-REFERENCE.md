@@ -93,38 +93,52 @@ remount `/` ro, `sync`, stop crypt/LVM.
 
 ## Mapping to faro
 
-Already aligned:
+Aligned now:
 
-- C-coded B0–B6 bootstrap is equivalent to `pseudofs` + `root-ro` and is safer
-  before userland exists; keep it.
-- `faro` creates its control socket only after early boot, which is the same
-  intent as `starts-rwfs`; keep that ordering and document it.
-- `run-in-cgroup` matches the `dinit-init` cgroup wrapper idea.
-- PID 1 shutdown now follows the same shape: stop units, run an optional hook,
-  sync, reboot syscall, never return to the kernel (see `docs/SPEC.md`).
+- C-coded S0–S8 bootstrap covers `pseudofs` + `root-ro` + root fsck. It is
+  safer before userland exists and avoids shelling out to a helper.
+- Root fsck runs before the read-write remount. `fastboot`/`fsck.mode=skip`,
+  `forcefsck`/`fsck.mode=force`, `fsckfix`/`fsck.repair=yes` and
+  `fsck.repair=no` are honoured. Only status 0/1 succeeds; every other
+  nonzero status, a signal and an exec failure fail the boot stage.
+- Mounts are per-unit graph nodes, not a batch `mount -a`: fstab import,
+  `noauto`, `_netdev` waits, nested parent dependencies, per-unit failure
+  policy and reverse-order unmount.
+- `local-fs.target` and `faro-boot.target` are generated in memory. An
+  emergency mount failure fails both and enters recovery; `continue` records
+  the unit without failing the boot transaction.
+- `depends-ms` (milestone) exists, as do `depends-on`, `waits-for`, `after`
+  and `before`; `faro-before-local-fs` provides the early-device barrier that
+  dinit's `early-devices` phase provides.
+- Shutdown stops services in reverse dependency order, then stops swap units,
+  then unmounts. A busy mount gets `MNT_DETACH`; a still-failing mount is
+  counted and reported as unclean. The optional
+  `/etc/faro/shutdown-hook` runs before the final syscall, but it is not
+  responsible for unmounting: the manager already did that.
+- The control socket is created after bootstrap, matching the intent of
+  `starts-rwfs`.
+- `run-in-cgroup` matches the `dinit-init` cgroup wrapper idea: join an
+  existing v2 leaf, never create one.
+- PID 1 shutdown follows the same shape: stop units, optional hook, sync,
+  reboot/poweroff, never return to the kernel.
 
-Still to add:
+Not implemented, and not required for the current contract:
 
-1. **Explicit stage objects**: `early-prepare`, `early-devices`,
-   `early-fs-pre`, `early-root-rw`, `early-fs-fstab`, `early-fs-local`,
-   `pre-local`, `local`, `login`, `shutdown`. They can be internal units or a
-   manager-level phase enum; `boot.d` should be `waits-for.d` on the boot
-   phase, not the whole boot.
-2. **fsck**: root fsck before remount rw is implemented in S5.1; still to add
-   all-fsck before mount -a, the full cmdline matrix, and unrecoverable ->
-   recovery shell rather than a fatal stage.
-3. **Mount order**: batch `mount -a` initially (same include/exclude net
-   types as dinit), then per-mount state for later recovery/unmount; `/tmp`
-   tmpfs as its own step.
-4. **Console/vconsole** after early devices and local fs; `sulogin` recovery
-   service; single-user chain-to-boot.
-5. **shutdown hook + unmount**: our hook currently only syncs; once the mount
-   manager exists it must perform the dinit/Artix sequence (swapoff, reverse
-   umount, root ro, sync, crypt/LVM).
-6. **Milestone dependencies**: our model has hard `Requires` and soft
-   `Wants`, but not dinit's milestone (`depends-ms`). `udev-settle` and
-   `early-root-rw` use it. If targets are added, this distinction matters.
+1. A separate phase-enum or internal stage units (`early-fs-fstab`,
+   `early-fs-local`, `pre-local`, `local`, `login`). Bootstrap is a fixed C
+   sequence; mounts are units, not stages. `boot.d` still activates all boot
+   units after `faro-boot.target`.
+2. All-filesystem fsck before mounting everything. Root fsck is the only
+   built-in check; other filesystems need explicit units.
+3. A `/tmp` tmpfs step distinct from fstab/mount units.
+4. `vconsole`/console setup after early devices, `sulogin` recovery service,
+   and single-user chain-to-boot. Recovery is the built-in
+   `/etc/faro/emergency-shell` path.
+5. `reexec` and soft-reboot via control commands.
+6. A hook that performs the Artix sequence itself: swapoff, recursive
+   unmount, root read-only, sync, crypt/LVM teardown. In faro those are
+   manager responsibilities; the hook is a last local customization point.
 
-`After=`/`Before=` are now enforced during activation: a unit waits for an
-ordered dependency that is still activating, without pulling in an inactive
-one. Target units and mount units remain the next layer.
+`after` / `before` are enforced during activation: a unit waits for an ordered
+dependency that is still activating, without pulling in an inactive one.
+Targets, mounts and swaps are implemented and use the same graph.

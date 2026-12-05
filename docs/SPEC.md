@@ -214,6 +214,13 @@ absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
 loaded but not started. The fstab is imported again after `reload`.
 Generated names use systemd-style escaping (`/mnt/data` → `mnt-data.mount`).
 
+`reload` is a definition reload, not a mount operation. A new fstab entry
+becomes a loaded `.mount`/`.swap` unit but stays `STOPPED`; start it with
+`faro-ctl start <name>`. A removed entry is not unmounted and its unit stays
+loaded. An existing entry is kept as loaded: changing its options requires
+stopping it, `faro-ctl unload <name>`, then `reload` and `start`, so a reload
+never silently remounts a live filesystem behind its users.
+
 The generated `local-fs.target` and `faro-boot.target` are not backed by
 unit files.  Their dependency lists are kept as unit names, not raw indices,
 and are preserved across `reload`, so a reload does not silently drop the

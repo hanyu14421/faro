@@ -391,9 +391,12 @@ bool Manager::reload(std::string &err)
 
     resolve_deps(err);
     if (!fstab_path_.empty()) {
+        reloading_ = true;
         (void)load_fstab(fstab_path_, err);
+        reloading_ = false;
     }
-    note("INFO", "reload complete: " + std::to_string(units_.size()) + " unit(s)");
+    note("INFO", "reload complete: " + std::to_string(units_.size()) +
+                     " unit(s); new fstab mounts are loaded but not started");
     return true;
 }
 

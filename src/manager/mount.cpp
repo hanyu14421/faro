@@ -1000,7 +1000,8 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
                 }
             }
             if (sexists) {
-                note("INFO", "fstab swap " + what + " skipped: " + skey + " already loaded");
+                note("INFO", "fstab swap " + what + " skipped: " + skey +
+                            " already loaded; existing definition kept");
                 continue;
             }
             Unit su;
@@ -1017,6 +1018,10 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
             su.log_path = log_dir_ + "/" + sname + ".log";
             faro_service_init(&su.svc, sname.c_str(), FARO_TYPE_PROCESS);
             units_.push_back(std::move(su));
+            if (reloading_) {
+                note("INFO", "new fstab swap " + skey +
+                                " loaded but not started; use faro-ctl start " + skey);
+            }
             continue;
         }
         if (where.empty() || where[0] != '/') {
@@ -1049,7 +1054,8 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
             }
         }
         if (exists) {
-            note("INFO", "fstab entry " + where + " skipped: " + key + " already loaded");
+            note("INFO", "fstab entry " + where + " skipped: " + key +
+                            " already loaded; existing definition kept");
             continue;
         }
         Unit u;
@@ -1081,6 +1087,10 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         u.log_path = log_dir_ + "/" + name + ".log";
         faro_service_init(&u.svc, name.c_str(), FARO_TYPE_PROCESS);
         units_.push_back(std::move(u));
+        if (reloading_) {
+            note("INFO", "new fstab mount " + key +
+                            " loaded but not started; use faro-ctl start " + key);
+        }
     }
     resolve_deps(err);
     ensure_local_fs_target();

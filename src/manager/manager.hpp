@@ -230,6 +230,7 @@ private:
     std::map<std::string, std::string> shadow_;
     uint64_t event_seq_ = 0;
     bool shutting_down_ = false;
+    bool reloading_ = false;
     int shutdown_failures_ = 0;
     std::string boot_failure_;
     bool releasing_ = false;

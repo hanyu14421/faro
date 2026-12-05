@@ -15,6 +15,31 @@
 #include <cstdlib>
 
 namespace faro {
+
+/* Lexical path simplification cannot be used for paths that cross symlinks:
+ * "/a/link/../mnt" is not necessarily "/a/mnt" to the kernel.  Unit mount
+ * points therefore reject "." and ".." components instead of guessing. */
+bool path_has_dot_component(const std::string &path)
+{
+    size_t start = 0;
+
+    while (start <= path.size()) {
+        size_t slash = path.find('/', start);
+        std::string part = path.substr(start, slash == std::string::npos
+                                                  ? std::string::npos
+                                                  : slash - start);
+
+        if (part == "." || part == "..") {
+            return true;
+        }
+        if (slash == std::string::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    return false;
+}
+
 namespace {
 
 void add_diag(UnitFile &uf, Severity sev, const char *code, int line,
@@ -1275,6 +1300,9 @@ UnitFile parse_unit_file(const std::string &path)
         } else if (uf.mount.where[0] != '/') {
             add_diag(uf, Severity::Error, "FARO.E.MOUNT.WHERE", 0, "where",
                      "where= must be an absolute path");
+        } else if (path_has_dot_component(uf.mount.where)) {
+            add_diag(uf, Severity::Error, "FARO.E.MOUNT.WHERE", 0, "where",
+                     "where= must not contain '.' or '..' path components");
         }
         if (!uf.spec.exec_start.empty()) {
             add_diag(uf, Severity::Error, "FARO.E.MOUNT.EXEC", 0, "command",
@@ -1284,6 +1312,9 @@ UnitFile parse_unit_file(const std::string &path)
         if (uf.swap.what.empty()) {
             add_diag(uf, Severity::Error, "FARO.E.SWAP.WHAT", 0, "what",
                      "swap unit needs what=");
+        } else if (uf.swap.what[0] == '/' && path_has_dot_component(uf.swap.what)) {
+            add_diag(uf, Severity::Error, "FARO.E.SWAP.WHAT", 0, "what",
+                     "swap file path must not contain '.' or '..' path components");
         }
         if (!uf.spec.exec_start.empty()) {
             add_diag(uf, Severity::Error, "FARO.E.SWAP.EXEC", 0, "command",

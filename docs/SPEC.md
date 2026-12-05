@@ -200,6 +200,12 @@ absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
 loaded but not started. The fstab is imported again after `reload`.
 Generated names use systemd-style escaping (`/mnt/data` → `mnt-data.mount`).
 
+Mount points must be absolute and must not contain `.` or `..` components.
+Faro does not try to resolve symlinks when matching mount units; a lexical
+rewrite of `/a/link/../mnt` could disagree with the kernel, which resolves
+`link` first. Source paths are never lexically rewritten either: `//server/share`
+and paths crossing symlinks are passed to the kernel as written.
+
 Device identifiers are resolved at mount time, not at load time, so a device
 that appears late can still be used. `UUID=`/`LABEL=`/`PARTUUID=`/
 `PARTLABEL=` map to `/dev/disk/by-uuid`, `by-label`, `by-partuuid` and
@@ -224,8 +230,11 @@ dependency on its nearest parent mount (systemd does the same), so
 block the manager loop. The parent waits on a status pipe; `STARTED` is
 published only when the helper reports success. A helper killed on timeout is
 still reaped: if the uninterruptible `mount(2)` completed late, the mount is
-unmounted in the reap callback instead of being forgotten. Mount paths are
-canonicalised (`//`, `.` and `..`) before matching and before `umount2`.
+unmounted in the reap callback instead of being forgotten. Reload keeps a
+unit with `mount_pid > 0` or `mount_orphan` even when its unit file was
+removed, so the late-mount cleanup path is not orphaned by reload. Repeated
+slashes and a trailing slash on `where` are collapsed for matching; `.`/`..`
+are rejected rather than resolved.
 
 Mount unmount failures are not converted into `STOPPED`: if `umount2`
 returns `EBUSY`, the unit stays `STARTED` with `failed = 1`, keeping its

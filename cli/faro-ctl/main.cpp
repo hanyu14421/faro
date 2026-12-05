@@ -256,6 +256,7 @@ int main(int argc, char **argv)
             std::printf("State:       %s\n", get(f, "state").c_str());
             std::printf("Target:      %s\n", get(f, "target").c_str());
             std::printf("Failed:      %s\n", get(f, "failed").c_str());
+            std::printf("Last status: %s\n", get(f, "last_status").c_str());
             std::printf("Pinned:      %s\n", get(f, "pinned").c_str());
             std::printf("PID:         %s\n", get(f, "pid").c_str());
             std::printf("Generation:  %s\n", get(f, "generation").c_str());

@@ -322,9 +322,13 @@ bool Manager::reload(std::string &err)
     }
 
     for (auto &o : old) {
-        if (o.svc.state != FARO_STOPPED && index_of(o.key) < 0) {
+        /* A timed-out mount can be STOPPED while its helper is still alive
+         * (mount_orphan).  Dropping that unit would orphan the helper and the
+         * late mount cleanup path.  Keep any unit with an in-flight helper. */
+        if ((o.svc.state != FARO_STOPPED || o.mount_pid > 0 || o.mount_orphan) &&
+            index_of(o.key) < 0) {
             note("WARN", "unit " + o.key +
-                             ": unit file disappeared while running, keeping state");
+                             ": unit file disappeared while active, keeping state");
             units_.push_back(std::move(o));
         }
     }

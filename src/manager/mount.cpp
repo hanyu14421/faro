@@ -752,10 +752,10 @@ void Manager::canonicalize_unit_paths()
     for (Unit &u : units_) {
         if (u.file.kind == UnitKind::Mount && !u.file.mount.where.empty()) {
             u.file.mount.where = normalized_mount_path(u.file.mount.where);
-        } else if (u.file.kind == UnitKind::Swap && !u.file.swap.what.empty() &&
-                   u.file.swap.what[0] == '/') {
-            u.file.swap.what = normalized_mount_path(u.file.swap.what);
         }
+        /* Swap what= is an actual source path and may contain "//" or symlink
+         * components.  Do not rewrite it; dependency matching normalizes a
+         * copy separately. */
     }
 }
 
@@ -939,8 +939,18 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         std::string fstype = decode_fstab_field(f[2]);
         std::string options = decode_fstab_field(f[3]);
 
-        if (!what.empty() && what[0] == '/') {
-            what = normalized_mount_path(what);
+        /* Do not lexically rewrite a source path: "//server/share" and paths
+         * crossing symlinks mean something different to the kernel.  Only the
+         * mount point is collapsed, and only after rejecting "." and "..". */
+        if (!what.empty() && what[0] == '/' && path_has_dot_component(what)) {
+            note("WARN", path + ":" + std::to_string(line_no) +
+                            ": ignoring entry whose source contains '.' or '..': " + what);
+            continue;
+        }
+        if (!where.empty() && path_has_dot_component(where)) {
+            note("WARN", path + ":" + std::to_string(line_no) +
+                            ": ignoring entry whose mount point contains '.' or '..': " + where);
+            continue;
         }
         if (!where.empty()) {
             where = normalized_mount_path(where);

@@ -154,6 +154,7 @@ struct UnitFile {
 
 UnitFile parse_unit_file(const std::string &path);
 
+bool path_has_dot_component(const std::string &path);
 std::string strip_unit_suffix(const std::string &name);
 std::string base_name(const std::string &path);
 const char *severity_name(Severity sev);

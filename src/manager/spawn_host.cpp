@@ -740,6 +740,7 @@ void Manager::fail_start(int idx, const std::string &why)
 
     u.svc.state = FARO_STOPPED;
     u.svc.failed = 1;
+    u.svc.last_status = 1;
     u.stage = Stage::None;
     cancel_bg_poll(idx);
     cancel_restart_timer(idx);

@@ -8,12 +8,19 @@
 extern "C" {
 #endif
 
+#include <sys/resource.h>
 #include <sys/types.h>
 
 #include "faro/service.h"
 
 /* Sane PATH for PID 1, which usually inherits an empty environment. */
 #define FARO_DEFAULT_PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+struct faro_rlimit_spec {
+    int resource;      /* RLIMIT_* */
+    rlim_t soft;
+    rlim_t hard;
+};
 
 struct faro_spawn_spec {
     char *const *argv;         /* NULL-terminated, argv[0] required */
@@ -25,6 +32,8 @@ struct faro_spawn_spec {
     int gid;                   /* -1 = unchanged */
     int umask_value;           /* -1 = unchanged */
     int nice_value;            /* 999 = unchanged, otherwise -20..19 */
+    const struct faro_rlimit_spec *rlimits;  /* NULL = no limits to apply */
+    int rlimit_count;
     /* Socket activation: fds are dup2'ed to 3.. and LISTEN_PID is set in the
      * child. The caller supplies LISTEN_FDS / LISTEN_FDNAMES. */
     int listen_fd_count;

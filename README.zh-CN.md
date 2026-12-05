@@ -21,7 +21,7 @@ M0 已完整落地，后续功能继续按同一模型扩展：
 - `enable`/`disable`（`boot.d` 链接）、`mask`/`unmask`（链接到 `/dev/null`）、`unload`、`is-enabled`
 - `failure-conditions=none|process-stops|process-fails`（dinit 语义）
 - `type = notify` 就绪通知（`$NOTIFY_SOCKET`、`READY=1`、`STATUS=`、`MAINPID=`）、`faro-notify-access`、`faro-watchdog-sec`，不链接 libsystemd
-- `smooth-recovery`、`KillMode`、`SendSIGKILL`、`FinalKillSignal`、`SuccessExitStatus`、`RestartPreventExitStatus` / `RestartForceExitStatus`
+- `smooth-recovery`、`faro-kill-mode`、`faro-send-sigkill`、`faro-final-kill-signal`、`faro-success-exit-status`、`faro-restart-prevent-exit-status` / `faro-restart-force-exit-status`
 - `subscribe`：带快照与单调 `seq` 的逐行 JSON 事件流
 - socket unit：`faro-listen-stream` / `faro-listen-datagram` / `faro-listen-fifo`、`faro-accept = yes|no`、fd 3 与 `LISTEN_FDS` / `LISTEN_PID` 传递
 - mount unit：`type = mount`，支持 `what` / `where` / `fstype` / `options`；`--fstab` 导入 `/etc/fstab` 并尊重 `noauto`。`UUID=` / `LABEL=` / `PARTUUID=` / `PARTLABEL=` 在挂载时通过 `/dev/disk/by-*` 解析；根入口通过 `MS_REMOUNT` 应用；嵌套挂载获得隐式父依赖；`faro-requires-mounts-for` 对齐 systemd 语义；挂载在带超时的子进程 helper 中执行；本地 fstab 挂载汇总到 `local-fs.target`

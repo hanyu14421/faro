@@ -326,6 +326,15 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
 
     struct faro_spawn_spec sp;
     pid_t pid = 0;
+    std::vector<faro_rlimit_spec> rlimit_store;
+
+    for (const auto &rl : spec.rlimits) {
+        faro_rlimit_spec entry;
+        entry.resource = rl.resource;
+        entry.soft = rl.soft;
+        entry.hard = rl.hard;
+        rlimit_store.push_back(entry);
+    }
 
     std::memset(&sp, 0, sizeof(sp));
     sp.argv = argv.data();
@@ -337,6 +346,8 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     sp.gid = gid;
     sp.umask_value = spec.umask;
     sp.nice_value = spec.nice;
+    sp.rlimits = rlimit_store.empty() ? nullptr : rlimit_store.data();
+    sp.rlimit_count = static_cast<int>(rlimit_store.size());
     sp.listen_fd_count = static_cast<int>(pass_fds.size());
     for (size_t i = 0; i < pass_fds.size() && i < 4; i++) {
         sp.listen_fds[i] = pass_fds[i];

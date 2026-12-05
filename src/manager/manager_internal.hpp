@@ -17,6 +17,11 @@ struct NotifyTag {
     uint64_t unit_id = 0;
 };
 
+struct PollTag {
+    Manager *mgr = nullptr;
+    uint64_t unit_id = 0;
+};
+
 struct TimerTag {
     Manager *mgr = nullptr;
     uint64_t unit_id = 0;
@@ -42,6 +47,7 @@ void socket_cb(int fd, unsigned revents, void *user);
 void child_cb(pid_t pid, int status, void *user);
 void notify_cb(int fd, unsigned revents, void *user);
 void watchdog_cb(void *user);
+void bg_poll_cb(void *user);
 
 }  // namespace detail
 }  // namespace faro

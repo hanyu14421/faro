@@ -438,6 +438,80 @@ void Manager::spawn_post(int idx)
     }
 }
 
+void Manager::arm_bg_poll(int idx)
+{
+    Unit &u = units_[idx];
+
+    if (u.bg_poll_timer >= 0 || u.svc.pid <= 0) {
+        return;
+    }
+    detail::PollTag *tag = new detail::PollTag{this, u.id};
+
+    u.bg_poll_timer = faro_loop_add_timer(loop_, faro_now_ns() + 2ull * k_ns_per_sec,
+                                          detail::bg_poll_cb, tag);
+    if (u.bg_poll_timer < 0) {
+        delete tag;
+    }
+}
+
+void Manager::cancel_bg_poll(int idx)
+{
+    Unit &u = units_[idx];
+
+    if (u.bg_poll_timer < 0) {
+        return;
+    }
+    detail::PollTag *tag =
+        static_cast<detail::PollTag *>(faro_loop_cancel_timer(loop_, u.bg_poll_timer));
+
+    delete tag;
+    u.bg_poll_timer = -1;
+}
+
+void Manager::handle_bg_poll(uint64_t unit_id)
+{
+    int idx = index_of_id(unit_id);
+
+    if (idx < 0) {
+        return;
+    }
+    Unit &u = units_[idx];
+
+    u.bg_poll_timer = -1;
+    if (u.svc.pid <= 0 || (u.svc.state != FARO_STARTED && u.svc.state != FARO_STOPPING)) {
+        return;
+    }
+    if (kill(u.svc.pid, 0) == 0 || errno == EPERM) {
+        arm_bg_poll(idx);
+        return;
+    }
+    if (errno != ESRCH) {
+        arm_bg_poll(idx);
+        return;
+    }
+    u.main_pid = 0;
+    u.svc.pid = 0;
+    u.svc.last_status = 0;
+    u.svc.state = FARO_STOPPED;
+    u.svc.failed = 0;
+    if (u.svc.target == FARO_STOPPED) {
+        release_stopped(idx, 0);
+        return;
+    }
+    bool want_restart = detail::restart_wanted(u.file.spec, false, 0);
+    if (want_restart && restart_allowed(idx)) {
+        u.restart_count++;
+        u.svc.target = FARO_STARTED;
+        arm_restart(idx);
+        return;
+    }
+    if (want_restart) {
+        note("ERR", "unit " + std::string(u.svc.name) + ": restart limit reached");
+    }
+    chain_after_exit(idx);
+    u.svc.target = FARO_STOPPED;
+}
+
 void Manager::finalize_bgprocess(int idx, int status)
 {
     Unit &u = units_[idx];
@@ -472,6 +546,7 @@ void Manager::finalize_bgprocess(int idx, int status)
     u.svc.failed = 0;
     u.stage = Stage::None;
     children_[daemon] = ChildInfo{idx, Stage::Main};
+    arm_bg_poll(idx);
     spawn_post(idx);
 }
 
@@ -501,6 +576,7 @@ int Manager::start_unit(int idx)
         return 0;
     }
     close_notify(idx);
+    cancel_bg_poll(idx);
     u.smooth_restarting = false;
     u.start_times.push_back(faro_now_ns());
     u.svc.state = FARO_STARTING;
@@ -657,6 +733,7 @@ void Manager::fail_start(int idx, const std::string &why)
     u.svc.state = FARO_STOPPED;
     u.svc.failed = 1;
     u.stage = Stage::None;
+    cancel_bg_poll(idx);
     cancel_restart_timer(idx);
     cancel_stop_timer(idx);
     cancel_start_timer(idx);
@@ -819,6 +896,7 @@ void Manager::release_stopped(int idx, int status)
     u.svc.failed = 0;
     u.svc.last_status = status;
     u.svc.pid = 0;
+    cancel_bg_poll(idx);
     u.main_pid = 0;
     u.aux_pid = 0;
     cancel_stop_timer(idx);
@@ -934,6 +1012,7 @@ void Manager::handle_child(pid_t pid, int status)
     }
     if (u.main_pid == pid) {
         u.main_pid = 0;
+        cancel_bg_poll(idx);
     }
 
     if (stage == Stage::Reload) {
@@ -1062,5 +1141,17 @@ void Manager::handle_child(pid_t pid, int status)
     }
 }
 
+
+namespace detail {
+void bg_poll_cb(void *user)
+{
+    PollTag *tag = static_cast<PollTag *>(user);
+
+    if (tag != nullptr && tag->mgr != nullptr) {
+        tag->mgr->handle_bg_poll(tag->unit_id);
+    }
+    delete tag;
+}
+}  // namespace detail
 
 }  // namespace faro

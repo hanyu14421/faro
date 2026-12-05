@@ -47,6 +47,7 @@ struct Unit {
     int restart_timer = -1;
     int stop_timer = -1;
     int start_timer = -1;
+    int bg_poll_timer = -1;
     bool smooth_restarting = false;
     int notify_fd = -1;
     int watchdog_timer = -1;
@@ -123,6 +124,9 @@ public:
     void socket_unwatch(int idx);
     void handle_stop_timer(int idx);
     void handle_start_timer(int idx);
+    void handle_bg_poll(uint64_t unit_id);
+    void arm_bg_poll(int idx);
+    void cancel_bg_poll(int idx);
     void handle_notify(int idx);
     void close_notify(int idx);
     void arm_watchdog(int idx);

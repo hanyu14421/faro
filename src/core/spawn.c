@@ -35,6 +35,8 @@ static int exec_with_path(char *const *argv, char *const *envp)
     }
 
     const char *part = path;
+    int saved = ENOENT;
+    int denied = 0;
 
     for (;;) {
         const char *end = strchr(part, ':');
@@ -49,13 +51,20 @@ static int exec_with_path(char *const *argv, char *const *envp)
         }
         if (candidate[0] != '\0' && access(candidate, X_OK) == 0) {
             execve(candidate, argv, envp);
+            if (errno == EACCES) {
+                denied = 1;
+            } else if (saved == ENOENT && errno != ENOENT) {
+                saved = errno;
+            }
+        } else if (errno == EACCES) {
+            denied = 1;
         }
         if (end == NULL) {
             break;
         }
         part = end + 1;
     }
-    return errno != 0 ? errno : ENOENT;
+    return denied ? EACCES : saved;
 }
 
 static _Noreturn void child_fail(int status_fd, int code, int error)
@@ -63,7 +72,11 @@ static _Noreturn void child_fail(int status_fd, int code, int error)
     unsigned char byte = (unsigned char)(error != 0 ? error : EIO);
 
     if (status_fd >= 0) {
-        (void)write(status_fd, &byte, 1);
+        ssize_t n;
+
+        do {
+            n = write(status_fd, &byte, 1);
+        } while (n < 0 && errno == EINTR);
     }
     _exit(code);
 }
@@ -183,11 +196,9 @@ int faro_spawn(struct faro_service *svc, const struct faro_spawn_spec *spec,
         spec->argv[0] == NULL || out_pid == NULL) {
         return -EINVAL;
     }
-    if (pipe(pfd) != 0) {
+    if (pipe2(pfd, O_CLOEXEC) != 0) {
         return -errno;
     }
-    (void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
-    (void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
 
     pid = fork();
     if (pid < 0) {

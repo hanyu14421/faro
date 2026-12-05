@@ -1,12 +1,8 @@
 # Example: a long-running process unit.
-[Unit]
-Description=Example sleeper service
-
-[Service]
-Type=process
-ExecStart=/bin/sleep 3600
-Restart=on-failure
-RestartSec=2
-
-[Install]
-WantedBy=default.target
+type = process
+command = /bin/sleep 3600
+faro-description = Example sleeper service
+restart = on-failure
+restart-delay = 2
+run-as = nobody
+faro-environment = LANG=C

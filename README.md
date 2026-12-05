@@ -6,7 +6,7 @@ and service supervisor for Linux, written from scratch in C and C++.
 > keeps the light on
 
 Faro is not another systemd. It takes dinit's process and dependency model,
-borrows systemd's unit-file syntax and a handful of good ideas from systemd's
+uses dinit's flat unit-file syntax and a handful of good ideas from systemd's
 runtime behaviour, and refuses the parts we consider wrong: no sandboxing, no
 binary log format, no D-Bus, no cgroup accounting.
 
@@ -15,26 +15,26 @@ binary log format, no D-Bus, no cgroup accounting.
 M0 — the kernel of the supervisor is in place:
 
 - four-state service model (`STOPPED` / `STARTING` / `STARTED` / `STOPPING`)
-- hard/soft dependencies (`Requires=`, `Wants=`), explicit ordering (`After=`, `Before=`), activation cascade,
+- hard/soft dependencies (`depends-on`, `waits-for`, `depends-ms`), explicit ordering (`after`, `before`), activation cascade,
   runtime `add-dep` / `rm-dep`
-- `process` and `scripted` service types, `ExecStartPre=` / `ExecStartPost=`,
+- `process` and `scripted` service types, `faro-exec-start-pre` / `faro-exec-start-post`,
   `stop-command`, `term-signal`, restart policy with limits
-- systemd-style unit files (`[Unit]`, `[Service]`, `[Install]`)
+- dinit-style flat unit files (`key = value`, `+=`, `#` comments)
 - Unix socket control protocol (line-delimited JSON) with `faro-ctl`, including
   live `reload` on SIGHUP or command
 - manager environment file with `!clear` / `!unset` / `!import`
 - `enable`/`disable` with `boot.d` links, `mask`/`unmask` (link to `/dev/null`),
   `unload`, `is-enabled`
 - `failure-conditions=none|process-stops|process-fails` (dinit semantics)
-- `Type=notify` readiness (`$NOTIFY_SOCKET`, `READY=1`, `STATUS=`, `MAINPID=`),
-  `NotifyAccess=`, `WatchdogSec=` (`WATCHDOG=1`), no libsystemd link
+- `type = notify` readiness (`$NOTIFY_SOCKET`, `READY=1`, `STATUS=`, `MAINPID=`),
+  `faro-notify-access`, `faro-watchdog-sec` (`WATCHDOG=1`), no libsystemd link
 - `smooth-recovery=`, `KillMode=`, `SendSIGKILL=`, `FinalKillSignal=`,
   `SuccessExitStatus=`, `RestartPreventExitStatus=`/`RestartForceExitStatus=`
 - `subscribe`: line-JSON event stream with a snapshot and a monotonic `seq`
-- socket units: `ListenStream=`/`ListenDatagram=`/`ListenFIFO=`, `Accept=yes|no`,
+- socket units: `faro-listen-stream`/`faro-listen-datagram`/`faro-listen-fifo`, `faro-accept = yes|no`,
   fd 3 + `LISTEN_FDS`/`LISTEN_PID` passing
 - timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and
-  `OnCalendar=` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
+  `faro-on-calendar` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
 - early boot S0–S8 as PID 1 (proc/sys/dev/run, root-rw, machine-id, random-seed,
   hostname) with per-stage COMPLETE records and a recovery mode that never exits
 - cgroup placement: join an existing v2 leaf (`run-in-cgroup=`, `--cgroup-path`),
@@ -44,7 +44,7 @@ M0 — the kernel of the supervisor is in place:
 - self-written event loop: epoll + signalfd + monotonic timers + defer queue
 - text logs only, one file per unit
 
-- timers: monotonic and `OnCalendar` (weekday/date/lists/ranges/steps),
+- timers: monotonic and `faro-on-calendar` (weekday/date/lists/ranges/steps),
   `OnStartupSec`, `OnUnitActiveSec`, `AccuracySec`, `RandomizedDelaySec`,
   `RemainAfterElapse`, `Persistent`
 - socket activation: unix/TCP/UDP/FIFO/netlink/seqpacket, `Accept=yes|no`
@@ -85,29 +85,24 @@ cp data/examples/*.service /tmp/faro/units/
 A process unit looks like this:
 
 ```ini
-[Unit]
-Description=Example sleeper service
-Requires=db.service
-After=db.service
-
-[Service]
-Type=process
-ExecStart=/usr/bin/sleep 3600
-Restart=on-failure
-RestartSec=2
-User=nobody
-Environment=LANG=C
-
-[Install]
-WantedBy=default.target
+# Example sleeper service
+type = process
+command = /usr/bin/sleep 3600
+faro-description = Example sleeper service
+depends-on = db.service
+after = db.service
+restart = on-failure
+restart-delay = 2
+run-as = nobody
+faro-environment = LANG=C
 ```
 
 ## Design rules
 
 1. **Lifecycle is dinit's.** One state machine, no job objects, cancellation is
    the opposite command.
-2. **Syntax is familiar.** systemd INI keys for the common cases, lowercase
-   dinit extensions where dinit's semantics differ.
+2. **Syntax is dinit's.** Flat `key = value` files; native dinit keys keep
+   their names, faro-only features use `faro-*` keys.
 3. **Everything textual.** Logs, IPC and state files are plain text.
 4. **No sandboxing, ever.** Isolation belongs to containers and VMs. Faro only
    *places* processes into cgroups that already exist.

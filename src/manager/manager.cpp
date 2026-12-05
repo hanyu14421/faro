@@ -381,6 +381,7 @@ void Manager::resolve_deps(std::string &err)
 
         u.reqs.clear();
         u.wants.clear();
+        u.milestones.clear();
         u.after.clear();
 
         auto resolve = [&](const std::vector<std::string> &names, std::vector<int> &out) {
@@ -397,6 +398,7 @@ void Manager::resolve_deps(std::string &err)
 
         resolve(u.file.spec.requires_names, u.reqs);
         resolve(u.file.spec.wants_names, u.wants);
+        resolve(u.file.spec.milestones_names, u.milestones);
         resolve(u.file.spec.after_names, u.after);
     }
 
@@ -638,8 +640,31 @@ void Manager::advance()
             for (int dep : u.wants) {
                 Unit &d = units_[static_cast<size_t>(dep)];
 
+                /* dinit waits-for: pull the unit in and wait until its start
+                 * attempt finishes (success or failure); failure does not
+                 * block the waiter. */
                 if (d.svc.state == FARO_STOPPED && d.svc.failed == 0) {
                     d.svc.target = FARO_STARTED;
+                    changed = true;
+                }
+                if (d.svc.state != FARO_STARTED && d.svc.failed == 0) {
+                    blocked = true;
+                }
+            }
+            for (int dep : u.milestones) {
+                Unit &d = units_[static_cast<size_t>(dep)];
+
+                /* dinit depends-ms: must start successfully before we do. */
+                if (d.svc.state != FARO_STARTED) {
+                    if (d.svc.failed != 0) {
+                        broken = true;
+                    } else {
+                        if (d.svc.state == FARO_STOPPED) {
+                            d.svc.target = FARO_STARTED;
+                        }
+                        blocked = true;
+                        changed = true;
+                    }
                 }
             }
             for (int dep : u.after) {

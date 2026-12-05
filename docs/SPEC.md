@@ -10,13 +10,13 @@ Four states only — this is dinit's model, not systemd's five:
 | state | meaning |
 |---|---|
 | `STOPPED` | not running, `pid == 0` |
-| `STARTING` | a start command is in flight (`ExecStartPre`, or the service itself has not confirmed) |
+| `STARTING` | a start command is in flight (`faro-exec-start-pre`, or the service itself has not confirmed) |
 | `STARTED` | running (or, for `scripted` with `RemainAfterExit=yes`, finished successfully) |
 | `STOPPING` | a stop command is in flight, the process has been signalled |
 
 `failed` is an orthogonal flag, not a state. A service can be `STOPPED` and
 `failed`, or `STOPPED` and healthy. Failure carries a *reason*: exit status,
-signal, timeout, `ExecStartPre` failure, or a broken dependency.
+signal, timeout, `faro-exec-start-pre` failure, or a broken dependency.
 
 `target` is the direction the manager has been asked to move the service
 (`STOPPED` or `STARTED`). `pinned` is the user's "do not start this" switch.
@@ -28,36 +28,40 @@ operation id, no cancel API (M0: `cancel` is intentionally absent).
 
 ## 2. Process model
 
-| `Type=` | behaviour |
+| `type =` | behaviour |
 |---|---|
-| `process` | the service is the direct child; `STARTED` once the fork succeeded; restart policy applies on exit |
-| `scripted` | the service is a command that runs to completion; `STARTED` on exit 0; with `RemainAfterExit=yes` it stays `STARTED` without a process; without it the unit ends `STOPPED` |
-| `oneshot` | accepted as an alias of `scripted` |
-| `notify` | process type that becomes `STARTED` on `READY=1` from the notification socket |
+| `process` | the service is the direct child; restart policy applies on exit |
+| `scripted` | the service is a command that runs to completion; `STARTED` on exit 0; with `faro-remain-after-exit = yes` it stays `STARTED` without a process; without it the unit ends `STOPPED` |
+| `notify` | faro extension: process type that becomes `STARTED` on `READY=1` from the notification socket |
+| `internal` | a target: no process, no `command` |
 
-Not supported, by decision: `dbus`, `idle`, `forking`. `bgprocess`/`PIDFile` are
-recognised directives but not implemented.
-
+Not supported, by decision: `triggered`, `bgprocess`, `chain-to`, `pid-file`.
 Unit kinds are `.service`, `.timer`, `.socket` and `.target`. A target has no
-process and no `[Service]` section: starting it pulls its `Requires=`/`Wants=`
-in dependency order, then marks the target `STARTED`; stopping it only changes
-the target to `STOPPED`, leaving already-started services alone. Targets can be
+process: starting it pulls its `depends-on`/`waits-for` in dependency order,
+then marks the target `STARTED`; stopping it only changes the target to
+`STOPPED`, leaving already-started services alone. Targets can be
 enabled/masked like services.
 
-`ExecStartPre=` runs before the main command and must exit 0; a failure does not
-repeat that command, but the whole start may be retried by `Restart=`.
-`ExecStartPost=` runs after the main command is spawned; a failure fails the start.
-Auxiliary commands (`ExecStartPre`, `ExecStartPost`, `ExecReload`, `ExecStop`,
-`ExecStopPost`) have their own `aux_pid`; they never overwrite the owned main
-`pid`, so a stop issued after `ExecStartPost` still signals the real service.
+`faro-exec-start-pre` runs before the main command and must exit 0; a failure
+does not repeat that command, but the whole start may be retried by `restart`.
+`faro-exec-start-post` runs after the main command is spawned; a failure fails
+the start. Auxiliary commands (`faro-exec-start-pre`, `faro-exec-start-post`,
+`faro-exec-reload`, `faro-exec-stop-post`) have their own `aux_pid`; they never
+overwrite the owned main `pid`, so a stop issued after `faro-exec-start-post`
+still signals the real service.
 
 ## 3. Dependencies and activation
 
 Three relationship kinds, all names normalised by dropping `.service`:
 
-- `Requires=` — hard. If a required unit cannot start, the dependent fails.
-- `Wants=` — soft. The dependent starts the wanted unit but does not fail with it.
-- `After=` — ordering only, never activation: a unit waits while an ordered dependency is still activating, but an inactive unit is not pulled in.
+- `depends-on` — hard. If a required unit cannot start, the dependent fails;
+  stopping the dependency also stops the dependent.
+- `waits-for` — pull in and wait until the dependency's start attempt finishes
+  (success or failure); failure does not fail the dependent.
+- `depends-ms` — milestone: the dependency must reach `STARTED`; failure fails
+  the dependent. A later stop does not propagate.
+- `after` / `before` — ordering only, never activation: a unit waits while an
+  ordered dependency is still activating, but an inactive unit is not pulled in.
 - `Before=` — the reverse ordering; it is resolved into `After=` on the target at load time.
 
 Activation is explicit and cascading: starting a unit starts what it requires
@@ -83,52 +87,74 @@ without touching its file.
 
 ## 4. Unit file syntax
 
-systemd INI: `[Unit]`, `[Service]`, `[Install]`. Keys are systemd's where
-semantics match; lowercase-hyphenated keys are dinit extensions. On conflict,
-lifecycle and dependency semantics come from dinit, syntax from systemd.
+Faro uses dinit's flat `key = value` syntax. No sections, no `[Unit]`, no
+`[Install]`. `key: value` is accepted as an alias; `key += value` appends to
+the previous value of the same key. `#` starts a comment when it is at the
+start of a line or preceded by whitespace; double quotes and backslashes
+protect values and command arguments.
 
-### `[Unit]`
+File suffixes keep faro's naming convention: `.service`, `.timer`, `.socket`,
+`.target`. A `.service` is a process unit by default; `type =` selects the
+dinit service type. `type = timer` and `type = socket` are faro extensions for
+the scheduler and socket kinds.
+
+Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
+(`FARO.E.UNIT.EXT`). Unknown native keys are a warning and are ignored.
+
+### Native dinit keys
 
 | key | status |
 |---|---|
-| `Description=` | supported |
-| `Requires=`, `Wants=`, `After=` | supported (After is enforced during activation) |
-| `Before=` | supported (resolved into the target's After list) |
-| `Conflicts=` | M2 |
+| `type = process\|scripted\|internal` | supported; `internal` is a target (no process) |
+| `type = notify` | faro extension value; waits for `READY=1` |
+| `type = triggered\|bgprocess` | not implemented (`FARO.E.UNIT.TYPE`) |
+| `command =` | required for `process`/`scripted`; argv is split honouring quotes and backslashes |
+| `stop-command =` | supported for `scripted` with `faro-remain-after-exit = yes` (replaces signalling) |
+| `working-dir =` | supported |
+| `run-as =` | supported (user name/uid; group uses `faro-group`) |
+| `env-file =` | supported, repeatable |
+| `depends-on =` | hard dependency: pulled in and waited for; a failed dependency fails the dependent |
+| `waits-for =` | pulled in and waited until its start finishes; failure does not block |
+| `depends-ms =` | must reach `STARTED`; failure fails the dependent |
+| `after =`, `before =` | activation ordering only |
+| `restart = yes\|no\|on-failure` | mapped to `always` / `no` / `on-failure` |
+| `restart-delay =` | supported |
+| `restart-limit-count =`, `restart-limit-interval =` | supported; interval is a sliding start window |
+| `smooth-recovery =` | supported: process restarts while dependents keep running |
+| `start-timeout =`, `stop-timeout =` | supported |
+| `term-signal =` | supported (stop signal, falls back to `faro-kill-signal` then `SIGTERM`) |
+| `nice =` | supported (`-20..19`) |
+| `run-in-cgroup =` | recognised; placement lands in M4 |
+| `pid-file =` | only meaningful for `bgprocess`, not implemented |
+| `chain-to =` | not implemented |
+| `options =` | accepted as a hint, no effect |
+| `rlimit-*` | recognised, not applied yet |
+| `log-type =`, `log-file =` | accepted; faro always writes plain text to `<log-dir>/<unit>.log` |
 
-### `[Service]`
+### Faro extension keys
 
 | key | status |
 |---|---|
-| `Type=process\|scripted\|oneshot\|notify` | supported (`notify` waits for `READY=1`) |
-| `ExecStart=` | required; argv is split honouring quotes and backslashes |
-| `ExecStartPre=` | supported (single command) |
-| `ExecStartPost=` | supported (runs after the main command starts; failure fails the start) |
-| `ExecStopPost=` | supported; runs after stop (including a killed main process) and before STOPPED; failure is only a warning |
-| `WorkingDirectory=` | supported |
-| `User=`, `Group=` | supported (name lookup, group list reset when dropping root) |
-| `Environment=`, `EnvironmentFile=` | supported |
-| `Restart=no\|on-failure\|always\|on-success\|on-abnormal\|on-abort` | supported |
-| `RestartSec=` | supported |
-| `StartLimitIntervalSec=`, `StartLimitBurst=` | supported: sliding start window; interval 0 keeps the legacy lifetime `restart_limit` |
-| `SuccessExitStatus=` | supported (numeric codes and signal names) |
-| `RestartPreventExitStatus=`, `RestartForceExitStatus=` | supported |
-| `restart-limit-count=` | dinit extension, supported |
-| `RemainAfterExit=` | supported for `scripted` |
-| `KillSignal=`, `TimeoutStopSec=`, `TimeoutStartSec=` | supported (`TimeoutStartSec=` kills a stuck `ExecStartPre`/main/`ExecStartPost` phase and marks the start failed) |
-| `NotifyAccess=` | `main` (default) or `all` (main or any descendant may notify) |
-| `WatchdogSec=` | supported for `Type=notify`; missed `WATCHDOG=1` sends `SIGABRT` to the main process |
-| `KillMode=` | `control-group` (default), `mixed`, `process`; `mixed` sends the stop signal to the main process and the final signal to the group |
-| `SendSIGKILL=`, `FinalKillSignal=` | supported (`SendSIGKILL=no` leaves the process alone after the stop timeout) |
-| `smooth-recovery=` | supported: process restarts while dependents keep running |
-| `stop-command=` | supported for `scripted` with `RemainAfterExit=` (replaces signalling) |
-| `ExecReload=` | supported; run by `faro-ctl reload UNIT` without changing state |
-| `UMask=`, `Nice=` | supported (applied in the child before exec) |
-| `term-signal=` | supported (stop signal, falls back to `KillSignal=` then `SIGTERM`) |
-| `restart-delay=` | supported (alias of `RestartSec=`) |
-| `failure-conditions=` | `none` / `process-stops` / `process-fails` (default), enforced |
-| `PIDFile=`, `stop-timeout=` | recognised, not implemented yet |
-| `run-in-cgroup=` | recognised; placement lands in M4 |
+| `faro-description =` | human-readable description |
+| `faro-group =` | group name/gid after `run-as` |
+| `faro-environment =` | `NAME=value`, repeatable; overrides inherited environment |
+| `faro-exec-start-pre =` | single command before the main command |
+| `faro-exec-start-post =` | runs after the main command starts; failure fails the start |
+| `faro-exec-reload =` | run by `faro-ctl reload UNIT` without changing state |
+| `faro-exec-stop-post =` | runs after stop, before `STOPPED`; failure is a warning |
+| `faro-notify = yes` | same as `type = notify` |
+| `faro-notify-access = main\|all` | who may send readiness messages |
+| `faro-watchdog-sec =` | missed `WATCHDOG=1` sends `SIGABRT` to the main process |
+| `faro-remain-after-exit = yes` | keep `STARTED` for `scripted` |
+| `faro-success-exit-status =` | numeric codes and signal names |
+| `faro-restart-prevent-exit-status =`, `faro-restart-force-exit-status =` | supported |
+| `faro-kill-signal =` | initial stop signal |
+| `faro-final-kill-signal =` | signal after the stop timeout |
+| `faro-failure-conditions = none\|process-stops\|process-fails` | enforced |
+| `faro-kill-mode = control-group\|mixed\|process` | supported |
+| `faro-send-sigkill = yes\|no` | `no` leaves the process alone after the stop timeout |
+| `faro-umask =` | applied in the child before exec |
+| `faro-start-limit-burst =` | sliding start limit |
 
 Readiness notification uses a per-unit abstract Unix datagram socket in
 `$NOTIFY_SOCKET` (`@faro-notify/<manager-pid>/<unit-index>/<generation>`).
@@ -138,32 +164,62 @@ from a pid other than the accepted set are ignored with a warning. The socket
 requires `SO_PASSCRED`; truncated datagrams (`MSG_TRUNC`/`MSG_CTRUNC`) are
 dropped. `MAINPID=` is accepted only for a process that is the sender, a
 descendant of the old main pid, or a child already owned by this unit, and
-never for pid 1 or the manager. A `Type=notify` service that exits before
-`READY=1`, or exceeds `TimeoutStartSec=` while waiting, fails the start.
+never for pid 1 or the manager. A `type = notify` service that exits before
+`READY=1`, or exceeds `start-timeout` while waiting, fails the start.
 
-### `[Install]`
+### Timer keys
 
-`WantedBy=` is stored; symlink management arrives with enable/disable.
+A timer uses `type = timer`; the file suffix may be `.timer`.
 
+| key | status |
+|---|---|
+| `faro-unit =` | target service or target; default: the timer's own base name |
+| `faro-on-boot =` | since manager start, one-shot |
+| `faro-on-startup =` | same anchor (alias kept) |
+| `faro-on-active =` | since the timer started, one-shot |
+| `faro-on-unit-active =` | repeating while the target runs |
+| `faro-on-unit-inactive =` | repeating interval after the target stops |
+| `faro-on-calendar =` | repeating calendar expression |
+| `faro-accuracy-sec =` | may fire late, never early (default 0 = exact) |
+| `faro-randomized-delay-sec =` | uniform delay after the nominal onset |
+| `faro-remain-after-elapse = yes` | stay `STARTED` once nothing is left to trigger |
+| `faro-persistent = yes` | catch up a missed `faro-on-calendar` run |
+
+### Socket keys
+
+A socket uses `type = socket`; the file suffix may be `.socket`.
+
+| key | status |
+|---|---|
+| `faro-service =` | default: same base name |
+| `faro-listen-stream =`, `faro-listen-datagram =`, `faro-listen-fifo =`, `faro-listen-sequential-packet =`, `faro-listen-netlink =` | listeners |
+| `faro-accept = no\|yes` | inetd-style connected-fd queue |
+| `faro-socket-mode =`, `faro-socket-user =`, `faro-socket-group =` | ownership/mode for created unix sockets/FIFO |
+| `faro-listen-backlog =`, `faro-reuse-port =`, `faro-free-bind =`, `faro-bind-ipv6-only =`, `faro-pass-credentials =` | socket options |
+| `faro-file-descriptor-name =` | name exposed through `LISTEN_FDNAMES` |
+| `faro-symlinks =` | extra aliases for unix listeners |
+
+`enable`/`disable`/`mask` still work through `boot.d` and `mask.d`; there is no
+`[Install]` section. A unit is enabled by the link, not by an install key.
 ## 5. Diagnostics
 
 Stable codes, `faro-check` and the manager agree on them:
 
 | code | severity | meaning |
 |---|---|---|
-| `FARO.E.UNIT.SYNTAX` | error | malformed INI |
+| `FARO.E.UNIT.SYNTAX` | error | malformed dinit line (missing value or bad key) |
 | `FARO.E.UNIT.OPEN` | error | file cannot be read |
-| `FARO.E.UNIT.TYPE` | error | unknown or unimplemented `Type=` |
-| `FARO.E.UNIT.EXEC` | error | `ExecStart=` missing |
+| `FARO.E.UNIT.TYPE` | error | unknown or unimplemented `type` |
+| `FARO.E.UNIT.EXEC` | error | `command` missing |
 | `FARO.E.UNIT.ENV` | error | `Environment=` without `=` |
 | `FARO.E.UNIT.RESTART` | error | unknown `Restart=` |
-| `FARO.E.UNIT.KIND` | error | `.socket` unit, or `[Timer]`/`[Service]` in the wrong kind |
+| `FARO.E.UNIT.KIND` | error | a key belongs to a different unit kind |
 | `FARO.E.TIMER.EMPTY` | error | timer without any trigger |
-| `FARO.E.TIMER.EXEC` | error | `ExecStart=` inside a `.timer` |
-| `FARO.E.TIMER.CALENDAR` | error | `OnCalendar=` outside the supported subset |
+| `FARO.E.TIMER.EXEC` | error | `command =` inside a timer |
+| `FARO.E.TIMER.CALENDAR` | error | `faro-on-calendar` outside the supported subset |
 | `FARO.E.SOCKET.EMPTY` | error | socket without any `Listen` directive |
 | `FARO.E.SOCKET.ACCEPT` | error | `Accept=yes` with multiple or non-stream listeners |
-| `FARO.E.SOCKET.EXEC` | error | `ExecStart=` inside a `.socket` |
+| `FARO.E.SOCKET.EXEC` | error | `command =` inside a socket |
 | `FARO.E.SOCKET.MANY` | error | more than 4 listen sockets in one unit |
 | `FARO.E.SOCKET.USER` | error | `SocketUser=` cannot be resolved |
 | `FARO.E.SOCKET.GROUP` | error | `SocketGroup=` cannot be resolved |
@@ -179,7 +235,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.W.UNIT.UNKNOWN` | warning | unknown key |
 | `FARO.W.SOCKET.V6ONLY` | warning | `BindIPv6Only=` not default/both/ipv6-only |
 | `FARO.E.SOCKET.SYMLINK` | error | `Symlinks=` with a non-unix listener |
-| `FARO.W.TIMER.PERSISTENT` | warning | `Persistent=` without `OnCalendar=` |
+| `FARO.W.TIMER.PERSISTENT` | warning | `faro-persistent` without a calendar trigger |
 | `FARO.W.UNIT.NOT_IN_M0` | warning | known dinit directive, later milestone |
 | `FARO.W.UNIT.SECTION` | warning | unknown section |
 
@@ -206,7 +262,7 @@ touches a sandbox directive.
 - `PATH` defaults to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
   when the manager or unit does not provide one. Command lookup uses the
   service's own final `PATH`, not the manager's inherited environment, so
-  `Environment=PATH=/opt/bin` works for a bare `ExecStart=mycmd`.
+  `faro-environment = PATH=/opt/bin` works for a bare `command = mycmd`.
 - A command that cannot be found exits 127; the unit sees the usual
   `FARO.E.UNIT.EXEC` failure path.
 - `User=`/`Group=`: setgid, then supplementary groups, then setuid, in that
@@ -304,18 +360,18 @@ A `.timer` unit has no process. It is a scheduler entry that activates a
 service when one of its triggers elapses.
 
 ```ini
-[Timer]
-Unit=backup.service          ; default: the timer's own base name
-OnBootSec=45s                ; since manager start, one-shot
-OnStartupSec=45s             ; same anchor (alias kept for syntax parity)
-OnActiveSec=10min            ; since the timer started, one-shot
-OnUnitActiveSec=5min         ; repeating while the target runs
-OnUnitInactiveSec=1h         ; repeating interval after the target stops
-OnCalendar=Mon-Fri 02:30     ; repeating calendar expression
-AccuracySec=1s               ; may fire up to 1s late, never early (default 0 = exact)
-RandomizedDelaySec=5min      ; uniform delay after the nominal onset
-RemainAfterElapse=yes        ; stay STARTED once nothing is left to trigger
-Persistent=yes               ; catch up a missed OnCalendar run (calendar only)
+type = timer
+faro-unit = backup.service          # default: the timer's own base name
+faro-on-boot = 45s                  # since manager start, one-shot
+faro-on-startup = 45s               # same anchor (alias kept)
+faro-on-active = 10min              # since the timer started, one-shot
+faro-on-unit-active = 5min          # repeating while the target runs
+faro-on-unit-inactive = 1h          # repeating interval after the target stops
+faro-on-calendar = Mon-Fri 02:30    # repeating calendar expression
+faro-accuracy-sec = 1s              # may fire up to 1s late, never early (default 0 = exact)
+faro-randomized-delay-sec = 5min    # uniform delay after the nominal onset
+faro-remain-after-elapse = yes      # stay STARTED once nothing is left to trigger
+faro-persistent = yes               # catch up a missed calendar run (calendar only)
 ```
 
 - The timer's state is `STARTED` while armed, `STOPPED` after `stop`; firing a
@@ -336,7 +392,7 @@ Persistent=yes               ; catch up a missed OnCalendar run (calendar only)
   separately so calendar expressions do not re-fire in a loop.
 - `RandomizedDelaySec=` adds a uniform delay in `[0, value]` to each arm, which
   spreads fleets that share the same schedule.
-- `OnCalendar` grammar: `[Weekday] [YYYY-MM-DD] HH:MM[:SS]`, where each field
+- `faro-on-calendar` grammar: `[Weekday] [YYYY-MM-DD] HH:MM[:SS]`, where each field
   accepts `*`, lists (`1,15`), ranges (`1..15`, `Mon..Fri`), and steps (`*/5`,
   `0/15`). Weekday names are `Mon`..`Sun` (or `1`..`7`, Monday first). The
   special day token `last` means the last day of the month. Aliases
@@ -361,25 +417,25 @@ activates receives them as fd 3.. in the systemd socket-activation protocol
 (`LISTEN_FDS`, `LISTEN_PID`, `LISTEN_FDNAMES`).
 
 ```ini
-[Socket]
-ListenStream=/run/web.sock      ; unix stream
-ListenStream=127.0.0.1:8080     ; or [::1]:8080, or just 8080 (0.0.0.0)
-ListenDatagram=/run/dgram.sock  ; unix datagram, or host:port for UDP
-ListenFIFO=/run/pipe            ; mkfifo + O_RDWR
-ListenSequentialPacket=/run/se.packet ; unix SOCK_SEQPACKET (Accept=no)
-ListenNetlink=route 0x1         ; AF_NETLINK, protocol name or number + group mask
-Service=web.service             ; default: same base name
-SocketMode=0660                 ; mode for created unix sockets/FIFO
-SocketUser=www-data             ; owner (name or numeric uid)
-SocketGroup=www-data            ; group (name or numeric gid)
-ListenBacklog=64
-ReusePort=yes                   ; SO_REUSEPORT
-FreeBind=yes                    ; IP_FREEBIND
-BindIPv6Only=both               ; default | both | ipv6-only
-PassCredentials=yes             ; SO_PASSCRED on unix sockets
-FileDescriptorName=web          ; name exposed through LISTEN_FDNAMES
-Symlinks=/run/www.sock          ; extra aliases for unix listeners
-Accept=no                       ; default
+type = socket
+faro-listen-stream = /run/web.sock      # unix stream
+faro-listen-stream = 127.0.0.1:8080     # or [::1]:8080, or just 8080 (0.0.0.0)
+faro-listen-datagram = /run/dgram.sock  # unix datagram, or host:port for UDP
+faro-listen-fifo = /run/pipe            # mkfifo + O_RDWR
+faro-listen-sequential-packet = /run/se.packet # unix SOCK_SEQPACKET (Accept=no)
+faro-listen-netlink = route 0x1         # AF_NETLINK, protocol name or number + group mask
+faro-service = web.service              # default: same base name
+faro-socket-mode = 0660                 # mode for created unix sockets/FIFO
+faro-socket-user = www-data             # owner (name or numeric uid)
+faro-socket-group = www-data            # group (name or numeric gid)
+faro-listen-backlog = 64
+faro-reuse-port = yes                   # SO_REUSEPORT
+faro-free-bind = yes                    # IP_FREEBIND
+faro-bind-ipv6-only = both              # default | both | ipv6-only
+faro-pass-credentials = yes             # SO_PASSCRED on unix sockets
+faro-file-descriptor-name = web         # name exposed through LISTEN_FDNAMES
+faro-symlinks = /run/www.sock           # extra aliases for unix listeners
+faro-accept = no                        # default
 ```
 
 - `Accept=no`: the socket unit keeps the listening fd and watches it; on the
@@ -422,9 +478,9 @@ dinit's three values:
 | `process-fails` (default) | non-zero exit, or a signal other than HUP/INT/TERM/USR1/USR2/KILL |
 
 An operator-initiated stop (`stop`, `restart`, shutdown) is never a failure.
-Dependency failure propagation is unchanged: a failed `Requires` still fails
+Dependency failure propagation is unchanged: a failed `depends-on` still fails
 its dependents. The flag feeds `Restart=on-failure` and `is-failed`. A failed
-start (spawn error, failed `ExecStartPre`, `TimeoutStartSec=` expiry) is retried
+start (spawn error, failed `faro-exec-start-pre`, `start-timeout` expiry) is retried
 under the same restart policy and limit, not just a failed main process.
 
 ## 14. Event stream (`subscribe`)
@@ -454,14 +510,14 @@ is the only command whose reply is not a single object.
 ## 15. M0 scope
 
 Implemented: parsing, four-state machine, activation, process/scripted,
-`ExecStartPre`/`ExecStartPost`, `stop-command`, `term-signal`, restart with
+`faro-exec-start-pre`/`faro-exec-start-post`, `stop-command`, `term-signal`, restart with
 limit, control socket, status/list/is-started/is-failed/catlog/pin/unpin/
 signal/restart/release/wake/add-dep/rm-dep/setenv/unsetenv/reload/environment/
 shutdown, enable/disable/is-enabled/mask/unmask/unload, `boot.d` startup,
 manager environment file, host/container probe, text logs, checker.
 
 Implemented additionally: cgroup placement, early boot stages S0–S8, timer
-units (monotonic triggers + the OnCalendar subset below).
+units (monotonic triggers + the `faro-on-calendar` subset below).
 
 Implemented additionally: socket units (socket activation, both modes).
 

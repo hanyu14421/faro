@@ -25,6 +25,7 @@ struct Unit {
     faro_service svc{};
     std::vector<int> reqs;
     std::vector<int> wants;
+    std::vector<int> milestones;
     std::vector<int> after;
 
     std::vector<int> socket_fds;

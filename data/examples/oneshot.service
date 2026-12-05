@@ -1,12 +1,6 @@
-# Example: a scripted (oneshot) unit with ExecStartPre.
-[Unit]
-Description=Example scripted unit
-
-[Service]
-Type=scripted
-ExecStartPre=/bin/true
-ExecStart=/bin/echo hello from faro
-RemainAfterExit=yes
-
-[Install]
-WantedBy=default.target
+# Example: a scripted (oneshot) unit.
+type = scripted
+command = /bin/echo hello from faro
+faro-description = Example scripted unit
+faro-exec-start-pre = /bin/true
+faro-remain-after-exit = yes

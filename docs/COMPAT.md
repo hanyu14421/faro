@@ -1,6 +1,6 @@
 # Compatibility
 
-Faro takes dinit's runtime model and systemd's file format. This table states
+Faro takes dinit's runtime model and dinit's flat file format. This table states
 what is accepted, what does something, and what will never happen.
 
 ## Permanent "no"
@@ -50,21 +50,38 @@ manager environment file and `faro-ctl environment`.
 
 ## Name mapping
 
-| dinit | faro |
+faro now uses dinit syntax directly. The table records the old systemd spelling
+for anyone migrating an existing unit file.
+
+| dinit key | old systemd spelling |
 |---|---|
-| service description | `Description=` in `[Unit]` |
 | `type = process` | `Type=process` |
 | `command =` | `ExecStart=` |
-| `depends-on` | `Requires=` |
-| `waits-for` | `Wants=` |
-| `before`/`after` | `Before=` / `After=` (both enforced) |
+| `stop-command =` | `stop-command=` |
+| `working-dir =` | `WorkingDirectory=` |
+| `run-as =` | `User=` |
+| `env-file =` | `EnvironmentFile=` |
+| `depends-on =` | `Requires=` |
+| `waits-for =` | `Wants=` (now waits for startup to finish) |
+| `depends-ms =` | no direct equivalent |
+| `before` / `after` | `Before=` / `After=` |
 | `restart` (`always`/`on-failure`) | `Restart=always` / `Restart=on-failure` |
 | `restart-delay` | `RestartSec=` |
-| `restart-limit-count` | `restart-limit-count=` (kept verbatim) |
-| `smooth-recovery` | `smooth-recovery=` (kept verbatim) |
-| `run-in-cgroup` | `run-in-cgroup=` (kept verbatim) |
-| `dinitctl enable` | `faro-ctl enable` (M2) |
-| `dinitctl mask` | `faro-ctl mask` (M2) |
+| `restart-limit-count` | `StartLimitBurst=` |
+| `restart-limit-interval` | `StartLimitIntervalSec=` |
+| `start-timeout` / `stop-timeout` | `TimeoutStartSec=` / `TimeoutStopSec=` |
+| `faro-description` | `Description=` in `[Unit]` |
+| `faro-environment` | `Environment=` |
+| `faro-exec-start-pre` / `faro-exec-start-post` / `faro-exec-reload` / `faro-exec-stop-post` | `ExecStartPre=` / `ExecStartPost=` / `ExecReload=` / `ExecStopPost=` |
+| `faro-notify` | `Type=notify` |
+| `faro-kill-signal` / `faro-final-kill-signal` | `KillSignal=` / `FinalKillSignal=` |
+| `faro-failure-conditions` | `failure-conditions=` |
+| `faro-unit` (timer target) | `[Timer] Unit=` |
+| `faro-on-calendar` | `OnCalendar=` |
+| `faro-service` (socket target) | `[Socket] Service=` |
+| `faro-listen-stream` | `ListenStream=` |
+| `dinitctl enable` | `faro-ctl enable` |
+| `dinitctl mask` | `faro-ctl mask` |
 
 ## Behavioural differences we keep on purpose
 

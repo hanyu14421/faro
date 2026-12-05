@@ -102,6 +102,31 @@ bool is_sandbox_key(const std::string &key)
         if (key == k) {
             return true;
         }
+        size_t n = std::strlen(k);
+
+        if (key.size() == n) {
+            bool same = true;
+
+            for (size_t i = 0; i < n; i++) {
+                char c = key[i];
+
+                if (c >= 'A' && c <= 'Z') {
+                    c = static_cast<char>(c - 'A' + 'a');
+                }
+                char d = k[i];
+
+                if (d >= 'A' && d <= 'Z') {
+                    d = static_cast<char>(d - 'A' + 'a');
+                }
+                if (c != d) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                return true;
+            }
+        }
     }
     return false;
 }
@@ -318,6 +343,163 @@ std::string strip_unit_suffix(const std::string &name)
     return name;
 }
 
+std::string trim_copy(const std::string &s)
+{
+    size_t a = 0;
+    size_t b = s.size();
+
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r')) {
+        a++;
+    }
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) {
+        b--;
+    }
+    return s.substr(a, b - a);
+}
+
+std::string lower_copy(const std::string &s)
+{
+    std::string out = s;
+
+    for (char &c : out) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return out;
+}
+
+std::string scalar_value(const std::string &raw)
+{
+    std::string v = trim_copy(raw);
+
+    if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') ||
+                          (v.front() == '\'' && v.back() == '\''))) {
+        char q = v.front();
+        std::string out;
+
+        for (size_t i = 1; i + 1 < v.size(); i++) {
+            if (v[i] == '\\' && i + 1 < v.size() - 1) {
+                out.push_back(v[++i]);
+            } else {
+                out.push_back(v[i]);
+            }
+        }
+        (void)q;
+        return out;
+    }
+    return v;
+}
+
+bool bool_value(const std::string &raw)
+{
+    std::string v = lower_copy(scalar_value(raw));
+
+    return v == "yes" || v == "true" || v == "1" || v == "on";
+}
+
+struct RawEntry {
+    int line = 0;
+    std::string key;
+    std::string value;
+    bool append = false;
+};
+
+std::vector<RawEntry> parse_dinit_lines(const std::string &text,
+                                        std::vector<IniProblem> &problems)
+{
+    std::vector<RawEntry> out;
+    std::size_t start = 0;
+    int line_no = 0;
+
+    while (start <= text.size()) {
+        std::size_t end = text.find('\n', start);
+        std::string line = text.substr(start, end == std::string::npos ? std::string::npos
+                                                                      : end - start);
+
+        line_no++;
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        line = trim_copy(line);
+        if (line.empty() || line[0] == '#') {
+            if (end == std::string::npos) {
+                break;
+            }
+            start = end + 1;
+            continue;
+        }
+
+        bool quote = false;
+        char qch = '\0';
+        bool escaped = false;
+        std::size_t sep = std::string::npos;
+
+        for (std::size_t i = 0; i < line.size(); i++) {
+            char c = line[i];
+
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (c == '\\') {
+                escaped = true;
+                continue;
+            }
+            if (quote) {
+                if (c == qch) {
+                    quote = false;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = true;
+                qch = c;
+                continue;
+            }
+            if (c == '#') {
+                if (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') {
+                    line.resize(i);
+                    break;
+                }
+            }
+            if (c == '=' || c == ':') {
+                sep = i;
+                break;
+            }
+        }
+
+        if (sep == std::string::npos) {
+            problems.push_back({line_no, "expected key = value"});
+            if (end == std::string::npos) {
+                break;
+            }
+            start = end + 1;
+            continue;
+        }
+
+        RawEntry e;
+        e.line = line_no;
+        std::size_t key_end = sep;
+        if (key_end > 0 && line[key_end - 1] == '+') {
+            e.append = true;
+            key_end--;
+        }
+        e.key = lower_copy(trim_copy(line.substr(0, key_end)));
+        e.value = trim_copy(line.substr(sep + 1));
+        if (e.key.empty()) {
+            problems.push_back({line_no, "empty key"});
+        } else {
+            out.push_back(std::move(e));
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return out;
+}
+
 UnitFile parse_unit_file(const std::string &path)
 {
     UnitFile uf;
@@ -340,7 +522,245 @@ UnitFile parse_unit_file(const std::string &path)
     }
     buffer << in.rdbuf();
 
-    Ini ini = parse_ini(buffer.str());
+    std::vector<IniProblem> problems;
+    std::vector<RawEntry> raw = parse_dinit_lines(buffer.str(), problems);
+    for (const auto &p : problems) {
+        add_diag(uf, Severity::Error, "FARO.E.UNIT.SYNTAX", p.line, "", p.message);
+    }
+
+    Ini ini;
+    auto add = [&](int line, const std::string &section, const std::string &key,
+                   const std::string &value) {
+        IniEntry e;
+        e.line = line;
+        e.section = section;
+        e.key = key;
+        e.value = value;
+        ini.entries.push_back(std::move(e));
+    };
+    auto append_or_add = [&](int line, const std::string &section, const std::string &key,
+                             const std::string &value, bool append) {
+        if (append) {
+            for (auto it = ini.entries.rbegin(); it != ini.entries.rend(); ++it) {
+                if (it->section == section && it->key == key) {
+                    it->value += " " + value;
+                    return;
+                }
+            }
+        }
+        add(line, section, key, value);
+    };
+
+    bool explicit_type = false;
+    for (const auto &e : raw) {
+        const std::string key = e.key;
+        const std::string val = e.value;
+
+        if (key == "type") {
+            std::string t = lower_copy(scalar_value(val));
+            explicit_type = true;
+            if (t == "process") {
+                uf.kind = UnitKind::Service;
+                uf.spec.type = SvcType::Process;
+                add(e.line, "Service", "Type", "process");
+            } else if (t == "scripted") {
+                uf.kind = UnitKind::Service;
+                uf.spec.type = SvcType::Scripted;
+                add(e.line, "Service", "Type", "scripted");
+            } else if (t == "notify") {
+                uf.kind = UnitKind::Service;
+                uf.spec.type = SvcType::Notify;
+                add(e.line, "Service", "Type", "notify");
+            } else if (t == "internal") {
+                uf.kind = UnitKind::Target;
+            } else if (t == "timer") {
+                uf.kind = UnitKind::Timer;
+            } else if (t == "socket") {
+                uf.kind = UnitKind::Socket;
+            } else {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.TYPE", e.line, key,
+                         "unsupported service type: " + t);
+            }
+            continue;
+        }
+        if (key == "command") {
+            append_or_add(e.line, "Service", "ExecStart", val, e.append);
+        } else if (key == "stop-command") {
+            append_or_add(e.line, "Service", "stop-command", val, e.append);
+        } else if (key == "working-dir") {
+            add(e.line, "Service", "WorkingDirectory", scalar_value(val));
+        } else if (key == "run-as") {
+            add(e.line, "Service", "User", scalar_value(val));
+        } else if (key == "env-file") {
+            add(e.line, "Service", "EnvironmentFile", scalar_value(val));
+        } else if (key == "restart") {
+            std::string v = lower_copy(scalar_value(val));
+            if (v == "yes" || v == "true") {
+                v = "always";
+            } else if (v == "no" || v == "false") {
+                v = "no";
+            }
+            add(e.line, "Service", "Restart", v);
+        } else if (key == "restart-delay") {
+            add(e.line, "Service", "restart-delay", val);
+        } else if (key == "restart-limit-count") {
+            add(e.line, "Service", "restart-limit-count", val);
+        } else if (key == "restart-limit-interval") {
+            add(e.line, "Service", "StartLimitIntervalSec", val);
+        } else if (key == "start-timeout") {
+            add(e.line, "Service", "TimeoutStartSec", val);
+        } else if (key == "stop-timeout") {
+            add(e.line, "Service", "TimeoutStopSec", val);
+        } else if (key == "term-signal") {
+            add(e.line, "Service", "term-signal", scalar_value(val));
+        } else if (key == "nice") {
+            add(e.line, "Service", "Nice", val);
+        } else if (key == "run-in-cgroup") {
+            add(e.line, "Service", "run-in-cgroup", scalar_value(val));
+        } else if (key == "smooth-recovery") {
+            add(e.line, "Service", "smooth-recovery", val);
+        } else if (key == "depends-on") {
+            add(e.line, "Unit", "Requires", val);
+        } else if (key == "waits-for") {
+            add(e.line, "Unit", "Wants", val);
+        } else if (key == "depends-ms") {
+            add(e.line, "Unit", "Milestones", val);
+        } else if (key == "after") {
+            add(e.line, "Unit", "After", val);
+        } else if (key == "before") {
+            add(e.line, "Unit", "Before", val);
+        } else if (key == "pid-file") {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,
+                     "pid-file= is only meaningful for bgprocess, which is not implemented");
+        } else if (key == "chain-to") {
+            add_diag(uf, Severity::Error, "FARO.E.UNIT.CHAIN", e.line, key,
+                     "chain-to= is not implemented");
+        } else if (key == "options") {
+            add_diag(uf, Severity::Info, "FARO.I.UNIT.OPTIONS", e.line, key,
+                     "options= is accepted as a hint and has no effect");
+        } else if (key.compare(0, 6, "rlimit") == 0) {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.RLIMIT", e.line, key,
+                     "rlimit keys are recognised but not applied yet");
+        } else if (key == "log-type" || key == "log-file") {
+            add_diag(uf, Severity::Warning, "FARO.W.UNIT.LOG", e.line, key,
+                     "faro always writes plain text to <log-dir>/<unit>.log");
+        } else if (key == "faro-description") {
+            add(e.line, "Unit", "Description", scalar_value(val));
+        } else if (key == "faro-group") {
+            add(e.line, "Service", "Group", scalar_value(val));
+        } else if (key == "faro-environment") {
+            add(e.line, "Service", "Environment", scalar_value(val));
+        } else if (key == "faro-exec-start-pre") {
+            append_or_add(e.line, "Service", "ExecStartPre", val, e.append);
+        } else if (key == "faro-exec-start-post") {
+            append_or_add(e.line, "Service", "ExecStartPost", val, e.append);
+        } else if (key == "faro-exec-reload") {
+            append_or_add(e.line, "Service", "ExecReload", val, e.append);
+        } else if (key == "faro-exec-stop-post") {
+            append_or_add(e.line, "Service", "ExecStopPost", val, e.append);
+        } else if (key == "faro-notify") {
+            if (bool_value(val)) {
+                add(e.line, "Service", "Type", "notify");
+                uf.spec.type = SvcType::Notify;
+            }
+        } else if (key == "faro-notify-access") {
+            add(e.line, "Service", "NotifyAccess", scalar_value(val));
+        } else if (key == "faro-watchdog-sec") {
+            add(e.line, "Service", "WatchdogSec", val);
+        } else if (key == "faro-remain-after-exit") {
+            add(e.line, "Service", "RemainAfterExit", val);
+        } else if (key == "faro-success-exit-status") {
+            add(e.line, "Service", "SuccessExitStatus", val);
+        } else if (key == "faro-restart-prevent-exit-status") {
+            add(e.line, "Service", "RestartPreventExitStatus", val);
+        } else if (key == "faro-restart-force-exit-status") {
+            add(e.line, "Service", "RestartForceExitStatus", val);
+        } else if (key == "faro-kill-signal") {
+            add(e.line, "Service", "KillSignal", scalar_value(val));
+        } else if (key == "faro-final-kill-signal") {
+            add(e.line, "Service", "FinalKillSignal", scalar_value(val));
+        } else if (key == "faro-failure-conditions") {
+            add(e.line, "Service", "failure-conditions", scalar_value(val));
+        } else if (key == "faro-kill-mode") {
+            add(e.line, "Service", "KillMode", scalar_value(val));
+        } else if (key == "faro-send-sigkill") {
+            add(e.line, "Service", "SendSIGKILL", val);
+        } else if (key == "faro-umask") {
+            add(e.line, "Service", "UMask", scalar_value(val));
+        } else if (key == "faro-start-limit-burst") {
+            add(e.line, "Service", "StartLimitBurst", val);
+        } else if (key == "faro-unit") {
+            add(e.line, "Timer", "Unit", scalar_value(val));
+        } else if (key == "faro-on-boot" || key == "faro-on-startup" ||
+                   key == "faro-on-active" || key == "faro-on-unit-active" ||
+                   key == "faro-on-unit-inactive") {
+            std::string mapped = key == "faro-on-boot" ? "OnBootSec" :
+                                 key == "faro-on-startup" ? "OnStartupSec" :
+                                 key == "faro-on-active" ? "OnActiveSec" :
+                                 key == "faro-on-unit-active" ? "OnUnitActiveSec" :
+                                                               "OnUnitInactiveSec";
+            add(e.line, "Timer", mapped, val);
+        } else if (key == "faro-on-calendar") {
+            add(e.line, "Timer", "OnCalendar", val);
+        } else if (key == "faro-accuracy-sec") {
+            add(e.line, "Timer", "AccuracySec", val);
+        } else if (key == "faro-randomized-delay-sec") {
+            add(e.line, "Timer", "RandomizedDelaySec", val);
+        } else if (key == "faro-remain-after-elapse") {
+            add(e.line, "Timer", "RemainAfterElapse", val);
+        } else if (key == "faro-persistent") {
+            add(e.line, "Timer", "Persistent", val);
+        } else if (key == "faro-service") {
+            add(e.line, "Socket", "Service", scalar_value(val));
+        } else if (key == "faro-listen-stream") {
+            add(e.line, "Socket", "ListenStream", scalar_value(val));
+        } else if (key == "faro-listen-datagram") {
+            add(e.line, "Socket", "ListenDatagram", scalar_value(val));
+        } else if (key == "faro-listen-fifo") {
+            add(e.line, "Socket", "ListenFIFO", scalar_value(val));
+        } else if (key == "faro-listen-netlink") {
+            add(e.line, "Socket", "ListenNetlink", scalar_value(val));
+        } else if (key == "faro-listen-sequential-packet") {
+            add(e.line, "Socket", "ListenSequentialPacket", scalar_value(val));
+        } else if (key == "faro-accept") {
+            add(e.line, "Socket", "Accept", val);
+        } else if (key == "faro-socket-mode") {
+            add(e.line, "Socket", "SocketMode", scalar_value(val));
+        } else if (key == "faro-listen-backlog") {
+            add(e.line, "Socket", "ListenBacklog", val);
+        } else if (key == "faro-socket-user") {
+            add(e.line, "Socket", "SocketUser", scalar_value(val));
+        } else if (key == "faro-socket-group") {
+            add(e.line, "Socket", "SocketGroup", scalar_value(val));
+        } else if (key == "faro-reuse-port") {
+            add(e.line, "Socket", "ReusePort", val);
+        } else if (key == "faro-free-bind") {
+            add(e.line, "Socket", "FreeBind", val);
+        } else if (key == "faro-pass-credentials") {
+            add(e.line, "Socket", "PassCredentials", val);
+        } else if (key == "faro-bind-ipv6-only") {
+            add(e.line, "Socket", "BindIPv6Only", scalar_value(val));
+        } else if (key == "faro-file-descriptor-name") {
+            add(e.line, "Socket", "FileDescriptorName", scalar_value(val));
+        } else if (key == "faro-symlinks") {
+            add(e.line, "Socket", "Symlinks", val);
+        } else if (key.compare(0, 5, "faro-") == 0) {
+            add_diag(uf, Severity::Error, "FARO.E.UNIT.EXT", e.line, key,
+                     "unknown faro extension key");
+        } else if (is_sandbox_key(key)) {
+            add(e.line, "Service", key, val);
+        } else {
+            add(e.line, uf.kind == UnitKind::Timer ? "Timer" :
+                          uf.kind == UnitKind::Socket ? "Socket" :
+                          uf.kind == UnitKind::Target ? "Unit" : "Service",
+                key, val);
+        }
+    }
+
+    if (!explicit_type && uf.kind == UnitKind::Service && uf.spec.type == SvcType::Notify) {
+        add(0, "Service", "Type", "notify");
+    }
+
     for (const auto &p : ini.problems) {
         add_diag(uf, Severity::Error, "FARO.E.UNIT.SYNTAX", p.line, "", p.message);
     }
@@ -365,6 +785,10 @@ UnitFile parse_unit_file(const std::string &path)
             } else if (key == "Wants") {
                 for (const auto &n : split_list(e.value)) {
                     uf.spec.wants_names.push_back(strip_unit_suffix(n));
+                }
+            } else if (key == "Milestones") {
+                for (const auto &n : split_list(e.value)) {
+                    uf.spec.milestones_names.push_back(strip_unit_suffix(n));
                 }
             } else if (key == "After") {
                 for (const auto &n : split_list(e.value)) {

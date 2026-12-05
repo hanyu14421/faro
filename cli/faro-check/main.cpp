@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "manager/cgroup.hpp"
 #include "unit/unit.hpp"
 
 namespace {
@@ -121,6 +122,15 @@ int main(int argc, char **argv)
                     errors++;
                 } else if (d.sev == faro::Severity::Warning) {
                     warnings++;
+                }
+            }
+            if (!uf.spec.cgroup_path.empty()) {
+                std::string cg_err;
+
+                if (!faro::cgroup_path_valid(uf.spec.cgroup_path, cg_err)) {
+                    std::printf("%s: ERROR FARO.E.CGROUP.PATH [run-in-cgroup]: %s\n",
+                                file.c_str(), cg_err.c_str());
+                    errors++;
                 }
             }
             if (g.units.count(uf.name) != 0) {

@@ -3,6 +3,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <grp.h>
 #include <signal.h>
 #include <stddef.h>
@@ -34,6 +35,26 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec)
         if (fd > STDERR_FILENO) {
             (void)close(fd);
         }
+    }
+
+    if (spec->cgroup_path != NULL) {
+        char procs[512];
+        char pidbuf[32];
+        int cgfd;
+        int len;
+
+        if (snprintf(procs, sizeof(procs), "%s/cgroup.procs", spec->cgroup_path) >= (int)sizeof(procs)) {
+            _exit(126);
+        }
+        cgfd = open(procs, O_WRONLY | O_CLOEXEC);
+        if (cgfd < 0) {
+            _exit(126);
+        }
+        len = snprintf(pidbuf, sizeof(pidbuf), "%ld", (long)getpid());
+        if (len <= 0 || write(cgfd, pidbuf, (size_t)len) != (ssize_t)len) {
+            _exit(126);
+        }
+        (void)close(cgfd);
     }
 
     if (spec->cwd != NULL && chdir(spec->cwd) != 0) {

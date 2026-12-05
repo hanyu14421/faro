@@ -62,6 +62,7 @@ public:
     bool start_boot(std::string &err);
 
     void set_pinned(int idx, bool on);
+    void set_default_cgroup(const std::string &path);
     void set_env(const std::string &name, const std::string &value);
     void unset_env(const std::string &name);
 
@@ -110,6 +111,7 @@ private:
     std::vector<Unit> units_;
     std::map<pid_t, ChildInfo> children_;
     std::vector<std::pair<std::string, std::string>> env_;
+    std::string default_cgroup_;
     bool shutting_down_ = false;
 };
 

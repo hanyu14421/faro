@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "faro/spawn.h"
+#include "manager/cgroup.hpp"
 #include "manager/manager_internal.hpp"
 #include "manager/manager.hpp"
 
@@ -108,6 +109,20 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
         gid = static_cast<int>(gr->gr_gid);
     }
 
+    std::string cg = spec.cgroup_path;
+
+    if (cg.empty()) {
+        cg = default_cgroup_;
+    }
+    if (!cg.empty()) {
+        std::string cg_err;
+
+        if (!cgroup_path_valid(cg, cg_err)) {
+            fail_start(idx, cg_err);
+            return -1;
+        }
+    }
+
     struct faro_spawn_spec sp;
     pid_t pid = 0;
 
@@ -116,6 +131,7 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     sp.envp = envp.data();
     sp.log_path = u.log_path.c_str();
     sp.cwd = spec.working_dir.empty() ? nullptr : spec.working_dir.c_str();
+    sp.cgroup_path = cg.empty() ? nullptr : cg.c_str();
     sp.uid = uid;
     sp.gid = gid;
 

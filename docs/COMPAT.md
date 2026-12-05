@@ -11,7 +11,7 @@ These are not missing features; they are design decisions.
 |---|---|---|
 | sandboxing (`ProtectSystem=`, `PrivateTmp=`, `NoNewPrivileges=`, `CapabilityBoundingSet=`, `SystemCallFilter=`, …) | **never** | isolation is the container's or VM's job; a supervisor that pretends to sandbox invites false confidence |
 | binary log format | **never** | logs must be greppable and tail-able with coreutils; no journal file format, no index |
-| cgroup resource limits (`MemoryMax=`, `CPUQuota=`, `TasksMax=`, `IOWeight=`) | **never** | policy belongs to whoever owns the cgroup tree |
+| cgroup resource limits (`MemoryMax=`, `CPUQuota=`, `TasksMax=`, `IOWeight=`) | **never** | policy belongs to whoever owns the cgroup tree; faro only joins existing leaves |
 | D-Bus API, polkit, `sd_notify`, `sd_journal` | **never** | no library dependency, no daemon-to-daemon protocol |
 | five-state systemd model, job objects, `cancel` of a job | **never** | dinit's target model is smaller and easier to reason about |
 | `Notify=`, `BusName=`, `Forking=`, `Idle=` | **never** | liveness is process exit; anything else is guessing |
@@ -25,7 +25,8 @@ See `docs/SPEC.md` §4 for the directive table. In short: `Type=process`,
 `ExecStartPost`, `stop-command`, `term-signal`, `restart-delay`,
 `Requires`, `Wants`, `After`, `Description`; plus `reload`, `add-dep`, `rm-dep`,
 `enable`/`disable` (`boot.d`), `mask`/`unmask` (`mask.d` → `/dev/null`),
-`unload`, manager environment file and `faro-ctl environment`.
+`unload`, cgroup placement (`run-in-cgroup=` / `--cgroup-path`, join-only),
+manager environment file and `faro-ctl environment`.
 
 ## Recognised, arriving later
 
@@ -37,7 +38,7 @@ See `docs/SPEC.md` §4 for the directive table. In short: `Type=process`,
 | Timer and Socket units | M4/M5 |
 | `Timer` units (`OnCalendar`, monotonic, `Persistent`, `RandomizedDelaySec`) | M4 |
 | `Socket` units (`ListenStream`, `Accept=`, FD passing, backpressure) | M5 |
-| cgroup placement `run-in-cgroup=` | M4 |
+
 | early boot stages S0–S9 | M1–M3 |
 
 ## Name mapping

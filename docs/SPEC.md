@@ -167,9 +167,16 @@ logged, the service keeps running.
 
 ## 8. cgroups
 
-Placement only:
+Placement only, implemented in M3:
 
-- `run-in-cgroup=PATH` — join an **existing** leaf cgroup.
+- `run-in-cgroup=PATH` — join an **existing** cgroup-v2 leaf directory. `PATH`
+  may be absolute or relative to `/sys/fs/cgroup`.
+- `--cgroup-path PATH` sets a default for units without the directive.
+- Validation before fork: directory exists, contains `cgroup.procs`, has no
+  child cgroups (leaf). Failure = start failure with the reason logged; the file
+  is not created. `faro-check` reports `FARO.E.CGROUP.PATH`.
+- The child writes its own pid to `<path>/cgroup.procs` immediately before
+  `exec`, so the placement cannot be lost to a manager restart.
 - Never create cgroups, never write `cgroup.procs` into non-leaf groups,
 - never set `MemoryMax`, `CPUQuota`, `TasksMax`, `IOWeight` or any controller
   knob. Those directives are rejected as sandbox keys.

@@ -61,6 +61,7 @@ cpp_core_sources = files(
   'src/unit/ini.cpp',
   'src/unit/unit.cpp',
   'src/ipc/json.cpp',
+  'src/manager/cgroup.cpp',
 )
 
 faro_core = static_library('faro_core',
@@ -76,7 +77,8 @@ core_dep = declare_dependency(
 
 executable('faro',
   ['src/manager/main.cpp', 'src/manager/manager.cpp', 'src/manager/report.cpp', 'src/manager/spawn_host.cpp',
-   'src/manager/manager_util.cpp', 'src/manager/enable.cpp', 'src/env/detect.cpp',
+   'src/manager/manager_util.cpp', 'src/manager/enable.cpp',
+   'src/env/detect.cpp',
    'src/manager/control.cpp'],
   dependencies: [core_dep],
   install: false,

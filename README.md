@@ -25,6 +25,8 @@ M0 — the kernel of the supervisor is in place:
 - manager environment file with `!clear` / `!unset` / `!import`
 - `enable`/`disable` with `boot.d` links, `mask`/`unmask` (link to `/dev/null`),
   `unload`, `is-enabled`
+- cgroup placement: join an existing v2 leaf (`run-in-cgroup=`, `--cgroup-path`),
+  never create or limit
 - host/container/cgroup probe, `faro-ctl environment`
 - unit linter with stable diagnostic codes (`faro-check`)
 - self-written event loop: epoll + signalfd + monotonic timers + defer queue

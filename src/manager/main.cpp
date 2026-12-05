@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "faro/loop.h"
+#include "manager/cgroup.hpp"
 #include "manager/control.hpp"
 #include "manager/manager.hpp"
 
@@ -90,6 +91,7 @@ int main(int argc, char **argv)
     std::string log_dir = "/var/log/faro";
     std::string socket_path = "/run/faro/control.sock";
     std::string env_path = "/etc/faro/environment";
+    std::string cgroup_path;
     bool shutdown_on_exit = false;
     bool supervise = false;
 
@@ -104,6 +106,8 @@ int main(int argc, char **argv)
             socket_path = argv[++i];
         } else if (arg == "--environment" && i + 1 < argc) {
             env_path = argv[++i];
+        } else if (arg == "--cgroup-path" && i + 1 < argc) {
+            cgroup_path = argv[++i];
         } else if (arg == "--shutdown-on-exit") {
             shutdown_on_exit = true;
         } else if (arg == "--supervise") {
@@ -142,6 +146,16 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "faro: %s\n", err.c_str());
         faro_loop_fini(&loop);
         return 1;
+    }
+    if (!cgroup_path.empty()) {
+        std::string cg_err;
+
+        if (!faro::cgroup_path_valid(cgroup_path, cg_err)) {
+            std::fprintf(stderr, "faro: %s\n", cg_err.c_str());
+            faro_loop_fini(&loop);
+            return 1;
+        }
+        mgr.set_default_cgroup(cgroup_path);
     }
     g_mgr = &mgr;
 

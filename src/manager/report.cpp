@@ -53,6 +53,11 @@ void Manager::set_pinned(int idx, bool on)
     }
 }
 
+void Manager::set_default_cgroup(const std::string &path)
+{
+    default_cgroup_ = path;
+}
+
 void Manager::set_env(const std::string &name, const std::string &value)
 {
     for (auto &kv : env_) {

@@ -12,6 +12,7 @@
  src/manager/    control.{cpp,hpp}     Unix socket protocol
  src/manager/    report.cpp            status/list JSON, env, pin
  src/env/        host/container/cgroup detection
+ src/manager/cgroup.cpp  leaf validation for placement
  src/unit/       INI reader, unit model, parser
  src/ipc/        flat-JSON encode/decode for the control protocol
  src/log/        text log writer

@@ -299,7 +299,7 @@ UnitFile parse_unit_file(const std::string &path)
             } else if (key == "run-in-cgroup") {
                 uf.spec.cgroup_path = e.value;
                 add_diag(uf, Severity::Info, "FARO.I.CGROUP.PLACEMENT", e.line, key,
-                         "cgroup placement is not implemented in M0; directive validated only");
+                         "faro joins this existing leaf cgroup at start; it never creates or limits one");
             } else if (key == "PIDFile" || key == "smooth-recovery" ||
                        key == "stop-timeout") {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,

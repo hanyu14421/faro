@@ -10,7 +10,7 @@ quick-start behaviour and the documentation map.
 | document | role | source of truth for |
 |---|---|---|
 | [`../README.md`](../README.md) | entry point | project status, build, quick start, design rules |
-| [`../README.zh-CN.md`](../README.zh-CN.md) | Chinese entry point | same content as the English README |
+| [`../README.zh-CN.md`](../README.zh-CN.md) | Chinese entry point | status, build, quick start, documentation map |
 | [`SPEC.md`](SPEC.md) | contract | states, unit syntax, keys, boot and failure semantics |
 | [`ARCH.md`](ARCH.md) | architecture | layer boundaries, event loop, manager ownership, source layout |
 | [`IPC.md`](IPC.md) | control protocol | socket framing, commands, replies, `subscribe` events |

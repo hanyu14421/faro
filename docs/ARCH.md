@@ -5,6 +5,13 @@
 ```
  cli/            faro-ctl (client), faro-check (linter)
  src/manager/    supervisor logic, control server, main()
+ src/manager/    manager.{cpp,hpp}      unit table, load/reload, queries
+ src/manager/    spawn_host.cpp        spawn chains, signals, exit handling
+ src/manager/    manager_util.cpp      shared helpers, child callback
+ src/manager/    manager_internal.hpp  translation-unit-private declarations
+ src/manager/    control.{cpp,hpp}     Unix socket protocol
+ src/manager/    report.cpp            status/list JSON, env, pin
+ src/env/        host/container/cgroup detection
  src/unit/       INI reader, unit model, parser
  src/ipc/        flat-JSON encode/decode for the control protocol
  src/log/        text log writer

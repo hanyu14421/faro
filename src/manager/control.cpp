@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "faro/service.h"
+#include "env/detect.hpp"
 #include "ipc/json.hpp"
 
 namespace faro {
@@ -43,7 +44,7 @@ bool is_read_only(const std::string &cmd)
 {
     return cmd == "ping" || cmd == "hello" || cmd == "version" || cmd == "help" ||
            cmd == "status" || cmd == "list" || cmd == "is-started" ||
-           cmd == "is-failed" || cmd == "catlog";
+           cmd == "is-failed" || cmd == "catlog" || cmd == "environment";
 }
 
 }  // namespace
@@ -309,6 +310,30 @@ void Control::handle_line(int fd, const std::string &line)
         reply_ok(fd, req, "\"commands\":\"" + std::string(k_caps) + "\"");
         return;
     }
+    if (cmd == "environment") {
+        EnvProbe p = probe_environment();
+
+        std::string body = "{\"req\":\"" + req + "\",\"ok\":\"true\"," +
+            "\"pid1\":\"" + (p.is_pid1 ? "yes" : "no") + "\"," +
+            "\"pid1_evidence\":" + quote(p.pid1_evidence) + "," +
+            "\"container\":\"" + (p.in_container ? p.container_kind : "none") + "\"," +
+            "\"container_evidence\":" + quote(p.container_evidence) + "," +
+            "\"cgroup\":\"" + std::to_string(p.cgroup_version) + "\"," +
+            "\"cgroup_evidence\":" + quote(p.cgroup_evidence) + "}";
+
+        reply(fd, body);
+        return;
+    }
+    if (cmd == "reload") {
+        std::string err;
+
+        if (!mgr_.reload(err)) {
+            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+        } else {
+            reply_ok(fd, req);
+        }
+        return;
+    }
     if (cmd == "list") {
         std::string list = mgr_.list_json();
 
@@ -393,6 +418,25 @@ void Control::handle_line(int fd, const std::string &line)
     }
     if (cmd == "restart") {
         if (mgr_.restart_service(name, err) != 0) {
+            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+        } else {
+            reply_ok(fd, req);
+        }
+        return;
+    }
+    if (cmd == "add-dep" || cmd == "rm-dep") {
+        std::string kind = f.count("kind") != 0 ? f.at("kind") : "requires";
+        std::string dep = f.count("dep") != 0 ? f.at("dep") : "";
+        int rc;
+
+        if (dep.empty()) {
+            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "missing dep");
+            return;
+        }
+        dep = strip_unit_suffix(dep);
+        rc = (cmd == "add-dep") ? mgr_.add_dep(idx, kind, dep, err)
+                                : mgr_.rm_dep(idx, kind, dep, err);
+        if (rc != 0) {
             reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
         } else {
             reply_ok(fd, req);

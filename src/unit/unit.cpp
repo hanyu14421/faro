@@ -282,6 +282,16 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.spec.remain_after_exit = (e.value == "yes" || e.value == "true");
             } else if (key == "KillSignal") {
                 uf.spec.kill_signal = e.value;
+            } else if (key == "term-signal") {
+                uf.spec.term_signal = e.value;
+            } else if (key == "stop-command") {
+                uf.spec.exec_stop = split_command(e.value);
+            } else if (key == "failure-conditions") {
+                uf.spec.failure_conditions = e.value;
+                add_diag(uf, Severity::Info, "FARO.I.UNIT.CONDITION", e.line, key,
+                         "failure-conditions is recorded and parsed, enforcement lands in M2");
+            } else if (key == "restart-delay") {
+                uf.spec.restart_sec = parse_sec(e.value, uf.spec.restart_sec);
             } else if (key == "TimeoutStopSec") {
                 uf.spec.stop_timeout_sec = parse_sec(e.value, uf.spec.stop_timeout_sec);
             } else if (key == "restart-limit-count") {
@@ -290,10 +300,8 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.spec.cgroup_path = e.value;
                 add_diag(uf, Severity::Info, "FARO.I.CGROUP.PLACEMENT", e.line, key,
                          "cgroup placement is not implemented in M0; directive validated only");
-            } else if (key == "PIDFile" || key == "failure-conditions" ||
-                       key == "smooth-recovery" || key == "stop-timeout" ||
-                       key == "term-signal" || key == "stop-command" ||
-                       key == "restart-delay") {
+            } else if (key == "PIDFile" || key == "smooth-recovery" ||
+                       key == "stop-timeout") {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,
                          "dinit-style directive recognised but not implemented in M0");
             } else {

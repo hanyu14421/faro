@@ -150,12 +150,16 @@ int faro_loop_add_timer(struct faro_loop *l, uint64_t deadline_ns,
     return -1;
 }
 
-void faro_loop_cancel_timer(struct faro_loop *l, int slot)
+void *faro_loop_cancel_timer(struct faro_loop *l, int slot)
 {
+    void *user;
+
     if (l == NULL || slot < 0 || slot >= FARO_MAX_TIMERS) {
-        return;
+        return NULL;
     }
+    user = l->timers[slot].user;
     memset(&l->timers[slot], 0, sizeof(l->timers[slot]));
+    return user;
 }
 
 int faro_loop_defer(struct faro_loop *l, faro_work_cb cb, void *user)

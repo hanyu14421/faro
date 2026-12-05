@@ -15,10 +15,15 @@ binary log format, no D-Bus, no cgroup accounting.
 M0 — the kernel of the supervisor is in place:
 
 - four-state service model (`STOPPED` / `STARTING` / `STARTED` / `STOPPING`)
-- hard/soft dependencies (`Requires=`, `Wants=`, `After=`), activation cascade
-- `process` and `scripted` service types, `ExecStartPre=`, restart policy
+- hard/soft dependencies (`Requires=`, `Wants=`, `After=`), activation cascade,
+  runtime `add-dep` / `rm-dep`
+- `process` and `scripted` service types, `ExecStartPre=` / `ExecStartPost=`,
+  `stop-command`, `term-signal`, restart policy with limits
 - systemd-style unit files (`[Unit]`, `[Service]`, `[Install]`)
-- Unix socket control protocol (line-delimited JSON) with `faro-ctl`
+- Unix socket control protocol (line-delimited JSON) with `faro-ctl`, including
+  live `reload` on SIGHUP or command
+- manager environment file with `!clear` / `!unset` / `!import`
+- host/container/cgroup probe, `faro-ctl environment`
 - unit linter with stable diagnostic codes (`faro-check`)
 - self-written event loop: epoll + signalfd + monotonic timers + defer queue
 - text logs only, one file per unit

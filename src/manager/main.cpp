@@ -60,7 +60,15 @@ void on_signal(int signo, void *user)
         }
         break;
     case SIGHUP:
-        std::fprintf(stderr, "faro: SIGHUP received, reload is not implemented yet\n");
+        if (g_mgr != nullptr) {
+            std::string err;
+
+            if (g_mgr->reload(err)) {
+                std::fprintf(stderr, "faro: reloaded on SIGHUP\n");
+            } else {
+                std::fprintf(stderr, "faro: reload failed: %s\n", err.c_str());
+            }
+        }
         break;
     default:
         break;
@@ -70,7 +78,8 @@ void on_signal(int signo, void *user)
 void usage()
 {
     std::printf("usage: faro [--units DIR] [--log-dir DIR] [--socket PATH]\n"
-                "            [--shutdown-on-exit] [--supervise] [--version]\n");
+                "            [--environment FILE] [--shutdown-on-exit] [--supervise]\n"
+                "            [--version]\n");
 }
 
 }  // namespace
@@ -80,6 +89,7 @@ int main(int argc, char **argv)
     std::string units_dir = "/etc/faro/units";
     std::string log_dir = "/var/log/faro";
     std::string socket_path = "/run/faro/control.sock";
+    std::string env_path = "/etc/faro/environment";
     bool shutdown_on_exit = false;
     bool supervise = false;
 
@@ -92,6 +102,8 @@ int main(int argc, char **argv)
             log_dir = argv[++i];
         } else if (arg == "--socket" && i + 1 < argc) {
             socket_path = argv[++i];
+        } else if (arg == "--environment" && i + 1 < argc) {
+            env_path = argv[++i];
         } else if (arg == "--shutdown-on-exit") {
             shutdown_on_exit = true;
         } else if (arg == "--supervise") {
@@ -122,6 +134,11 @@ int main(int argc, char **argv)
     std::string err;
 
     if (!mgr.load(err)) {
+        std::fprintf(stderr, "faro: %s\n", err.c_str());
+        faro_loop_fini(&loop);
+        return 1;
+    }
+    if (!mgr.load_environment(env_path, err)) {
         std::fprintf(stderr, "faro: %s\n", err.c_str());
         faro_loop_fini(&loop);
         return 1;

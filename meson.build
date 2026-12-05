@@ -75,7 +75,8 @@ core_dep = declare_dependency(
 )
 
 executable('faro',
-  ['src/manager/main.cpp', 'src/manager/manager.cpp', 'src/manager/report.cpp',
+  ['src/manager/main.cpp', 'src/manager/manager.cpp', 'src/manager/report.cpp', 'src/manager/spawn_host.cpp',
+   'src/manager/manager_util.cpp', 'src/env/detect.cpp',
    'src/manager/control.cpp'],
   dependencies: [core_dep],
   install: false,

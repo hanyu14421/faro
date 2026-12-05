@@ -86,7 +86,7 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 | `Type=process\|scripted\|oneshot` | supported |
 | `ExecStart=` | required; argv is split honouring quotes and backslashes |
 | `ExecStartPre=` | supported (single command) |
-| `ExecStartPost=` | parsed, not executed in M0 |
+| `ExecStartPost=` | supported (runs after the main command starts; failure fails the start) |
 | `WorkingDirectory=` | supported |
 | `User=`, `Group=` | supported (name lookup, group list reset when dropping root) |
 | `Environment=`, `EnvironmentFile=` | supported |
@@ -95,7 +95,11 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 | `restart-limit-count=` | dinit extension, supported |
 | `RemainAfterExit=` | supported for `scripted` |
 | `KillSignal=`, `TimeoutStopSec=` | supported |
-| `PIDFile=`, `stop-command=`, `term-signal=`, `restart-delay=`, `failure-conditions=`, `smooth-recovery=` | recognised, not implemented in M0 |
+| `stop-command=` | supported for `scripted` with `RemainAfterExit=` (replaces signalling) |
+| `term-signal=` | supported (stop signal, falls back to `KillSignal=` then `SIGTERM`) |
+| `restart-delay=` | supported (alias of `RestartSec=`) |
+| `failure-conditions=` | parsed and recorded; enforcement lands in M2 |
+| `PIDFile=`, `smooth-recovery=`, `stop-timeout=` | recognised, not implemented yet |
 | `run-in-cgroup=` | recognised; placement lands in M4 |
 
 ### `[Install]`
@@ -128,11 +132,14 @@ touches a sandbox directive.
 
 ## 6. Environment
 
-- Manager environment lives in `/etc/faro/environment` (M1), same syntax as the
-  process environment: `NAME=VALUE`, `#` comments, `!clear`, `!unset NAME`,
-  `!import`.
+- Manager environment lives in `/etc/faro/environment` (override with
+  `--environment FILE`), same syntax as the process environment: `NAME=VALUE`,
+  `#` comments, `!clear`, `!unset NAME`, `!import`. It is loaded before units
+  start; `!import` re-seeds from the inherited environment.
 - `setenv`/`unsetenv` change the manager environment and affect only services
   started afterwards. Running services keep what they were spawned with.
+- Service environment order: manager environment, then `EnvironmentFile=`
+  (last file wins, `!clear` empties the service copy), then `Environment=`.
 - No variable substitution of `$VAR` inside unit files in M0.
 - `PATH` is inherited, never injected or "corrected". A command that cannot be
   found fails with `FARO.E.EXEC.NOT_FOUND`.
@@ -184,7 +191,7 @@ Behaviour matrix:
 | reaping orphans | yes | yes | children only |
 | cgroup placement | yes | yes | yes |
 
-`faro-ctl environment` prints the snapshot (M1).
+`faro-ctl environment` prints the probe snapshot (implemented).
 
 ## 10. Early boot
 
@@ -198,8 +205,10 @@ Stages S0–S9 are described in `docs/EARLY-BOOT.md`.
 ## 11. M0 scope
 
 Implemented: parsing, four-state machine, activation, process/scripted,
-ExecStartPre, restart with limit, control socket, status/list/is-started/
-is-failed/catlog/pin/unpin/signal/restart/shutdown, text logs, checker.
+`ExecStartPre`/`ExecStartPost`, `stop-command`, `term-signal`, restart with
+limit, control socket, status/list/is-started/is-failed/catlog/pin/unpin/
+signal/restart/release/wake/add-dep/rm-dep/setenv/unsetenv/reload/environment/
+shutdown, manager environment file, host/container probe, text logs, checker.
 
-Deliberately deferred: enable/disable/mask, timers, sockets, reload, environment
-file, cgroups, early boot, subscribe event stream.
+Deliberately deferred: enable/disable/mask and `boot.d`, timers, sockets,
+cgroups placement, early boot stages, subscribe event stream.

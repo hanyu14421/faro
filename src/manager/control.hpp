@@ -21,7 +21,8 @@ public:
     static constexpr const char *k_proto = "1";
     static constexpr const char *k_caps =
         "ping,hello,version,help,status,list,is-started,is-failed,start,stop,"
-        "restart,release,pin,unpin,wake,signal,catlog,setenv,unsetenv,shutdown";
+        "restart,release,pin,unpin,wake,signal,catlog,setenv,unsetenv,shutdown,"
+        "environment,reload,add-dep,rm-dep";
 
 private:
     struct Conn {

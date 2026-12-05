@@ -30,6 +30,7 @@ struct ServiceSpec {
     std::vector<std::string> exec_start;
     std::vector<std::string> exec_start_pre;
     std::vector<std::string> exec_start_post;
+    std::vector<std::string> exec_stop;
     std::string working_dir;
     std::string user;
     std::string group;
@@ -47,6 +48,8 @@ struct ServiceSpec {
     bool remain_after_exit = false;
 
     std::string kill_signal;
+    std::string term_signal;
+    std::string failure_conditions;
     int stop_timeout_sec = 10;
 
     std::string cgroup_path;

@@ -1,0 +1,33 @@
+// Faro — internal declarations shared by the manager translation units.
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "manager/manager.hpp"
+
+namespace faro {
+namespace detail {
+
+struct TimerTag {
+    Manager *mgr = nullptr;
+    int idx = -1;
+    bool stop = false;
+};
+
+int signal_number(const std::string &name, int fallback);
+bool success_status(int status);
+bool deliberate_signal(int status);
+void load_env_file(Manager &mgr, const std::string &path,
+                   std::vector<std::pair<std::string, std::string>> &into);
+std::vector<std::string> collect_units(const std::string &dir, std::error_code &ec);
+
+void restart_timer_cb(void *user);
+void stop_timer_cb(void *user);
+void child_cb(pid_t pid, int status, void *user);
+
+}  // namespace detail
+}  // namespace faro

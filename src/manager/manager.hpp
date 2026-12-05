@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,7 +13,7 @@
 
 namespace faro {
 
-enum class Stage { None = 0, Pre = 1, Main = 2 };
+enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4 };
 
 struct Unit {
     UnitFile file;
@@ -27,6 +28,8 @@ struct Unit {
     bool restart_after_stop = false;
     Stage stage = Stage::None;
     size_t step = 0;
+    pid_t main_pid = 0;
+    int main_status = 0;
 
     std::string log_path;
 };
@@ -37,6 +40,9 @@ public:
     ~Manager();
 
     bool load(std::string &err);
+    bool reload(std::string &err);
+    bool load_environment(const std::string &path, std::string &err);
+
     int index_of(const std::string &name) const;
     const std::vector<Unit> &units() const { return units_; }
 
@@ -44,6 +50,12 @@ public:
     int stop(const std::string &name, std::string &err);
     int restart_service(const std::string &name, std::string &err);
     int signal_unit(const std::string &name, int signo, std::string &err);
+    int add_dep(int idx, const std::string &kind, const std::string &dep, std::string &err);
+    int rm_dep(int idx, const std::string &kind, const std::string &dep, std::string &err);
+
+    void set_pinned(int idx, bool on);
+    void set_env(const std::string &name, const std::string &value);
+    void unset_env(const std::string &name);
 
     void shutdown();
     bool finished() const;
@@ -59,27 +71,33 @@ public:
     std::string status_json(int idx) const;
     std::string list_json() const;
 
-    void set_pinned(int idx, bool on);
-
-    void set_env(const std::string &name, const std::string &value);
-    void unset_env(const std::string &name);
-
     void note(const char *level, const std::string &msg);
 
 private:
+    struct ChildInfo {
+        int unit = -1;
+        Stage stage = Stage::None;
+    };
+
     void resolve_deps(std::string &err);
     int start_unit(int idx);
-    int spawn_stage(int idx);
+    void spawn_next(int idx);
+    void spawn_post(int idx);
+    int spawn_command(int idx, const std::vector<std::string> &cmd, Stage stage, pid_t *out);
+    void finalize_scripted(int idx);
     void stop_unit(int idx);
     void fail_start(int idx, const std::string &why);
     void arm_restart(int idx);
-    int find_by_pid(pid_t pid) const;
-    int kill_signal_of(const Unit &u) const;
+    void cancel_restart_timer(int idx);
+    void cancel_stop_timer(int idx);
+    int stop_signal_of(const Unit &u) const;
+    void release_stopped(int idx, int status);
 
     faro_loop *loop_;
     std::string units_dir_;
     std::string log_dir_;
     std::vector<Unit> units_;
+    std::map<pid_t, ChildInfo> children_;
     std::vector<std::pair<std::string, std::string>> env_;
     bool shutting_down_ = false;
 };

@@ -22,16 +22,17 @@ See `docs/SPEC.md` §4 for the directive table. In short: `Type=process`,
 `Type=scripted`/`oneshot`, `ExecStart`, `ExecStartPre`, `WorkingDirectory`,
 `User`, `Group`, `Environment`, `EnvironmentFile`, `Restart`, `RestartSec`,
 `restart-limit-count`, `RemainAfterExit`, `KillSignal`, `TimeoutStopSec`,
-`Requires`, `Wants`, `After`, `Description`.
+`ExecStartPost`, `stop-command`, `term-signal`, `restart-delay`,
+`Requires`, `Wants`, `After`, `Description`; plus `reload`, `add-dep`, `rm-dep`,
+manager environment file and `faro-ctl environment`.
 
 ## Recognised, arriving later
 
 | directive / feature | milestone |
 |---|---|
 | `enable` / `disable` / `boot.d` symlinks, `mask` to `/dev/null` | M2 |
-| `reload`, `add-dep`, `rm-dep`, `unload` | M2 |
-| `/etc/faro/environment`, `!clear` / `!unset` / `!import`, `faro-ctl environment` | M1 |
-| `ExecStartPost`, `stop-command`, `term-signal`, `restart-delay`, `failure-conditions`, `smooth-recovery` | M1 |
+| `unload` (drop a loaded unit without deleting the file) | M2 |
+| `failure-conditions`, `smooth-recovery`, `PIDFile` | M2 |
 | `Timer` units (`OnCalendar`, monotonic, `Persistent`, `RandomizedDelaySec`) | M4 |
 | `Socket` units (`ListenStream`, `Accept=`, FD passing, backpressure) | M5 |
 | cgroup placement `run-in-cgroup=` | M4 |

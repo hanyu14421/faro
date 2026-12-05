@@ -154,6 +154,11 @@ int main(int argc, char **argv)
         inner += ",\"" + extra_key + "\":" + faro::quote(extra_value) + "}";
         request = inner;
     }
+    if ((cmd == "add-dep" || cmd == "rm-dep") && !extra_key.empty()) {
+        request = "{\"req\":\"1\",\"cmd\":" + faro::quote(cmd) + ",\"name\":" +
+                  faro::quote(unit) + ",\"kind\":" + faro::quote(extra_key) +
+                  ",\"dep\":" + faro::quote(extra_value) + "}";
+    }
     if (cmd == "setenv" && !extra_key.empty()) {
         std::string inner = "{\"req\":\"1\",\"cmd\":\"setenv\",\"name\":" +
                             faro::quote(extra_key) + ",\"value\":" +
@@ -214,6 +219,17 @@ int main(int argc, char **argv)
             return 0;
         }
     }
+    if (cmd == "environment") {
+        if (f.count("ok") != 0 && f.at("ok") == "true") {
+            std::printf("pid1:      %s (%s)\n", get(f, "pid1").c_str(),
+                        get(f, "pid1_evidence").c_str());
+            std::printf("container: %s (%s)\n", get(f, "container").c_str(),
+                        get(f, "container_evidence").c_str());
+            std::printf("cgroup:    v%s (%s)\n", get(f, "cgroup").c_str(),
+                        get(f, "cgroup_evidence").c_str());
+            return 0;
+        }
+    }
     if (cmd == "version") {
         if (f.count("ok") != 0 && f.at("ok") == "true") {
             std::printf("faro %s (proto %s)\n", get(f, "version").c_str(),
@@ -229,5 +245,9 @@ int main(int argc, char **argv)
         }
     }
 
-    return report(f, 0);
+    if (f.count("ok") != 0 && f.at("ok") == "true") {
+        std::printf("%s: ok\n", cmd.c_str());
+        return 0;
+    }
+    return report(f, 1);
 }

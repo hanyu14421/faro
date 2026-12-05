@@ -20,8 +20,10 @@
 
 ## Size
 
-- 700 lines per file is a hard ceiling; if a file approaches it, split by
-  responsibility, not by convenience.
+- 700 lines per file is the target. Split by responsibility before crossing it.
+  A cohesive subsystem may exceed the target when splitting would scatter one
+  invariant across files; record why in the file and do not let it absorb
+  unrelated responsibilities. Reviews treat further growth as a split signal.
 - Functions should fit on a screen where practical; long argument lists are a
   smell, use a struct.
 
@@ -95,20 +97,14 @@ Headers remain usable outside Meson: `attrs.h` compiles as C18 with attributes
 off when no generated `faro_config.h` is on the include path, which is what the
 test harness and editors see.
 
-## C++ policy (C++17 base, C++23 only in tests)
+## C++ policy (C++17 base)
 
-- C++17 is the minimum for the model side *and* for the test framework and
-  test helpers. The runtime and all three binaries stay at C++17.
-- C++23 is allowed **only** in test code, only for features that measurably
-  improve the tests (e.g. `std::expected`, deducing `this`, `std::print`), and
-  only behind a compiler feature test. A C++17 path must remain:
-
-```meson
-cpp23 = cxx.has_argument('-std=c++23')
-if cpp23
-  test_cpp_args += ['-std=c++23']
-endif
-```
+- C++17 is the minimum and the shipping standard for the model side and all
+  three binaries. No shipped target uses C++23.
+- C++23 is allowed **only** in an external verification harness outside this
+  repository, only for features that measurably improve checking, and only
+  behind a compiler feature test. A C++17 path must remain. This repository
+  contains no tests, test framework or CI configuration.
 
 - The C core (`src/event`, `src/core`, `src/log`, `src/boot`) must not acquire
   a C++ runtime dependency. This is checked, not assumed:

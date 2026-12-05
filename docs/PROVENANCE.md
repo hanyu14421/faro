@@ -13,10 +13,10 @@ projects, whose source code was read for understanding only.
   No code copied. dinit's `dasynq` event library is intentionally not used;
   Faro's event loop is its own epoll/signalfd implementation.
 
-- **systemd** (LGPL-2.1-or-later) — reference for unit-file syntax, the
-  `check`/`fix` diagnostic style with stable codes, timer and socket unit
-  concepts (M4/M5), environment detection (PID 1 detection, container
-  detection order, cgroup version detection), and the shape of early boot.
+- **systemd** (LGPL-2.1-or-later) — reference for diagnostic style with
+  stable codes, calendar timer and socket unit semantics, environment
+  detection (PID 1 detection, container detection order, cgroup version
+  detection), and the shape of early boot. No systemd INI syntax is accepted.
   No code copied: LGPL code cannot be relicensed, and none was needed.
 
 - **OpenRC** — reference for early-boot practicalities only (verify `/proc`

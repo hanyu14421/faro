@@ -48,16 +48,24 @@ Error codes: `FARO.E.IPC.BAD_REQUEST`, `FARO.E.IPC.NOT_FOUND`,
 `FARO.E.IPC.PERMISSION`, `FARO.E.IPC.UNSUPPORTED`, `FARO.E.IPC.UNKNOWN_COMMAND`,
 `FARO.E.IPC.OPERATION` (the command was understood but failed).
 
-## Events (planned)
+## Events
 
-Async notifications will carry a monotonically increasing `seq` and a
-`generation` per unit so a client can drop stale state:
+`subscribe` turns one connection into a stream. The first reply acknowledges
+the subscription, then a snapshot of every unit is sent with `seq:0`, followed
+by changes:
 
 ```json
-{"seq":"42","event":"state","name":"web","generation":"7","state":"STARTED"}
+{"event":"unit","unit":"web.service","state":"STOPPED","seq":0}
+{"event":"unit","unit":"web.service","state":"STARTING","seq":7}
+{"event":"unit-removed","unit":"old.service","seq":9}
 ```
 
-M0 does not emit events; clients poll `status`.
+`seq` is manager-wide and monotonic; gaps only mean nothing changed for that
+slot. A client that sees `seq` move backwards must resubscribe. Delivery is
+best-effort with a 64 KiB per-connection buffer; a client that stops reading is
+dropped rather than allowed to stall the manager. Events are produced by
+diffing the unit table on every manager tick, so child exits, timers, sockets
+and control commands all appear without scattered emit calls.
 
 ## Commands
 
@@ -67,7 +75,7 @@ M0 does not emit events; clients poll `status`.
 | `version`, `help` | read | |
 | `status` | read | returns unit fields |
 | `subscribe` | stream mode: ack + snapshot + unit/unit-removed events |
-| `list` | read | returns `units` as space-separated names (M0) |
+| `list` | read | returns `units` as space-separated names |
 | `is-started`, `is-failed` | read | returns `value` as `"true"` / `"false"` |
 | `catlog` | read | returns `log` path |
 | `environment` | read | probe snapshot: `pid1`, `pid1_evidence`, `container`, `container_evidence`, `cgroup`, `cgroup_evidence` |

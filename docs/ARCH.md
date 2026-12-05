@@ -11,17 +11,23 @@
  src/manager/    manager_internal.hpp  translation-unit-private declarations
  src/manager/    control.{cpp,hpp}     Unix socket protocol
  src/manager/    report.cpp            status/list JSON, env, pin
+ src/manager/    mount.cpp             mount units, fstab import, local-fs graph
+ src/manager/    swap.cpp              swap units and fstab swap entries
+ src/manager/    device.{cpp,hpp}      UUID/LABEL/PARTUUID resolution
+ src/manager/    enable.cpp            boot.d, mask.d, enable/disable
+ src/manager/    events.cpp            subscribe snapshot and diff stream
+ src/manager/    notify.cpp            notify socket, MAINPID, watchdog
+ src/manager/    timer.{cpp,hpp}       timer unit arming
+ src/manager/    timer_calendar.cpp    OnCalendar subset
+ src/manager/    cgroup.cpp            leaf validation for placement
+ src/manager/    socket.cpp            socket binding, accept, fd passing
  src/unit/       unit.{cpp,hpp}        unit model and loader entry
  src/unit/       unit_lines.cpp        dinit flat-syntax line reader
- src/unit/       unit_apply.cpp        INI/dinit key application and validation
+ src/unit/       unit_apply.cpp        key application and validation
  src/unit/       unit_util.cpp         name/value and path helpers
+ src/unit/       ini.cpp               legacy INI reader
  src/boot/       early boot stages S0–S8 (PID 1 only)
  src/env/        host/container/cgroup detection
- src/manager/cgroup.cpp  leaf validation for placement
- src/manager/socket.cpp  socket binding, accept, fd passing
- src/manager/timer.cpp   timer unit arming
- src/manager/timer_calendar.cpp  OnCalendar subset
- src/unit/       INI reader, unit model, parser
  src/ipc/        flat-JSON encode/decode for the control protocol
  src/log/        text log writer
  src/core/       service state machine (C), spawn/signal (C)

@@ -422,6 +422,14 @@ void Control::handle_line(int fd, const std::string &line)
     if (cmd == "reload") {
         std::string err;
 
+        if (f.count("name") != 0) {
+            if (mgr_.reload_unit(f.at("name"), err) != 0) {
+                reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            } else {
+                reply_ok(fd, req);
+            }
+            return;
+        }
         if (!mgr_.reload(err)) {
             reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
         } else {

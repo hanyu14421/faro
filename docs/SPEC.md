@@ -38,8 +38,9 @@ Not supported, by decision: `notify`, `dbus`, `idle`, `forking` and any
 liveness probing beyond process exit. `bgprocess`/`PIDFile` are recognised
 directives but not implemented in M0.
 
-`ExecStartPre=` runs before the main command and must exit 0; it is not retried.
-`ExecStartPost=` is parsed but not executed in M0.
+`ExecStartPre=` runs before the main command and must exit 0; a failure does not
+repeat that command, but the whole start may be retried by `Restart=`.
+`ExecStartPost=` runs after the main command is spawned; a failure fails the start.
 
 ## 3. Dependencies and activation
 
@@ -96,12 +97,16 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 | `WorkingDirectory=` | supported |
 | `User=`, `Group=` | supported (name lookup, group list reset when dropping root) |
 | `Environment=`, `EnvironmentFile=` | supported |
-| `Restart=no\|on-failure\|always` | supported |
+| `Restart=no\|on-failure\|always\|on-success\|on-abnormal\|on-abort` | supported |
 | `RestartSec=` | supported |
+| `SuccessExitStatus=` | supported (numeric codes and signal names) |
+| `RestartPreventExitStatus=`, `RestartForceExitStatus=` | supported |
 | `restart-limit-count=` | dinit extension, supported |
 | `RemainAfterExit=` | supported for `scripted` |
-| `KillSignal=`, `TimeoutStopSec=` | supported |
+| `KillSignal=`, `TimeoutStopSec=`, `TimeoutStartSec=` | supported (`TimeoutStartSec=` kills a stuck `ExecStartPre`/main/`ExecStartPost` phase and marks the start failed) |
 | `stop-command=` | supported for `scripted` with `RemainAfterExit=` (replaces signalling) |
+| `ExecReload=` | supported; run by `faro-ctl reload UNIT` without changing state |
+| `UMask=`, `Nice=` | supported (applied in the child before exec) |
 | `term-signal=` | supported (stop signal, falls back to `KillSignal=` then `SIGTERM`) |
 | `restart-delay=` | supported (alias of `RestartSec=`) |
 | `failure-conditions=` | `none` / `process-stops` / `process-fails` (default), enforced |
@@ -135,6 +140,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SOCKET.USER` | error | `SocketUser=` cannot be resolved |
 | `FARO.E.SOCKET.GROUP` | error | `SocketGroup=` cannot be resolved |
 | `FARO.E.UNIT.CONDITION` | error | `failure-conditions=` not one of none/process-stops/process-fails |
+| `FARO.E.UNIT.NICE` | error | `Nice=` outside -20..19 |
 | `FARO.E.UNIT.MISSING_DEP` | error | dependency name not found |
 | `FARO.E.UNIT.CYCLE` | error | dependency cycle |
 | `FARO.E.UNIT.DUPLICATE` | error | two units with the same name |
@@ -359,7 +365,9 @@ dinit's three values:
 
 An operator-initiated stop (`stop`, `restart`, shutdown) is never a failure.
 Dependency failure propagation is unchanged: a failed `Requires` still fails
-its dependents. The flag feeds `Restart=on-failure` and `is-failed`.
+its dependents. The flag feeds `Restart=on-failure` and `is-failed`. A failed
+start (spawn error, failed `ExecStartPre`, `TimeoutStartSec=` expiry) is retried
+under the same restart policy and limit, not just a failed main process.
 
 ## 14. Event stream (`subscribe`)
 

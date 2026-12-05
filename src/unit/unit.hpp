@@ -20,7 +20,7 @@ struct Diag {
 };
 
 enum class SvcType { Process, Scripted };
-enum class RestartPolicy { No, OnFailure, Always };
+enum class RestartPolicy { No, OnFailure, Always, OnSuccess, OnAbnormal, OnAbort };
 enum class FailureConditions { None, ProcessStops, ProcessFails };
 enum class UnitKind { Service, Timer, Socket };
 
@@ -72,6 +72,7 @@ struct ServiceSpec {
     std::vector<std::string> exec_start_pre;
     std::vector<std::string> exec_start_post;
     std::vector<std::string> exec_stop;
+    std::vector<std::string> exec_reload;
     std::string working_dir;
     std::string user;
     std::string group;
@@ -87,11 +88,17 @@ struct ServiceSpec {
     int restart_sec = 1;
     int restart_limit = 5;
     bool remain_after_exit = false;
+    std::vector<std::string> success_exit_status;         // codes and signal names
+    std::vector<std::string> restart_prevent_exit_status; // suppress restart on match
+    std::vector<std::string> restart_force_exit_status;   // restart on match
 
     std::string kill_signal;
     std::string term_signal;
     FailureConditions failure_conditions = FailureConditions::ProcessFails;
     int stop_timeout_sec = 10;
+    int start_timeout_sec = 0;   // 0 = no timeout
+    int umask = -1;              // -1 = inherit
+    int nice = 999;              // 999 = inherit; setpriority(-20..19) otherwise
 
     std::string cgroup_path;
     std::string install_wanted_by;

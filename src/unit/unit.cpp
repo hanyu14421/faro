@@ -379,6 +379,8 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.spec.exec_start_pre = split_command(e.value);
             } else if (key == "ExecStartPost") {
                 uf.spec.exec_start_post = split_command(e.value);
+            } else if (key == "ExecReload") {
+                uf.spec.exec_reload = split_command(e.value);
             } else if (key == "WorkingDirectory") {
                 uf.spec.working_dir = e.value;
             } else if (key == "User") {
@@ -402,12 +404,30 @@ UnitFile parse_unit_file(const std::string &path)
                     uf.spec.restart = RestartPolicy::OnFailure;
                 } else if (e.value == "always" || e.value == "yes") {
                     uf.spec.restart = RestartPolicy::Always;
+                } else if (e.value == "on-success") {
+                    uf.spec.restart = RestartPolicy::OnSuccess;
+                } else if (e.value == "on-abnormal") {
+                    uf.spec.restart = RestartPolicy::OnAbnormal;
+                } else if (e.value == "on-abort") {
+                    uf.spec.restart = RestartPolicy::OnAbort;
                 } else {
                     add_diag(uf, Severity::Error, "FARO.E.UNIT.RESTART", e.line, key,
                              "unsupported Restart value: " + e.value);
                 }
             } else if (key == "RestartSec") {
                 uf.spec.restart_sec = parse_sec(e.value, uf.spec.restart_sec);
+            } else if (key == "SuccessExitStatus") {
+                for (const auto &n : split_list(e.value)) {
+                    uf.spec.success_exit_status.push_back(n);
+                }
+            } else if (key == "RestartPreventExitStatus") {
+                for (const auto &n : split_list(e.value)) {
+                    uf.spec.restart_prevent_exit_status.push_back(n);
+                }
+            } else if (key == "RestartForceExitStatus") {
+                for (const auto &n : split_list(e.value)) {
+                    uf.spec.restart_force_exit_status.push_back(n);
+                }
             } else if (key == "RemainAfterExit") {
                 uf.spec.remain_after_exit = (e.value == "yes" || e.value == "true");
             } else if (key == "KillSignal") {
@@ -431,12 +451,25 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.spec.restart_sec = parse_sec(e.value, uf.spec.restart_sec);
             } else if (key == "TimeoutStopSec") {
                 uf.spec.stop_timeout_sec = parse_sec(e.value, uf.spec.stop_timeout_sec);
+            } else if (key == "TimeoutStartSec") {
+                uf.spec.start_timeout_sec = parse_sec(e.value, uf.spec.start_timeout_sec);
+            } else if (key == "UMask") {
+                uf.spec.umask = static_cast<int>(std::strtol(e.value.c_str(), nullptr, 8));
+            } else if (key == "Nice") {
+                uf.spec.nice = parse_int(e.value, uf.spec.nice);
+                if (uf.spec.nice < -20 || uf.spec.nice > 19) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.NICE", e.line, key,
+                             "Nice= must be between -20 and 19");
+                    uf.spec.nice = 999;
+                }
             } else if (key == "restart-limit-count") {
                 uf.spec.restart_limit = parse_int(e.value, uf.spec.restart_limit);
             } else if (key == "run-in-cgroup") {
                 uf.spec.cgroup_path = e.value;
                 add_diag(uf, Severity::Info, "FARO.I.CGROUP.PLACEMENT", e.line, key,
                          "faro joins this existing leaf cgroup at start; it never creates or limits one");
+            } else if (key == "start-timeout") {
+                uf.spec.start_timeout_sec = parse_sec(e.value, uf.spec.start_timeout_sec);
             } else if (key == "PIDFile" || key == "smooth-recovery" ||
                        key == "stop-timeout") {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,

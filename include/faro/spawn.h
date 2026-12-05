@@ -20,6 +20,8 @@ struct faro_spawn_spec {
     char *const *envp;         /* NULL = inherit environ */
     int uid;                   /* -1 = unchanged */
     int gid;                   /* -1 = unchanged */
+    int umask_value;           /* -1 = unchanged */
+    int nice_value;            /* 999 = unchanged, otherwise -20..19 */
     /* Socket activation: fds are dup2'ed to 3.. and LISTEN_PID is set in the
      * child. The caller supplies LISTEN_FDS / LISTEN_FDNAMES. */
     int listen_fd_count;

@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -23,6 +25,12 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec)
     sigemptyset(&empty);
     (void)sigprocmask(SIG_SETMASK, &empty, NULL);
     (void)setpgid(0, 0);
+    if (spec->umask_value >= 0) {
+        (void)umask((mode_t)spec->umask_value);
+    }
+    if (spec->nice_value != 999) {
+        (void)setpriority(PRIO_PROCESS, 0, spec->nice_value);
+    }
 
     if (spec->log_path != NULL) {
         int fd = open(spec->log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);

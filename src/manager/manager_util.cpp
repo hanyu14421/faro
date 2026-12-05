@@ -39,8 +39,59 @@ bool success_status(int status)
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+bool status_list_match(const std::vector<std::string> &list, int status)
+{
+    for (const auto &item : list) {
+        long value = std::strtol(item.c_str(), nullptr, 10);
+
+        if (value > 0 || (item == "0" && value == 0)) {
+            if (WIFEXITED(status) && WEXITSTATUS(status) == static_cast<int>(value)) {
+                return true;
+            }
+            continue;
+        }
+        int sig = signal_number(item, 0);
+
+        if (sig != 0 && WIFSIGNALED(status) && WTERMSIG(status) == sig) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool restart_wanted(const ServiceSpec &spec, bool failed, int status)
+{
+    if (status_list_match(spec.restart_prevent_exit_status, status)) {
+        return false;
+    }
+    bool forced = status_list_match(spec.restart_force_exit_status, status);
+    bool base = false;
+
+    switch (spec.restart) {
+    case RestartPolicy::No:
+        return false;
+    case RestartPolicy::Always:
+        base = true;
+        break;
+    case RestartPolicy::OnFailure:
+        base = failed;
+        break;
+    case RestartPolicy::OnSuccess:
+        base = !failed;
+        break;
+    case RestartPolicy::OnAbort:
+    case RestartPolicy::OnAbnormal:
+        base = failed && WIFSIGNALED(status);
+        break;
+    }
+    return base || forced;
+}
+
 bool exit_is_failure(const ServiceSpec &spec, int status)
 {
+    if (status_list_match(spec.success_exit_status, status)) {
+        return false;
+    }
     switch (spec.failure_conditions) {
     case FailureConditions::None:
         return false;

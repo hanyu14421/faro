@@ -15,7 +15,7 @@
 
 namespace faro {
 
-enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4 };
+enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4, Reload = 5 };
 
 struct Unit {
     UnitFile file;
@@ -43,6 +43,7 @@ struct Unit {
     bool timer_target_was_active = false;
     int restart_timer = -1;
     int stop_timer = -1;
+    int start_timer = -1;
     int restart_count = 0;
     bool restart_after_stop = false;
     Stage stage = Stage::None;
@@ -106,6 +107,8 @@ public:
     void socket_watch(int idx);
     void socket_unwatch(int idx);
     void handle_stop_timer(int idx);
+    void handle_start_timer(int idx);
+    int reload_unit(const std::string &name, std::string &err);
 
     std::string status_json(int idx) const;
     std::string list_json() const;
@@ -126,6 +129,8 @@ private:
     int start_socket(int idx);
     void stop_socket(int idx);
     void stop_timer(int idx);
+    void arm_start_timer(int idx);
+    void cancel_start_timer(int idx);
     void arm_timer(int idx);
     void write_timer_state(int idx);
     void spawn_next(int idx);

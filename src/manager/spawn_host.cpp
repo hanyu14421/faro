@@ -40,6 +40,14 @@ void stop_timer_cb(void *user)
     delete t;
 }
 
+void start_timer_cb(void *user)
+{
+    detail::TimerTag *t = static_cast<detail::TimerTag *>(user);
+
+    t->mgr->handle_start_timer(t->idx);
+    delete t;
+}
+
 }  // namespace detail
 
 int Manager::stop_signal_of(const Unit &u) const
@@ -173,13 +181,21 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     sp.cgroup_path = cg.empty() ? nullptr : cg.c_str();
     sp.uid = uid;
     sp.gid = gid;
+    sp.umask_value = spec.umask;
+    sp.nice_value = spec.nice;
     sp.listen_fd_count = static_cast<int>(pass_fds.size());
     for (size_t i = 0; i < pass_fds.size() && i < 4; i++) {
         sp.listen_fds[i] = pass_fds[i];
     }
 
+    pid_t prev_pid = u.svc.pid;
     int rc = faro_spawn(&u.svc, &sp, &pid);
 
+    if (stage == Stage::Reload) {
+        // faro_spawn records the child pid in the service; an auxiliary reload
+        // command must not displace the running main process pid.
+        u.svc.pid = prev_pid;
+    }
     if (rc < 0) {
         fail_start(idx, "fork failed: " + std::string(std::strerror(-rc)));
         return rc;
@@ -246,6 +262,7 @@ void Manager::spawn_post(int idx)
 
     if (u.file.spec.exec_start_post.empty()) {
         u.stage = Stage::None;
+        cancel_start_timer(idx);
         if (u.svc.type == FARO_TYPE_SCRIPTED) {
             finalize_scripted(idx);
         }
@@ -275,8 +292,64 @@ int Manager::start_unit(int idx)
     u.svc.failed = 0;
     u.stage = Stage::Pre;
     u.step = 0;
+    arm_start_timer(idx);
     spawn_next(idx);
+    if (u.svc.state == FARO_STARTED) {
+        cancel_start_timer(idx);
+    }
     return (u.svc.state == FARO_STOPPED) ? -1 : 0;
+}
+
+void Manager::arm_start_timer(int idx)
+{
+    Unit &u = units_[idx];
+
+    if (u.file.spec.start_timeout_sec <= 0 || u.start_timer >= 0) {
+        return;
+    }
+    detail::TimerTag *tag = new detail::TimerTag{this, idx, false};
+    uint64_t timeout_ns =
+        static_cast<uint64_t>(u.file.spec.start_timeout_sec) * k_ns_per_sec;
+
+    u.start_timer = faro_loop_add_timer(loop_, faro_now_ns() + timeout_ns,
+                                        detail::start_timer_cb, tag);
+    if (u.start_timer < 0) {
+        delete tag;
+    }
+}
+
+void Manager::cancel_start_timer(int idx)
+{
+    Unit &u = units_[idx];
+
+    if (u.start_timer < 0) {
+        return;
+    }
+    detail::TimerTag *tag =
+        static_cast<detail::TimerTag *>(faro_loop_cancel_timer(loop_, u.start_timer));
+
+    delete tag;
+    u.start_timer = -1;
+}
+
+void Manager::handle_start_timer(int idx)
+{
+    if (idx < 0 || idx >= static_cast<int>(units_.size())) {
+        return;
+    }
+    Unit &u = units_[idx];
+
+    u.start_timer = -1;
+    if (u.svc.state != FARO_STARTING && !(u.svc.state == FARO_STARTED && u.stage == Stage::Post)) {
+        return;
+    }
+    if (u.main_pid > 0) {
+        (void)faro_signal_service(u.main_pid, SIGKILL);
+    }
+    if (u.svc.pid > 0) {
+        (void)faro_signal_service(u.svc.pid, SIGKILL);
+    }
+    fail_start(idx, "start timed out");
 }
 
 void Manager::finalize_scripted(int idx)
@@ -284,6 +357,7 @@ void Manager::finalize_scripted(int idx)
     Unit &u = units_[idx];
 
     u.stage = Stage::None;
+    cancel_start_timer(idx);
     u.svc.last_status = u.main_status;
     if (!detail::exit_is_failure(u.file.spec, u.main_status)) {
         u.svc.failed = 0;
@@ -311,13 +385,28 @@ void Manager::fail_start(int idx, const std::string &why)
 {
     Unit &u = units_[idx];
 
+    bool wanted = u.svc.target == FARO_STARTED;
+    bool retry = u.file.spec.restart == RestartPolicy::Always ||
+                 u.file.spec.restart == RestartPolicy::OnFailure ||
+                 u.file.spec.restart == RestartPolicy::OnAbnormal;
+
     u.svc.state = FARO_STOPPED;
     u.svc.failed = 1;
-    u.svc.target = FARO_STOPPED;
     u.stage = Stage::None;
     cancel_restart_timer(idx);
     cancel_stop_timer(idx);
+    cancel_start_timer(idx);
     note("ERR", "unit " + std::string(u.svc.name) + " failed to start: " + why);
+    if (wanted && retry && u.restart_count < u.file.spec.restart_limit) {
+        u.restart_count++;
+        u.svc.target = FARO_STARTED;
+        arm_restart(idx);
+    } else {
+        if (wanted && retry) {
+            note("ERR", "unit " + std::string(u.svc.name) + ": restart limit reached");
+        }
+        u.svc.target = FARO_STOPPED;
+    }
 }
 
 void Manager::cancel_restart_timer(int idx)
@@ -359,6 +448,35 @@ void Manager::arm_restart(int idx)
     }
 }
 
+int Manager::reload_unit(const std::string &name, std::string &err)
+{
+    int idx = index_of(name);
+
+    if (idx < 0) {
+        err = "unit not loaded: " + name;
+        return -1;
+    }
+    Unit &u = units_[idx];
+
+    if (u.file.kind != UnitKind::Service) {
+        err = name + " is not a service";
+        return -1;
+    }
+    if (u.file.spec.exec_reload.empty()) {
+        err = name + " has no ExecReload=";
+        return -1;
+    }
+    if (u.svc.state != FARO_STARTED) {
+        err = name + " is not running";
+        return -1;
+    }
+    if (spawn_command(idx, u.file.spec.exec_reload, Stage::Reload, nullptr) < 0) {
+        err = "cannot spawn ExecReload for " + name;
+        return -1;
+    }
+    return 0;
+}
+
 void Manager::handle_restart_timer(int idx)
 {
     if (idx < 0 || idx >= static_cast<int>(units_.size())) {
@@ -395,6 +513,7 @@ void Manager::release_stopped(int idx, int status)
     Unit &u = units_[idx];
 
     u.stage = Stage::None;
+    cancel_start_timer(idx);
     u.svc.state = FARO_STOPPED;
     u.svc.failed = 0;
     u.svc.last_status = status;
@@ -420,6 +539,7 @@ void Manager::stop_unit(int idx)
         stop_socket(idx);
         return;
     }
+    cancel_start_timer(idx);
     if (u.svc.state == FARO_STOPPED) {
         u.svc.target = FARO_STOPPED;
         return;
@@ -474,11 +594,26 @@ void Manager::handle_child(pid_t pid, int status)
         u.main_pid = 0;
     }
 
+    if (stage == Stage::Reload) {
+        if (!ok) {
+            note("ERR", "unit " + std::string(u.svc.name) + ": ExecReload failed");
+            u.svc.failed = 1;
+        }
+        return;
+    }
     if (stage == Stage::Stop) {
         release_stopped(idx, status);
         return;
     }
     if (u.svc.target == FARO_STOPPED && stage != Stage::Post) {
+        if (u.svc.state == FARO_STOPPED) {
+            // Already finalised (e.g. a start timeout or spawn failure). Reaping
+            // the killed child must not clear the recorded failure flag.
+            u.stage = Stage::None;
+            u.svc.pid = 0;
+            cancel_start_timer(idx);
+            return;
+        }
         release_stopped(idx, status);
         return;
     }
@@ -500,6 +635,7 @@ void Manager::handle_child(pid_t pid, int status)
             return;
         }
         u.stage = Stage::None;
+        cancel_start_timer(idx);
         if (u.svc.type == FARO_TYPE_SCRIPTED) {
             finalize_scripted(idx);
         }
@@ -521,8 +657,7 @@ void Manager::handle_child(pid_t pid, int status)
 
     faro_service_on_exit(&u.svc, status);
     u.svc.failed = detail::exit_is_failure(u.file.spec, status) ? 1 : 0;
-    bool want_restart = (u.file.spec.restart == RestartPolicy::Always) ||
-                        (u.file.spec.restart == RestartPolicy::OnFailure && u.svc.failed != 0);
+    bool want_restart = detail::restart_wanted(u.file.spec, u.svc.failed != 0, status);
 
     if (u.svc.target == FARO_STARTED && want_restart &&
         u.restart_count < u.file.spec.restart_limit) {

@@ -163,7 +163,7 @@ int main(int argc, char **argv)
         } else if (arg == "--help" || arg == "-h") {
             std::printf(
                 "usage: faro-ctl [--socket PATH] COMMAND [UNIT] [VALUE]\n"
-                "commands: start stop restart release pin unpin wake status is-started\n"
+                "commands: start stop restart release pin unpin wake status is-started reload\n"
                 "          is-failed list catlog signal setenv unsetenv shutdown version\n"
                 "          subscribe  (streams unit/manager events until EOF)\n");
             return 0;

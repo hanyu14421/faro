@@ -127,6 +127,36 @@ bool parse_object(std::string_view line, Fields &out)
             if (!read_string(line, i, value)) {
                 return false;
             }
+        } else if (line[i] == '[') {
+            size_t start = i;
+            int depth = 0;
+            bool in_str = false;
+
+            while (i < line.size()) {
+                char c = line[i];
+
+                if (in_str) {
+                    if (c == '\\') {
+                        i += 2;
+                        continue;
+                    }
+                    if (c == '"') {
+                        in_str = false;
+                    }
+                } else if (c == '"') {
+                    in_str = true;
+                } else if (c == '[') {
+                    depth++;
+                } else if (c == ']') {
+                    depth--;
+                    if (depth == 0) {
+                        i++;
+                        break;
+                    }
+                }
+                i++;
+            }
+            value.assign(line.substr(start, i - start));
         } else {
             size_t start = i;
             while (i < line.size() && line[i] != ',' && line[i] != '}') {

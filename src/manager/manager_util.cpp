@@ -39,6 +39,22 @@ bool success_status(int status)
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+bool exit_is_failure(const ServiceSpec &spec, int status)
+{
+    switch (spec.failure_conditions) {
+    case FailureConditions::None:
+        return false;
+    case FailureConditions::ProcessStops:
+        return true;
+    case FailureConditions::ProcessFails:
+        break;
+    }
+    if (success_status(status)) {
+        return false;
+    }
+    return !deliberate_signal(status);
+}
+
 bool deliberate_signal(int status)
 {
     if (!WIFSIGNALED(status)) {
@@ -46,7 +62,8 @@ bool deliberate_signal(int status)
     }
     int sig = WTERMSIG(status);
 
-    return sig == SIGTERM || sig == SIGKILL || sig == SIGINT || sig == SIGHUP;
+    return sig == SIGTERM || sig == SIGKILL || sig == SIGINT || sig == SIGHUP ||
+           sig == SIGUSR1 || sig == SIGUSR2;
 }
 
 void load_env_file(Manager &mgr, const std::string &path,

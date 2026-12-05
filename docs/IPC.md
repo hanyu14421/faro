@@ -66,6 +66,7 @@ M0 does not emit events; clients poll `status`.
 | `hello`, `ping` | read | handshake |
 | `version`, `help` | read | |
 | `status` | read | returns unit fields |
+| `subscribe` | stream mode: ack + snapshot + unit/unit-removed events |
 | `list` | read | returns `units` as space-separated names (M0) |
 | `is-started`, `is-failed` | read | returns `value` as `"true"` / `"false"` |
 | `catlog` | read | returns `log` path |

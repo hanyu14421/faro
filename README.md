@@ -25,6 +25,8 @@ M0 — the kernel of the supervisor is in place:
 - manager environment file with `!clear` / `!unset` / `!import`
 - `enable`/`disable` with `boot.d` links, `mask`/`unmask` (link to `/dev/null`),
   `unload`, `is-enabled`
+- `failure-conditions=none|process-stops|process-fails` (dinit semantics)
+- `subscribe`: line-JSON event stream with a snapshot and a monotonic `seq`
 - socket units: `ListenStream=`/`ListenDatagram=`/`ListenFIFO=`, `Accept=yes|no`,
   fd 3 + `LISTEN_FDS`/`LISTEN_PID` passing
 - timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and

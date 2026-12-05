@@ -72,6 +72,7 @@ cpp_core_sources = files(
   'src/manager/cgroup.cpp',
   'src/manager/timer.cpp',
   'src/manager/socket.cpp',
+  'src/manager/events.cpp',
   'src/manager/timer_calendar.cpp',
 )
 

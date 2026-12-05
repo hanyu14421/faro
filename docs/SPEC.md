@@ -104,7 +104,7 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 | `stop-command=` | supported for `scripted` with `RemainAfterExit=` (replaces signalling) |
 | `term-signal=` | supported (stop signal, falls back to `KillSignal=` then `SIGTERM`) |
 | `restart-delay=` | supported (alias of `RestartSec=`) |
-| `failure-conditions=` | parsed and recorded; enforcement lands in M2 |
+| `failure-conditions=` | `none` / `process-stops` / `process-fails` (default), enforced |
 | `PIDFile=`, `smooth-recovery=`, `stop-timeout=` | recognised, not implemented yet |
 | `run-in-cgroup=` | recognised; placement lands in M4 |
 
@@ -132,6 +132,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SOCKET.ACCEPT` | error | `Accept=yes` with multiple or non-stream listeners |
 | `FARO.E.SOCKET.EXEC` | error | `ExecStart=` inside a `.socket` |
 | `FARO.E.SOCKET.MANY` | error | more than 4 listen sockets in one unit |
+| `FARO.E.UNIT.CONDITION` | error | `failure-conditions=` not one of none/process-stops/process-fails |
 | `FARO.E.UNIT.MISSING_DEP` | error | dependency name not found |
 | `FARO.E.UNIT.CYCLE` | error | dependency cycle |
 | `FARO.E.UNIT.DUPLICATE` | error | two units with the same name |
@@ -289,7 +290,46 @@ Accept=no                       ; default
 - Socket units need the service to be loaded; starting without it logs an
   error and never spawns anything.
 
-## 13. M0 scope
+## 13. Failure conditions
+
+`failure-conditions=` decides when a stopped process counts as failed, using
+dinit's three values:
+
+| value | a stop counts as failure when |
+|---|---|
+| `none` | never |
+| `process-stops` | the main process stops for any reason, unless faro asked it to stop |
+| `process-fails` (default) | non-zero exit, or a signal other than HUP/INT/TERM/USR1/USR2/KILL |
+
+An operator-initiated stop (`stop`, `restart`, shutdown) is never a failure.
+Dependency failure propagation is unchanged: a failed `Requires` still fails
+its dependents. The flag feeds `Restart=on-failure` and `is-failed`.
+
+## 14. Event stream (`subscribe`)
+
+`subscribe` turns one control connection into a stream of line-JSON events; it
+is the only command whose reply is not a single object.
+
+```
+→ {"req":"1","cmd":"subscribe"}
+← {"req":"1","ok":"true","event":"subscribed","seq":0}
+← {"event":"unit","unit":"web.service","state":"STOPPED",...,"seq":0}   ×N  (snapshot)
+← {"event":"unit","unit":"web.service","state":"STARTING",...,"seq":7}  (changes)
+← {"event":"unit-removed","unit":"old.service","seq":9}                 (unload/reload)
+```
+
+- Snapshot first (`seq:0`) so a client can build state without polling.
+- `seq` is a manager-wide monotonic counter; gaps only mean "nothing changed
+  for that slot", never lost ordering. A client that sees `seq` go backwards
+  must resubscribe.
+- Delivery is best-effort with a 64 KiB per-connection buffer; a client that
+  stops reading is dropped rather than allowed to stall the manager.
+- Events are produced by diffing the unit table on every manager tick, so any
+  state source (child exit, timer, socket, control command) is covered without
+  scattering emit calls through the state machine.
+- `unsubscribe` does not exist: close the connection.
+
+## 15. M0 scope
 
 Implemented: parsing, four-state machine, activation, process/scripted,
 `ExecStartPre`/`ExecStartPost`, `stop-command`, `term-signal`, restart with
@@ -303,5 +343,5 @@ units (monotonic triggers + the OnCalendar subset below).
 
 Implemented additionally: socket units (socket activation, both modes).
 
-Deliberately deferred: `subscribe` event stream, `failure-conditions`
-enforcement.
+Deliberately deferred: nothing from the first-version scope; remaining gaps are
+listed in COMPAT.md.

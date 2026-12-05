@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 #include <utility>
@@ -71,7 +72,11 @@ public:
     int enabled_state(const std::string &name) const;
     bool start_boot(std::string &err);
 
+    using EventSink = std::function<void(const std::string &)>;
+
     void set_pinned(int idx, bool on);
+    void set_event_sink(EventSink sink);
+    std::string snapshot_events() const;
     void set_default_cgroup(const std::string &path);
     void set_env(const std::string &name, const std::string &value);
     void unset_env(const std::string &name);
@@ -102,6 +107,7 @@ private:
     };
 
     void resolve_deps(std::string &err);
+    void publish_events();
     int start_unit(int idx);
     int socket_owner_of(int service_idx) const;
     int start_timer(int idx);
@@ -133,6 +139,9 @@ private:
     std::vector<std::pair<std::string, std::string>> env_;
     std::string default_cgroup_;
     uint64_t boot_ns_ = 0;
+    EventSink event_sink_;
+    std::map<std::string, std::string> shadow_;
+    uint64_t event_seq_ = 0;
     bool shutting_down_ = false;
 };
 

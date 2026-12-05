@@ -540,6 +540,7 @@ bool Manager::finished() const
 void Manager::advance()
 {
     if (shutting_down_) {
+        publish_events();
         return;
     }
     for (int iter = 0; iter < 32; iter++) {
@@ -594,6 +595,7 @@ void Manager::advance()
         }
     }
     advance_sockets();
+    publish_events();
 }
 
 }  // namespace faro

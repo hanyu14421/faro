@@ -17,22 +17,30 @@ public:
 
     bool listen(std::string &err);
     void close_listener();
+    void publish(const std::string &line);
 
     static constexpr const char *k_proto = "1";
     static constexpr const char *k_caps =
         "ping,hello,version,help,status,list,is-started,is-failed,start,stop,"
         "restart,release,pin,unpin,wake,signal,catlog,setenv,unsetenv,shutdown,"
-        "environment,reload,add-dep,rm-dep";
+        "environment,reload,add-dep,rm-dep,subscribe";
 
 private:
     struct Conn {
         int fd = -1;
         std::string buf;
+        std::string outbuf;
         bool greeting = false;
+        bool subscriber = false;
+        unsigned events = FARO_EV_READ;
     };
 
     void accept_ready();
     void read_ready(int fd);
+    void conn_ready(int fd, unsigned events);
+    void flush_conn(Conn &c);
+    void set_interest(Conn &c, unsigned events);
+    void drop_fd(int fd);
     static void on_accept(int fd, unsigned events, void *user);
     static void on_conn(int fd, unsigned events, void *user);
     void handle_line(int fd, const std::string &line);

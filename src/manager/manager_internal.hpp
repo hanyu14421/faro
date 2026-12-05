@@ -21,6 +21,7 @@ struct TimerTag {
 int signal_number(const std::string &name, int fallback);
 bool success_status(int status);
 bool deliberate_signal(int status);
+bool exit_is_failure(const ServiceSpec &spec, int status);
 void load_env_file(Manager &mgr, const std::string &path,
                    std::vector<std::pair<std::string, std::string>> &into);
 std::vector<std::string> collect_units(const std::string &dir, std::error_code &ec);

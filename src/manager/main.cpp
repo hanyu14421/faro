@@ -193,6 +193,7 @@ int main(int argc, char **argv)
     }
     std::printf("faro: control socket %s (proto %s)\n", socket_path.c_str(),
                 faro::Control::k_proto);
+    mgr.set_event_sink([&control](const std::string &line) { control.publish(line); });
 
     if (recovery) {
         const char *shell = "/etc/faro/emergency-shell";

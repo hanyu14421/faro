@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -107,6 +108,39 @@ int report(faro::Fields &f, int ok_exit)
     return 1;
 }
 
+std::vector<std::string> array_items(const std::string &text)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    bool in_str = false;
+    bool escape = false;
+
+    for (char c : text) {
+        if (escape) {
+            cur.push_back(c);
+            escape = false;
+            continue;
+        }
+        if (in_str) {
+            if (c == '\\') {
+                escape = true;
+            } else if (c == '"') {
+                out.push_back(cur);
+                cur.clear();
+                in_str = false;
+            } else {
+                cur.push_back(c);
+            }
+            continue;
+        }
+        if (c == '"') {
+            in_str = true;
+            cur.clear();
+        }
+    }
+    return out;
+}
+
 std::string get(const faro::Fields &f, const char *key)
 {
     return (f.count(key) != 0) ? f.at(key) : std::string();
@@ -130,7 +164,8 @@ int main(int argc, char **argv)
             std::printf(
                 "usage: faro-ctl [--socket PATH] COMMAND [UNIT] [VALUE]\n"
                 "commands: start stop restart release pin unpin wake status is-started\n"
-                "          is-failed list catlog signal setenv unsetenv shutdown version\n");
+                "          is-failed list catlog signal setenv unsetenv shutdown version\n"
+                "          subscribe  (streams unit/manager events until EOF)\n");
             return 0;
         } else if (cmd.empty()) {
             cmd = arg;
@@ -167,6 +202,39 @@ int main(int argc, char **argv)
         request = inner;
     }
 
+    if (cmd == "subscribe") {
+        int fd = connect_socket();
+
+        if (fd < 0) {
+            return 1;
+        }
+        std::string line = request + "\n";
+
+        if (write(fd, line.data(), line.size()) != static_cast<ssize_t>(line.size())) {
+            (void)close(fd);
+            return 1;
+        }
+        std::string buf;
+        for (;;) {
+            char chunk[4096];
+            ssize_t n = read(fd, chunk, sizeof(chunk));
+
+            if (n <= 0) {
+                break;
+            }
+            buf.append(chunk, static_cast<size_t>(n));
+            size_t nl;
+
+            while ((nl = buf.find('\n')) != std::string::npos) {
+                std::printf("%s\n", buf.substr(0, nl).c_str());
+                std::fflush(stdout);
+                buf.erase(0, nl + 1);
+            }
+        }
+        (void)close(fd);
+        return 0;
+    }
+
     faro::Fields f;
     if (!query(request, f)) {
         return 1;
@@ -190,17 +258,8 @@ int main(int argc, char **argv)
     }
     if (cmd == "list") {
         if (f.count("ok") != 0 && f.at("ok") == "true") {
-            std::string all = get(f, "units");
-            size_t pos = 0;
-
-            while (pos < all.size()) {
-                size_t sp = all.find(' ', pos);
-
-                std::printf("%s\n", all.substr(pos, sp - pos).c_str());
-                if (sp == std::string::npos) {
-                    break;
-                }
-                pos = sp + 1;
+            for (const std::string &item : array_items(get(f, "units"))) {
+                std::printf("%s\n", item.c_str());
             }
             return 0;
         }

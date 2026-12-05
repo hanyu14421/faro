@@ -151,8 +151,96 @@ void Control::accept_ready()
 
 void Control::on_conn(int fd, unsigned events, void *user)
 {
-    (void)events;
-    static_cast<Control *>(user)->read_ready(fd);
+    static_cast<Control *>(user)->conn_ready(fd, events);
+}
+
+void Control::conn_ready(int fd, unsigned events)
+{
+    if ((events & FARO_EV_WRITE) != 0) {
+        for (auto &c : conns_) {
+            if (c.fd == fd) {
+                flush_conn(c);
+                break;
+            }
+        }
+    }
+    if ((events & (FARO_EV_READ | FARO_EV_HUP | FARO_EV_ERROR)) != 0) {
+        read_ready(fd);
+    }
+}
+
+void Control::set_interest(Conn &c, unsigned events)
+{
+    if (c.fd < 0 || c.events == events) {
+        return;
+    }
+    (void)faro_loop_del_fd(loop_, c.fd);
+    if (faro_loop_add_fd(loop_, c.fd, events, on_conn, this) < 0) {
+        c.fd = -1;
+        return;
+    }
+    c.events = events;
+}
+
+void Control::drop_fd(int fd)
+{
+    for (size_t i = 0; i < conns_.size(); i++) {
+        if (conns_[i].fd == fd) {
+            (void)faro_loop_del_fd(loop_, fd);
+            (void)close(fd);
+            conns_.erase(conns_.begin() + static_cast<long>(i));
+            return;
+        }
+    }
+}
+
+void Control::flush_conn(Conn &c)
+{
+    while (!c.outbuf.empty()) {
+        ssize_t n = send(c.fd, c.outbuf.data(), c.outbuf.size(), MSG_NOSIGNAL);
+
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            }
+            c.fd = -1;   /* dead peer; read_ready/drop path cleans it up */
+            return;
+        }
+        c.outbuf.erase(0, static_cast<size_t>(n));
+    }
+    if (c.outbuf.empty() && c.events != FARO_EV_READ) {
+        set_interest(c, FARO_EV_READ);
+    }
+}
+
+void Control::publish(const std::string &line)
+{
+    std::vector<int> dead;
+
+    for (auto &c : conns_) {
+        if (!c.subscriber || c.fd < 0) {
+            continue;
+        }
+        c.outbuf += line;
+        c.outbuf.push_back('\n');
+        if (c.outbuf.size() > 65536) {
+            dead.push_back(c.fd);
+            continue;
+        }
+        set_interest(c, FARO_EV_READ | FARO_EV_WRITE);
+        flush_conn(c);
+        if (c.fd < 0) {
+            dead.push_back(-1);
+        }
+    }
+    for (int fd : dead) {
+        if (fd >= 0) {
+            drop_fd(fd);
+        }
+    }
 }
 
 void Control::read_ready(int fd)
@@ -204,14 +292,7 @@ void Control::read_ready(int fd)
         }
     }
 drop:
-    for (size_t i = 0; i < conns_.size(); i++) {
-        if (conns_[i].fd == fd) {
-            (void)faro_loop_del_fd(loop_, fd);
-            (void)close(fd);
-            conns_.erase(conns_.begin() + static_cast<long>(i));
-            return;
-        }
-    }
+    drop_fd(fd);
 }
 
 bool Control::truthy(const std::string &value)
@@ -239,20 +320,33 @@ void Control::reply(int fd, const std::string &body)
     std::string out = body;
 
     out.push_back('\n');
-    const char *p = out.data();
-    size_t left = out.size();
-
-    while (left > 0) {
-        ssize_t n = send(fd, p, left, MSG_NOSIGNAL);
-
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return;
+    for (auto &c : conns_) {
+        if (c.fd != fd) {
+            continue;
         }
-        p += n;
-        left -= static_cast<size_t>(n);
+        size_t sent = 0;
+
+        while (sent < out.size()) {
+            ssize_t n = send(fd, out.data() + sent, out.size() - sent, MSG_NOSIGNAL);
+
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break;
+                }
+                c.fd = -1;
+                return;
+            }
+            sent += static_cast<size_t>(n);
+        }
+        if (sent < out.size()) {
+            c.outbuf += out.substr(sent);
+            set_interest(c, FARO_EV_READ | FARO_EV_WRITE);
+            flush_conn(c);
+        }
+        return;
     }
 }
 
@@ -362,6 +456,22 @@ void Control::handle_line(int fd, const std::string &line)
     if (cmd == "shutdown") {
         mgr_.shutdown();
         reply_ok(fd, req);
+        return;
+    }
+
+    if (cmd == "subscribe") {
+        for (auto &c : conns_) {
+            if (c.fd == fd) {
+                c.subscriber = true;
+                break;
+            }
+        }
+        reply(fd, "{\"req\":" + quote(req) + ",\"ok\":\"true\",\"event\":\"subscribed\",\"seq\":0}");
+        std::string snap = mgr_.snapshot_events();
+
+        if (!snap.empty()) {
+            publish(snap);   /* one line per unit, already newline-terminated */
+        }
         return;
     }
 

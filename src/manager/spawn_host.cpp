@@ -278,7 +278,7 @@ void Manager::finalize_scripted(int idx)
 
     u.stage = Stage::None;
     u.svc.last_status = u.main_status;
-    if (detail::success_status(u.main_status)) {
+    if (!detail::exit_is_failure(u.file.spec, u.main_status)) {
         u.svc.failed = 0;
         if (u.file.spec.remain_after_exit) {
             u.svc.state = FARO_STARTED;
@@ -290,7 +290,7 @@ void Manager::finalize_scripted(int idx)
         return;
     }
     u.svc.state = FARO_STOPPED;
-    if (detail::deliberate_signal(u.main_status)) {
+    if (!detail::exit_is_failure(u.file.spec, u.main_status)) {
         u.svc.failed = 0;
     } else {
         u.svc.failed = 1;
@@ -539,6 +539,7 @@ void Manager::handle_child(pid_t pid, int status)
     }
 
     faro_service_on_exit(&u.svc, status);
+    u.svc.failed = detail::exit_is_failure(u.file.spec, status) ? 1 : 0;
     bool want_restart = (u.file.spec.restart == RestartPolicy::Always) ||
                         (u.file.spec.restart == RestartPolicy::OnFailure && u.svc.failed != 0);
 

@@ -30,15 +30,15 @@ std::string Manager::status_json(int idx) const
 
 std::string Manager::list_json() const
 {
-    std::string out = "{\"units\":\"";
+    std::string out = "{\"units\":[";
 
     for (size_t i = 0; i < units_.size(); i++) {
         if (i > 0) {
-            out += " ";
+            out += ",";
         }
-        out += units_[i].key;
+        out += "\"" + units_[i].key + "\"";
     }
-    out += "\"}";
+    out += "]}";
     return out;
 }
 

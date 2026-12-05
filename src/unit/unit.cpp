@@ -357,9 +357,16 @@ UnitFile parse_unit_file(const std::string &path)
             } else if (key == "stop-command") {
                 uf.spec.exec_stop = split_command(e.value);
             } else if (key == "failure-conditions") {
-                uf.spec.failure_conditions = e.value;
-                add_diag(uf, Severity::Info, "FARO.I.UNIT.CONDITION", e.line, key,
-                         "failure-conditions is recorded and parsed, enforcement lands in M2");
+                if (e.value == "none") {
+                    uf.spec.failure_conditions = FailureConditions::None;
+                } else if (e.value == "process-stops") {
+                    uf.spec.failure_conditions = FailureConditions::ProcessStops;
+                } else if (e.value == "process-fails" || e.value.empty()) {
+                    uf.spec.failure_conditions = FailureConditions::ProcessFails;
+                } else {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.CONDITION", e.line, key,
+                             "failure-conditions expects none, process-stops or process-fails: " + e.value);
+                }
             } else if (key == "restart-delay") {
                 uf.spec.restart_sec = parse_sec(e.value, uf.spec.restart_sec);
             } else if (key == "TimeoutStopSec") {

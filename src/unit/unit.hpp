@@ -21,6 +21,7 @@ struct Diag {
 
 enum class SvcType { Process, Scripted };
 enum class RestartPolicy { No, OnFailure, Always };
+enum class FailureConditions { None, ProcessStops, ProcessFails };
 enum class UnitKind { Service, Timer, Socket };
 
 struct TimerSpec {
@@ -73,7 +74,7 @@ struct ServiceSpec {
 
     std::string kill_signal;
     std::string term_signal;
-    std::string failure_conditions;
+    FailureConditions failure_conditions = FailureConditions::ProcessFails;
     int stop_timeout_sec = 10;
 
     std::string cgroup_path;

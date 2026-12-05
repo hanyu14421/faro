@@ -1088,6 +1088,12 @@ void Manager::stop_unit(int idx)
 
 void Manager::handle_child(pid_t pid, int status)
 {
+    for (size_t i = 0; i < units_.size(); i++) {
+        if (units_[i].mount_pid == pid && units_[i].mount_orphan) {
+            cleanup_mount_orphan(static_cast<int>(i));
+            return;
+        }
+    }
     auto it = children_.find(pid);
 
     if (it == children_.end()) {

@@ -205,13 +205,17 @@ dependency on its nearest parent mount (systemd does the same), so
 
 `mount(2)` runs in a forked helper, so a slow NFS or FUSE mount does not
 block the manager loop. The parent waits on a status pipe; `STARTED` is
-published only when the helper reports success.
+published only when the helper reports success. A helper killed on timeout is
+still reaped: if the uninterruptible `mount(2)` completed late, the mount is
+unmounted in the reap callback instead of being forgotten. Mount paths are
+canonicalised (`//`, `.` and `..`) before matching and before `umount2`.
 
 Mount unmount failures are not converted into `STOPPED`: if `umount2`
 returns `EBUSY`, the unit stays `STARTED` with `failed = 1`, keeping its
 dependents alive. During shutdown a busy mount is retried with
-`MNT_DETACH`; if that also fails, the failure is recorded and the mount is
-not reported as stopped.
+`MNT_DETACH`; if that also fails during shutdown, the unit is marked
+`STOPPED` with `failed = 1` and left for the kernel reboot to clean up. This
+is an explicit emergency-shutdown policy, not a clean unmount.
 
 ### Swap keys
 
@@ -225,7 +229,9 @@ A swap unit uses `type = swap`; the file suffix `.swap` also selects it.
 
 `swapon(2)`/`swapoff(2)` are used directly; `/proc/swaps` is checked so a
 second start is idempotent. fstab entries with `swap` in the filesystem field
-become `<escaped-what>.swap`; `noauto` is respected.
+become `<escaped-what>.swap`; `noauto` is respected. A swap file path also
+gets an implicit hard dependency on the deepest mount unit containing it,
+because the filesystem must be mounted before `swapon` can open the file.
 
 ### Timer keys
 

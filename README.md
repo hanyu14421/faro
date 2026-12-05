@@ -39,7 +39,8 @@ M0 — the kernel of the supervisor is in place:
   mounts run in a child helper with a timeout, and shutdown stops dependents
   before unmounting
 - swap units: `type = swap` with `what`/`options` (`pri`, `discard`), also
-  generated from fstab swap entries; `swapon(2)`/`swapoff(2)` without external tools
+  generated from fstab swap entries; swap files automatically require their
+  containing mount, and `swapon(2)`/`swapoff(2)` run without external tools
 - timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and
   `faro-on-calendar` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
 - early boot S0–S8 as PID 1 (proc/sys/dev/run, root-rw, machine-id, random-seed,

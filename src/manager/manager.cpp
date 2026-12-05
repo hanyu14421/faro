@@ -416,8 +416,10 @@ bool Manager::load_environment(const std::string &path, std::string &err)
 void Manager::resolve_deps(std::string &err)
 {
     (void)err;
+    canonicalize_unit_paths();
     link_mount_parents();
     link_service_mounts_for();
+    link_swap_file_mounts();
     for (size_t i = 0; i < units_.size(); i++) {
         Unit &u = units_[i];
 
@@ -708,6 +710,14 @@ void Manager::advance_shutdown()
             }
             running = true;
             if (u.svc.target == FARO_STOPPED) {
+                /* A failed unmount from a normal stop leaves STARTED with
+                 * target STOPPED.  Entering shutdown must retry it, otherwise
+                 * it is never scheduled again and finished() never returns. */
+                if (u.svc.failed != 0 &&
+                    (u.file.kind == UnitKind::Mount || u.file.kind == UnitKind::Swap)) {
+                    stop_unit(static_cast<int>(i));
+                    progress = true;
+                }
                 continue;
             }
             bool needed = false;

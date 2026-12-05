@@ -351,6 +351,11 @@ int Manager::start_mount(int idx)
     if (u.svc.state != FARO_STOPPED) {
         return 0;
     }
+    if (u.mount_pid > 0 || u.mount_orphan) {
+        note("WARN", "unit " + std::string(u.svc.name) +
+                         ": previous mount helper is still being reaped");
+        return -1;
+    }
     u.svc.state = FARO_STARTING;
     u.svc.target = FARO_STARTED;
     u.svc.failed = 0;
@@ -435,8 +440,10 @@ void Manager::cancel_mount_helper(int idx)
         u.mount_timer = -1;
     }
     if (u.mount_pid > 0) {
+        /* SIGKILL does not abort an uninterruptible mount(2).  Keep the pid
+         * and reopen cleanup when the child is finally reaped. */
         (void)kill(u.mount_pid, SIGKILL);
-        u.mount_pid = 0;
+        u.mount_orphan = true;
     }
 }
 
@@ -464,11 +471,11 @@ void Manager::handle_mount_result(uint64_t unit_id, int rc)
     }
     if (rc == 0) {
         if (u.svc.target == FARO_STOPPED) {
-            int flags = u.file.mount.lazy ? MNT_DETACH : 0;
-
-            (void)umount2(u.file.mount.where.c_str(), flags);
-            u.svc.state = FARO_STOPPED;
-            release_dependencies(idx);
+            /* The mount succeeded after stop was requested.  Reuse the normal
+             * stop path so umount2 failures are not hidden. */
+            u.svc.state = FARO_STARTED;
+            u.svc.failed = 0;
+            stop_mount(idx);
             return;
         }
         u.svc.state = FARO_STARTED;
@@ -488,17 +495,53 @@ void Manager::handle_mount_timeout(uint64_t unit_id)
     }
     Unit &u = units_[idx];
 
-    u.mount_timer = -1;
-    if (u.mount_fd >= 0) {
-        (void)faro_loop_del_fd(loop_, u.mount_fd);
-        close(u.mount_fd);
-        u.mount_fd = -1;
+    /* Keep the helper pid: after SIGKILL it may still return from mount(2)
+     * and leave a mounted filesystem behind.  cleanup_mount_orphan() will
+     * unmount it when the child is reaped. */
+    cancel_mount_helper(idx);
+    u.svc.state = FARO_STOPPED;
+    u.svc.failed = 1;
+    u.svc.target = FARO_STOPPED;
+    u.svc.last_status = 1;
+    note("ERR", "unit " + std::string(u.svc.name) + " mount timed out");
+}
+
+void Manager::cleanup_mount_orphan(int idx)
+{
+    Unit &u = units_[idx];
+
+    u.mount_pid = 0;
+    if (!u.mount_orphan) {
+        return;
     }
-    if (u.mount_pid > 0) {
-        (void)kill(u.mount_pid, SIGKILL);
-        u.mount_pid = 0;
+    u.mount_orphan = false;
+    if (is_mount_point(u.file.mount.where)) {
+        int flags = u.file.mount.lazy ? MNT_DETACH : 0;
+        int rc = umount2(u.file.mount.where.c_str(), flags);
+
+        if (rc != 0) {
+            rc = errno;
+            if (rc == EINVAL) {
+                rc = 0;
+            } else if (shutting_down_ && rc == EBUSY &&
+                       umount2(u.file.mount.where.c_str(), MNT_DETACH) == 0) {
+                rc = 0;
+            }
+        }
+        if (rc != 0) {
+            note("ERR", "late mount " + std::string(u.svc.name) +
+                            " could not be removed: " + std::strerror(rc));
+            u.svc.state = FARO_STARTED;
+            u.svc.failed = 1;
+            u.svc.target = FARO_STOPPED;
+            return;
+        }
+        note("INFO", "late mount " + std::string(u.svc.name) + " removed");
     }
-    fail_start(idx, "mount timed out");
+    if (u.svc.state != FARO_STOPPED) {
+        u.svc.state = FARO_STOPPED;
+    }
+    release_dependencies(idx);
 }
 
 void Manager::stop_mount(int idx)
@@ -513,7 +556,11 @@ void Manager::stop_mount(int idx)
         return;
     }
     if (u.svc.state == FARO_STARTING) {
-        cancel_mount_helper(idx);
+        if (u.mount_pid > 0) {
+            cancel_mount_helper(idx);
+            u.svc.state = FARO_STOPPING;
+            return;
+        }
         u.svc.state = FARO_STOPPED;
         u.svc.failed = 0;
         release_dependencies(idx);
@@ -551,9 +598,23 @@ void Manager::stop_mount(int idx)
         if (rc != 0) {
             note("ERR", "umount " + std::string(u.svc.name) + " failed: " +
                             std::strerror(rc));
-            /* Keep STARTED (and therefore keep dependents alive) rather than
-             * pretending the filesystem disappeared.  target stays STOPPED so
-             * a retry is possible; failed records the kernel failure. */
+            if (shutting_down_) {
+                /* Explicit shutdown policy: after a normal unmount and a lazy
+                 * detach both fail, keep the kernel object but do not wedge
+                 * PID 1 forever.  The final reboot unmounts the namespace; the
+                 * unit is marked failed so this is not reported as clean. */
+                note("ERR", "unit " + std::string(u.svc.name) +
+                                ": leaving mount for kernel shutdown");
+                u.svc.state = FARO_STOPPED;
+                u.svc.failed = 1;
+                u.svc.last_status = 1;
+                release_dependencies(idx);
+                return;
+            }
+            /* Normal stop: keep STARTED (and therefore keep dependents alive)
+             * rather than pretending the filesystem disappeared.  target stays
+             * STOPPED so a retry is possible; failed records the kernel
+             * failure. */
             u.svc.state = FARO_STARTED;
             u.svc.failed = 1;
             u.svc.last_status = 1;
@@ -571,15 +632,47 @@ namespace {
 
 std::string normalized_mount_path(const std::string &path)
 {
-    std::string p = path;
+    std::vector<std::string> parts;
+    std::string cur;
 
-    while (p.size() > 1 && p.back() == '/') {
-        p.pop_back();
+    for (size_t i = 0; i <= path.size(); i++) {
+        if (i == path.size() || path[i] == '/') {
+            if (!cur.empty()) {
+                if (cur == "..") {
+                    if (!parts.empty()) {
+                        parts.pop_back();
+                    }
+                } else if (cur != ".") {
+                    parts.push_back(cur);
+                }
+                cur.clear();
+            }
+            continue;
+        }
+        cur.push_back(path[i]);
     }
-    return p;
+    std::string out;
+
+    for (const std::string &part : parts) {
+        out.push_back('/');
+        out += part;
+    }
+    return out.empty() ? "/" : out;
 }
 
 }  // namespace
+
+void Manager::canonicalize_unit_paths()
+{
+    for (Unit &u : units_) {
+        if (u.file.kind == UnitKind::Mount && !u.file.mount.where.empty()) {
+            u.file.mount.where = normalized_mount_path(u.file.mount.where);
+        } else if (u.file.kind == UnitKind::Swap && !u.file.swap.what.empty() &&
+                   u.file.swap.what[0] == '/') {
+            u.file.swap.what = normalized_mount_path(u.file.swap.what);
+        }
+    }
+}
 
 /* A mount target nested below another mount point needs its parent mounted
  * first.  systemd adds this implicit Requires/After between mount units; do
@@ -678,6 +771,57 @@ void Manager::link_service_mounts_for()
     }
 }
 
+/* A swap file lives inside a filesystem, so its mount unit must come first.
+ * Block devices (/dev/...) and UUID=/LABEL= references do not need this. */
+void Manager::link_swap_file_mounts()
+{
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
+        if (u.file.kind != UnitKind::Swap) {
+            continue;
+        }
+        const std::string &what = u.file.swap.what;
+
+        if (what.empty() || what[0] != '/' || what.compare(0, 5, "/dev/") == 0) {
+            continue;
+        }
+        std::string path = normalized_mount_path(what);
+        int best = -1;
+        size_t best_len = 0;
+
+        for (size_t j = 0; j < units_.size(); j++) {
+            if (static_cast<int>(j) == static_cast<int>(i) ||
+                units_[j].file.kind != UnitKind::Mount) {
+                continue;
+            }
+            std::string where = normalized_mount_path(units_[j].file.mount.where);
+
+            if (where == "/" || path.compare(0, where.size(), where) != 0 ||
+                (path.size() > where.size() && path[where.size()] != '/')) {
+                continue;
+            }
+            if (where.size() > best_len) {
+                best_len = where.size();
+                best = static_cast<int>(j);
+            }
+        }
+        if (best < 0) {
+            if (!fstab_path_.empty()) {
+                note("WARN", "swap " + std::string(u.svc.name) +
+                                 ": no mount unit for swap file " + what);
+            }
+            continue;
+        }
+        std::string dep = units_[static_cast<size_t>(best)].key;
+
+        if (std::find(u.file.spec.requires_names.begin(), u.file.spec.requires_names.end(),
+                      dep) == u.file.spec.requires_names.end()) {
+            u.file.spec.requires_names.push_back(dep);
+        }
+    }
+}
+
 bool Manager::load_fstab(const std::string &path, std::string &err)
 {
     std::ifstream in(path);
@@ -709,6 +853,13 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         std::string where = decode_fstab_field(f[1]);
         std::string fstype = decode_fstab_field(f[2]);
         std::string options = decode_fstab_field(f[3]);
+
+        if (!what.empty() && what[0] == '/') {
+            what = normalized_mount_path(what);
+        }
+        if (!where.empty()) {
+            where = normalized_mount_path(where);
+        }
 
         if (fstype == "swap") {
             if (what.empty()) {

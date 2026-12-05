@@ -50,6 +50,7 @@ struct Unit {
     int bg_poll_timer = -1;
     int mount_fd = -1;       // status pipe for an in-flight mount helper
     pid_t mount_pid = 0;     // helper child performing mount(2)
+    bool mount_orphan = false;  // helper was killed; reap and clean up late mount
     int mount_timer = -1;
     bool smooth_restarting = false;
     int notify_fd = -1;
@@ -167,6 +168,7 @@ private:
     int start_socket(int idx);
     int start_mount(int idx);
     void stop_mount(int idx);
+    void cleanup_mount_orphan(int idx);
     int start_swap(int idx);
     void stop_swap(int idx);
     void stop_socket(int idx);
@@ -192,8 +194,10 @@ private:
     void release_stopped(int idx, int status);
     void release_dependencies(int idx);
     bool has_active_dependent(int idx) const;
+    void canonicalize_unit_paths();
     void link_mount_parents();
     void link_service_mounts_for();
+    void link_swap_file_mounts();
     void cancel_mount_helper(int idx);
     std::string boot_link(const std::string &unit_file_name) const;
     std::string mask_link(const std::string &unit_file_name) const;

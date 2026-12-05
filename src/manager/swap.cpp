@@ -134,6 +134,15 @@ void Manager::stop_swap(int idx)
         int rc = errno;
 
         note("ERR", "swapoff " + std::string(u.svc.name) + " failed: " + std::strerror(rc));
+        if (shutting_down_) {
+            note("ERR", "unit " + std::string(u.svc.name) +
+                            ": leaving swap for kernel shutdown");
+            u.svc.state = FARO_STOPPED;
+            u.svc.failed = 1;
+            u.svc.last_status = 1;
+            release_dependencies(idx);
+            return;
+        }
         /* Keep the unit active: the swap area is still in use. */
         u.svc.state = FARO_STARTED;
         u.svc.failed = 1;

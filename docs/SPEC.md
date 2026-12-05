@@ -210,6 +210,11 @@ absolute mount point becomes `<escaped-path>.mount`; `noauto` entries are
 loaded but not started. The fstab is imported again after `reload`.
 Generated names use systemd-style escaping (`/mnt/data` → `mnt-data.mount`).
 
+The generated `local-fs.target` and `faro-boot.target` are not backed by
+unit files.  Their dependency lists are kept as unit names, not raw indices,
+and are preserved across `reload`, so a reload does not silently drop the
+boot barrier or the mounts already attached to it.
+
 Local entries start with the boot transaction. Entries with `_netdev` or a
 network filesystem type (`nfs`, `nfs4`, `cifs`, `smbfs`, `9p`, ...) are held
 until `network.target` or `network-online.target` reaches `STARTED`; without

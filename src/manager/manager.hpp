@@ -65,6 +65,7 @@ struct Unit {
     bool triggered = false;
     bool auto_pulled = false;  // activated only because another unit depends on it
     bool gate_wants = false;   // do not pull wants until reqs/milestones are STARTED
+    bool generated = false;    // in-memory unit rebuilt from fstab/boot graph
     Stage stage = Stage::None;
     size_t step = 0;
     pid_t main_pid = 0;

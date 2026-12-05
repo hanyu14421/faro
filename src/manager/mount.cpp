@@ -1069,6 +1069,7 @@ bool Manager::load_fstab(const std::string &path, std::string &err)
         units_.push_back(std::move(u));
     }
     resolve_deps(err);
+    ensure_local_fs_target();
     return true;
 }
 
@@ -1088,6 +1089,7 @@ int Manager::ensure_local_fs_target()
         u.file.kind = UnitKind::Target;
         u.file.path = fstab_path_;
         u.file.spec.description = "generated from fstab";
+        u.generated = true;
         u.log_path = log_dir_ + "/local-fs.target.log";
         faro_service_init(&u.svc, "local-fs.target", FARO_TYPE_PROCESS);
         units_.push_back(std::move(u));
@@ -1121,6 +1123,14 @@ int Manager::ensure_local_fs_target()
         if (!in_wants) {
             target.wants.push_back(static_cast<int>(i));
         }
+        std::string mkey = u.key;
+        bool nw = false;
+        for (const auto &n : target.file.spec.wants_names) {
+            if (n == mkey) { nw = true; break; }
+        }
+        if (!nw) {
+            target.file.spec.wants_names.push_back(mkey);
+        }
         if (u.file.mount.critical) {
             bool in_ms = false;
             for (int dep : target.milestones) {
@@ -1131,6 +1141,13 @@ int Manager::ensure_local_fs_target()
             }
             if (!in_ms) {
                 target.milestones.push_back(static_cast<int>(i));
+            }
+            bool nm = false;
+            for (const auto &n : target.file.spec.milestones_names) {
+                if (n == mkey) { nm = true; break; }
+            }
+            if (!nm) {
+                target.file.spec.milestones_names.push_back(mkey);
             }
         }
         for (int dep : early) {
@@ -1143,6 +1160,14 @@ int Manager::ensure_local_fs_target()
             }
             if (!in_after) {
                 u.after.push_back(dep);
+            }
+            std::string ekey = units_[static_cast<size_t>(dep)].svc.name;
+            bool na = false;
+            for (const auto &n : u.file.spec.after_names) {
+                if (n == ekey) { na = true; break; }
+            }
+            if (!na) {
+                u.file.spec.after_names.push_back(ekey);
             }
         }
     }

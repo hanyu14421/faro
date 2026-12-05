@@ -265,6 +265,7 @@ int Manager::ensure_boot_target(const std::vector<std::string> &names, int local
         u.file.kind = UnitKind::Target;
         u.file.path = units_dir_ + "/boot.d";
         u.file.spec.description = "generated boot gate";
+        u.generated = true;
         u.log_path = log_dir_ + "/faro-boot.target.log";
         faro_service_init(&u.svc, "faro-boot.target", FARO_TYPE_PROCESS);
         units_.push_back(std::move(u));
@@ -273,8 +274,22 @@ int Manager::ensure_boot_target(const std::vector<std::string> &names, int local
 
     Unit &gate = units_[static_cast<size_t>(idx)];
     gate.gate_wants = true;
-    if (local_fs >= 0 && std::find(gate.reqs.begin(), gate.reqs.end(), local_fs) == gate.reqs.end()) {
-        gate.reqs.push_back(local_fs);
+    if (local_fs >= 0) {
+        if (std::find(gate.reqs.begin(), gate.reqs.end(), local_fs) == gate.reqs.end()) {
+            gate.reqs.push_back(local_fs);
+        }
+        const std::string local_key = units_[static_cast<size_t>(local_fs)].key;
+        bool lr = false;
+
+        for (const auto &n : gate.file.spec.requires_names) {
+            if (n == local_key) {
+                lr = true;
+                break;
+            }
+        }
+        if (!lr) {
+            gate.file.spec.requires_names.push_back(local_key);
+        }
     }
     for (const auto &name : names) {
         int unit = index_of(name);
@@ -290,6 +305,18 @@ int Manager::ensure_boot_target(const std::vector<std::string> &names, int local
         }
         if (std::find(gate.wants.begin(), gate.wants.end(), unit) == gate.wants.end()) {
             gate.wants.push_back(unit);
+        }
+        const std::string wkey = units_[static_cast<size_t>(unit)].key;
+        bool wn = false;
+
+        for (const auto &n : gate.file.spec.wants_names) {
+            if (n == wkey) {
+                wn = true;
+                break;
+            }
+        }
+        if (!wn) {
+            gate.file.spec.wants_names.push_back(wkey);
         }
     }
     return idx;

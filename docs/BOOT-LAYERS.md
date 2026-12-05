@@ -99,7 +99,9 @@ Per-mount policy, defaulting to the fstab intent:
   failure fails the target. A generated `faro-boot.target` requires
   `local-fs.target` and pulls the boot.d wants only after it succeeds, so
   failed critical mounts leave boot services unstarted. Other mount failures
-  are recorded but do not block the target.
+  are recorded but do not block the target. Both generated targets keep
+  their dependency names across `reload`, so their graph does not disappear
+  when the units directory is re-read.
 - A boot.d device manager that fstab needs sets `faro-before-local-fs = yes`;
   it starts before the barrier and local mounts wait for it, so the barrier
   does not deadlock on `/dev/disk/by-*` links.

@@ -188,7 +188,9 @@ touches a sandbox directive.
   collapsed so the child never sees two PATH entries.
 - `$VAR` and `${VAR}` are expanded in every `Exec*` argument after the
   service environment is assembled; `$$` is a literal dollar. Unknown names
-  expand to empty. `Environment=` and environment-file values are taken literally.
+  expand to empty. The dinit-style forms `${VAR:-word}`, `${VAR-word}`,
+  `${VAR:+word}` and `${VAR+word}` are supported (word is literal, not
+  re-expanded). `Environment=` and environment-file values are taken literally.
 - `PATH` defaults to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
   when the manager or unit does not provide one. Command lookup uses the
   service's own final `PATH`, not the manager's inherited environment, so

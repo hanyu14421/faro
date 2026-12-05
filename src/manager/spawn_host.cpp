@@ -32,6 +32,9 @@ std::string env_get(const std::vector<std::pair<std::string, std::string>> &env,
     return std::string();
 }
 
+bool has_env(const std::vector<std::pair<std::string, std::string>> &env,
+             const std::string &name);
+
 std::string expand_vars(const std::string &in,
                         const std::vector<std::pair<std::string, std::string>> &env)
 {
@@ -56,13 +59,58 @@ std::string expand_vars(const std::string &in,
                 i++;
                 continue;
             }
-            std::string name = in.substr(i + 2, close - i - 2);
-            out += env_get(env, name);
+            std::string expr = in.substr(i + 2, close - i - 2);
+            size_t p = 0;
+
+            while (p < expr.size() &&
+                   (std::isalnum(static_cast<unsigned char>(expr[p])) || expr[p] == '_')) {
+                p++;
+            }
+            std::string name = expr.substr(0, p);
+            std::string word;
+            enum { Plain, Unset, UnsetOrEmpty, Set, SetNonEmpty } mode = Plain;
+
+            if (p < expr.size()) {
+                if (expr[p] == ':' && p + 1 < expr.size() &&
+                    (expr[p + 1] == '-' || expr[p + 1] == '+')) {
+                    mode = expr[p + 1] == '-' ? UnsetOrEmpty : SetNonEmpty;
+                    word = expr.substr(p + 2);
+                } else if (expr[p] == '-' || expr[p] == '+') {
+                    mode = expr[p] == '-' ? Unset : Set;
+                    word = expr.substr(p + 1);
+                }
+            }
+            bool set = has_env(env, name);
+            bool nonempty = set && !env_get(env, name).empty();
+
+            switch (mode) {
+            case Unset:
+                out += set ? env_get(env, name) : word;
+                break;
+            case UnsetOrEmpty:
+                out += nonempty ? env_get(env, name) : word;
+                break;
+            case Set:
+                out += set ? word : "";
+                break;
+            case SetNonEmpty:
+                out += nonempty ? word : "";
+                break;
+            case Plain:
+            default:
+                out += env_get(env, name);
+                break;
+            }
             i = close + 1;
             continue;
         }
         size_t start = i + 1;
 
+        if (start < in.size() && in[start] == '1') {
+            /* dinit's $1 is the service argument; faro has no arguments yet. */
+            i = start + 1;
+            continue;
+        }
         if (start < in.size() &&
             (std::isalpha(static_cast<unsigned char>(in[start])) || in[start] == '_')) {
             size_t end = start + 1;

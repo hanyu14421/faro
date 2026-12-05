@@ -25,6 +25,8 @@ M0 — the kernel of the supervisor is in place:
 - manager environment file with `!clear` / `!unset` / `!import`
 - `enable`/`disable` with `boot.d` links, `mask`/`unmask` (link to `/dev/null`),
   `unload`, `is-enabled`
+- socket units: `ListenStream=`/`ListenDatagram=`/`ListenFIFO=`, `Accept=yes|no`,
+  fd 3 + `LISTEN_FDS`/`LISTEN_PID` passing
 - timer units: `OnBootSec=`, `OnActiveSec=`, `OnUnitInactiveSec=`, and
   `OnCalendar=` for minutely/hourly/daily/weekly/monthly/yearly or `HH:MM`
 - early boot S0–S8 as PID 1 (proc/sys/dev/run, root-rw, machine-id, random-seed,

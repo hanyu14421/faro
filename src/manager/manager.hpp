@@ -9,6 +9,7 @@
 
 #include "faro/loop.h"
 #include "faro/service.h"
+#include "manager/socket_tag.hpp"
 #include "unit/unit.hpp"
 
 namespace faro {
@@ -23,6 +24,12 @@ struct Unit {
     std::vector<int> wants;
     std::vector<int> after;
 
+    std::vector<int> socket_fds;
+    std::vector<std::string> socket_paths;   // unix sockets we created
+    std::vector<SocketTag *> socket_tags;
+    bool socket_watching = false;
+    bool socket_spawn_pending = false;
+    int socket_conn_fd = -1;
     int timer_id = -1;
     uint64_t timer_last_ns = 0;
     int restart_timer = -1;
@@ -79,6 +86,8 @@ public:
 
     void handle_restart_timer(int idx);
     void handle_timer_unit(int idx);
+    void socket_event(int idx);
+    void advance_sockets();
     void handle_stop_timer(int idx);
 
     std::string status_json(int idx) const;
@@ -94,7 +103,10 @@ private:
 
     void resolve_deps(std::string &err);
     int start_unit(int idx);
+    int socket_owner_of(int service_idx) const;
     int start_timer(int idx);
+    int start_socket(int idx);
+    void stop_socket(int idx);
     void stop_timer(int idx);
     void arm_timer(int idx);
     void spawn_next(int idx);

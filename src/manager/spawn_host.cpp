@@ -70,6 +70,26 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     }
     argv.push_back(nullptr);
 
+    std::vector<int> pass_fds;
+    std::string pass_names;
+
+    if (stage == Stage::Main) {
+        int si = socket_owner_of(idx);
+
+        if (si >= 0) {
+            Unit &su = units_[si];
+
+            pass_names = su.file.name;
+            if (su.file.socket.accept) {
+                if (su.socket_spawn_pending && su.socket_conn_fd >= 0) {
+                    pass_fds.push_back(su.socket_conn_fd);
+                }
+            } else {
+                pass_fds = su.socket_fds;
+            }
+        }
+    }
+
     std::vector<std::pair<std::string, std::string>> env_pairs = env_;
     for (const auto &kv : spec.env) {
         env_pairs.push_back(kv);
@@ -77,6 +97,18 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     for (const auto &f : spec.env_files) {
         detail::load_env_file(*this, f, env_pairs);
     }
+    if (!pass_fds.empty()) {
+        env_pairs.erase(std::remove_if(env_pairs.begin(), env_pairs.end(),
+                                       [](const std::pair<std::string, std::string> &kv) {
+                                           return kv.first == "LISTEN_FDS" ||
+                                                  kv.first == "LISTEN_FDNAMES" ||
+                                                  kv.first == "LISTEN_PID";
+                                       }),
+                        env_pairs.end());
+        env_pairs.emplace_back("LISTEN_FDS", std::to_string(pass_fds.size()));
+        env_pairs.emplace_back("LISTEN_FDNAMES", pass_names);
+    }
+
     std::vector<std::string> env_store;
     std::vector<char *> envp;
     for (auto &kv : env_pairs) {
@@ -134,12 +166,29 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     sp.cgroup_path = cg.empty() ? nullptr : cg.c_str();
     sp.uid = uid;
     sp.gid = gid;
+    sp.listen_fd_count = static_cast<int>(pass_fds.size());
+    for (size_t i = 0; i < pass_fds.size() && i < 4; i++) {
+        sp.listen_fds[i] = pass_fds[i];
+    }
 
     int rc = faro_spawn(&u.svc, &sp, &pid);
 
     if (rc < 0) {
         fail_start(idx, "fork failed: " + std::string(std::strerror(-rc)));
         return rc;
+    }
+    if (stage == Stage::Main && !pass_fds.empty()) {
+        int si = socket_owner_of(idx);
+
+        if (si >= 0) {
+            Unit &su = units_[si];
+
+            if (su.file.socket.accept && su.socket_conn_fd >= 0) {
+                (void)close(su.socket_conn_fd);
+                su.socket_conn_fd = -1;
+                su.socket_spawn_pending = false;
+            }
+        }
     }
     children_[pid] = ChildInfo{idx, stage};
     if (stage == Stage::Main) {
@@ -206,6 +255,9 @@ int Manager::start_unit(int idx)
 
     if (u.file.kind == UnitKind::Timer) {
         return start_timer(idx);
+    }
+    if (u.file.kind == UnitKind::Socket) {
+        return start_socket(idx);
     }
     if (u.svc.state != FARO_STOPPED) {
         return 0;
@@ -381,6 +433,10 @@ void Manager::stop_unit(int idx)
 
     if (u.file.kind == UnitKind::Timer) {
         stop_timer(idx);
+        return;
+    }
+    if (u.file.kind == UnitKind::Socket) {
+        stop_socket(idx);
         return;
     }
     if (u.svc.state == FARO_STOPPED) {

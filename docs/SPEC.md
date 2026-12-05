@@ -128,6 +128,10 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.TIMER.EMPTY` | error | timer without any trigger |
 | `FARO.E.TIMER.EXEC` | error | `ExecStart=` inside a `.timer` |
 | `FARO.E.TIMER.CALENDAR` | error | `OnCalendar=` outside the supported subset |
+| `FARO.E.SOCKET.EMPTY` | error | socket without any `Listen` directive |
+| `FARO.E.SOCKET.ACCEPT` | error | `Accept=yes` with multiple or non-stream listeners |
+| `FARO.E.SOCKET.EXEC` | error | `ExecStart=` inside a `.socket` |
+| `FARO.E.SOCKET.MANY` | error | more than 4 listen sockets in one unit |
 | `FARO.E.UNIT.MISSING_DEP` | error | dependency name not found |
 | `FARO.E.UNIT.CYCLE` | error | dependency cycle |
 | `FARO.E.UNIT.DUPLICATE` | error | two units with the same name |
@@ -248,7 +252,44 @@ OnCalendar=daily             ; repeating calendar expression
   service and a timer may share a base name; `start backup` resolves to the
   service, `start backup.timer` to the timer.
 
-## 12. M0 scope
+## 12. Socket units
+
+A `.socket` unit owns listening fds while it is `STARTED`; the service it
+activates receives them as fd 3.. in the systemd socket-activation protocol
+(`LISTEN_FDS`, `LISTEN_PID`, `LISTEN_FDNAMES`).
+
+```ini
+[Socket]
+ListenStream=/run/web.sock      ; unix stream
+ListenStream=127.0.0.1:8080     ; or [::1]:8080, or just 8080 (0.0.0.0)
+ListenDatagram=/run/dgram.sock  ; unix datagram, or host:port for UDP
+ListenFIFO=/run/pipe            ; mkfifo + O_RDWR
+Service=web.service             ; default: same base name
+SocketMode=0660                 ; mode for created unix sockets/FIFO
+ListenBacklog=64
+Accept=no                       ; default
+```
+
+- `Accept=no`: the socket unit keeps the listening fd and watches it; on the
+  first connection it starts the service, which takes over `accept()`. The
+  parent never reads from the socket. Re-triggering only happens when the
+  service is `STOPPED`.
+- `Accept=yes`: exactly one stream listener. The manager accepts the
+  connection itself, starts the service with the **connected** fd, and stops
+  watching until that service exits; further connections wait in the kernel
+  backlog. One connection is handled at a time by design — that is the whole
+  point of inetd style, without spawning parallel instances behind the
+  operator's back.
+- Up to 4 listeners per unit (fd 3,4,5,6). All are opened before the unit is
+  considered started; any bind failure rolls back and leaves `failed=1`.
+- Unix socket paths are unlinked before bind (stale-socket recovery) and
+  again when the socket unit stops.
+- No `ListenNetlink`, `BindIPv6Only`, `ReusePort`, `FileDescriptorName`:
+  unknown keys warn, never silently change behaviour.
+- Socket units need the service to be loaded; starting without it logs an
+  error and never spawns anything.
+
+## 13. M0 scope
 
 Implemented: parsing, four-state machine, activation, process/scripted,
 `ExecStartPre`/`ExecStartPost`, `stop-command`, `term-signal`, restart with
@@ -260,5 +301,7 @@ manager environment file, host/container probe, text logs, checker.
 Implemented additionally: cgroup placement, early boot stages S0–S8, timer
 units (monotonic triggers + the OnCalendar subset below).
 
-Deliberately deferred: socket units, `subscribe` event stream,
-`failure-conditions` enforcement.
+Implemented additionally: socket units (socket activation, both modes).
+
+Deliberately deferred: `subscribe` event stream, `failure-conditions`
+enforcement.

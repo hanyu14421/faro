@@ -64,6 +64,7 @@ cpp_core_sources = files(
   'src/ipc/json.cpp',
   'src/manager/cgroup.cpp',
   'src/manager/timer.cpp',
+  'src/manager/socket.cpp',
   'src/manager/timer_calendar.cpp',
 )
 

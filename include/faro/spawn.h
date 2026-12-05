@@ -20,6 +20,10 @@ struct faro_spawn_spec {
     char *const *envp;         /* NULL = inherit environ */
     int uid;                   /* -1 = unchanged */
     int gid;                   /* -1 = unchanged */
+    /* Socket activation: fds are dup2'ed to 3.. and LISTEN_PID is set in the
+     * child. The caller supplies LISTEN_FDS / LISTEN_FDNAMES. */
+    int listen_fd_count;
+    int listen_fds[4];
 };
 
 /* Forks and execs the service. The child gets its own process group, resets

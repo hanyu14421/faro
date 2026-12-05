@@ -21,7 +21,7 @@ struct Diag {
 
 enum class SvcType { Process, Scripted };
 enum class RestartPolicy { No, OnFailure, Always };
-enum class UnitKind { Service, Timer };
+enum class UnitKind { Service, Timer, Socket };
 
 struct TimerSpec {
     double on_boot_sec = -1;          // seconds since manager start, one-shot
@@ -29,6 +29,21 @@ struct TimerSpec {
     double on_unit_inactive_sec = -1; // repeating interval
     std::vector<std::string> on_calendar;
     std::string unit;                 // target service, default "<base>.service"
+};
+
+enum class ListenKind { Stream, Datagram, Fifo };
+
+struct SocketListen {
+    ListenKind kind = ListenKind::Stream;
+    std::string address;  // "/path", "host:port", "port"
+};
+
+struct SocketSpec {
+    std::vector<SocketListen> listen;
+    bool accept = false;
+    std::string service;   // default "<base>.service"
+    std::string socket_mode = "0666";
+    int backlog = 64;
 };
 
 struct ServiceSpec {
@@ -71,6 +86,7 @@ struct UnitFile {
     std::string path;
     ServiceSpec spec;
     TimerSpec timer;
+    SocketSpec socket;
     std::vector<Diag> diags;
 
     bool ok() const;

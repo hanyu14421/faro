@@ -173,12 +173,28 @@ bool ends_with(const std::string &s, const char *suffix)
 
 const char *kind_name(UnitKind kind)
 {
-    return (kind == UnitKind::Timer) ? "timer" : "service";
+    switch (kind) {
+    case UnitKind::Timer:
+        return "timer";
+    case UnitKind::Socket:
+        return "socket";
+    case UnitKind::Service:
+        break;
+    }
+    return "service";
 }
 
 const char *kind_suffix(UnitKind kind)
 {
-    return (kind == UnitKind::Timer) ? ".timer" : ".service";
+    switch (kind) {
+    case UnitKind::Timer:
+        return ".timer";
+    case UnitKind::Socket:
+        return ".socket";
+    case UnitKind::Service:
+        break;
+    }
+    return ".service";
 }
 
 bool UnitFile::ok() const
@@ -241,8 +257,7 @@ UnitFile parse_unit_file(const std::string &path)
     if (ends_with(base_name(path), ".timer")) {
         uf.kind = UnitKind::Timer;
     } else if (ends_with(base_name(path), ".socket")) {
-        add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", 0, "",
-                 ".socket units are not implemented (planned for M5)");
+        uf.kind = UnitKind::Socket;
     }
 
     if (!in) {
@@ -401,8 +416,36 @@ UnitFile parse_unit_file(const std::string &path)
         }
 
         if (sec == "Socket") {
+            if (uf.kind != UnitKind::Socket) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
+                         "[Socket] is only valid in a .socket unit");
+            } else if (key == "ListenStream") {
+                uf.socket.listen.push_back({ListenKind::Stream, e.value});
+            } else if (key == "ListenDatagram") {
+                uf.socket.listen.push_back({ListenKind::Datagram, e.value});
+            } else if (key == "ListenFIFO") {
+                uf.socket.listen.push_back({ListenKind::Fifo, e.value});
+            } else if (key == "Accept") {
+                uf.socket.accept = (e.value == "yes" || e.value == "true");
+            } else if (key == "Service") {
+                uf.socket.service = strip_unit_suffix(e.value);
+            } else if (key == "SocketMode") {
+                uf.socket.socket_mode = e.value;
+            } else if (key == "ListenBacklog") {
+                uf.socket.backlog = parse_int(e.value, uf.socket.backlog);
+            } else if (key == "PassCredentials") {
+                add_diag(uf, Severity::Warning, "FARO.W.SOCKET.PASS", e.line, key,
+                         "PassCredentials= is not implemented; SO_PEERCRED is always readable");
+            } else {
+                add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
+                         "unknown or unimplemented [Socket] directive");
+            }
+            continue;
+        }
+
+        if (uf.kind == UnitKind::Socket && sec == "Service") {
             add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
-                     "socket units are not implemented (planned for M5)");
+                     "[Service] is not valid in a .socket unit");
             continue;
         }
 
@@ -429,6 +472,34 @@ UnitFile parse_unit_file(const std::string &path)
         if (!uf.spec.exec_start.empty()) {
             add_diag(uf, Severity::Error, "FARO.E.TIMER.EXEC", 0, "ExecStart",
                      "ExecStart= is not valid in a .timer unit; put it in the service");
+        }
+    } else if (uf.kind == UnitKind::Socket) {
+        if (uf.socket.listen.size() > 4) {
+            add_diag(uf, Severity::Error, "FARO.E.SOCKET.MANY", 0, "",
+                     "at most 4 listen sockets per unit are supported");
+        }
+        if (uf.socket.listen.empty()) {
+            add_diag(uf, Severity::Error, "FARO.E.SOCKET.EMPTY", 0, "",
+                     "socket needs at least one ListenStream=/ListenDatagram=/ListenFIFO=");
+        }
+        if (uf.socket.service.empty()) {
+            uf.socket.service = uf.name;
+        }
+        if (uf.socket.accept) {
+            if (uf.socket.listen.size() != 1) {
+                add_diag(uf, Severity::Error, "FARO.E.SOCKET.ACCEPT", 0, "Accept",
+                         "Accept=yes requires exactly one Listen directive");
+            }
+            for (const auto &l : uf.socket.listen) {
+                if (l.kind != ListenKind::Stream) {
+                    add_diag(uf, Severity::Error, "FARO.E.SOCKET.ACCEPT", 0, "Accept",
+                             "Accept=yes is only defined for stream sockets");
+                }
+            }
+        }
+        if (!uf.spec.exec_start.empty()) {
+            add_diag(uf, Severity::Error, "FARO.E.SOCKET.EXEC", 0, "ExecStart",
+                     "ExecStart= is not valid in a .socket unit; put it in the service");
         }
     } else if (uf.spec.exec_start.empty()) {
         add_diag(uf, Severity::Error, "FARO.E.UNIT.EXEC", 0, "ExecStart",

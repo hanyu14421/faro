@@ -7,6 +7,7 @@
 #include <grp.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -75,7 +76,33 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec)
     {
         char *const *argv = spec->argv;
         char *const *envp = (spec->envp != NULL) ? spec->envp : environ;
+        char *env_buf[258];
+        char listen_pid[64];
+        int env_n = 0;
 
+        for (int i = 0; i < spec->listen_fd_count; i++) {
+            int target = 3 + i;
+
+            if (spec->listen_fds[i] < 0) {
+                _exit(126);
+            }
+            if (spec->listen_fds[i] != target) {
+                if (dup2(spec->listen_fds[i], target) < 0) {
+                    _exit(126);
+                }
+                (void)close(spec->listen_fds[i]);
+            }
+        }
+        if (spec->listen_fd_count > 0) {
+            while (envp[env_n] != NULL && env_n < 255) {
+                env_buf[env_n] = envp[env_n];
+                env_n++;
+            }
+            (void)snprintf(listen_pid, sizeof(listen_pid), "LISTEN_PID=%ld", (long)getpid());
+            env_buf[env_n++] = listen_pid;
+            env_buf[env_n] = NULL;
+            envp = env_buf;
+        }
         if (strchr(argv[0], '/') != NULL) {
             execve(argv[0], argv, envp);
         } else {

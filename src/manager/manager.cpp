@@ -73,9 +73,11 @@ int Manager::index_of(const std::string &name) const
     }
     std::string norm = strip_unit_suffix(name);
     bool want_timer = name.size() > 6 && name.compare(name.size() - 6, 6, ".timer") == 0;
+    bool want_socket = name.size() > 7 && name.compare(name.size() - 7, 7, ".socket") == 0;
     bool want_service = name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0;
     int service = -1;
     int timer = -1;
+    int sock = -1;
 
     for (size_t i = 0; i < units_.size(); i++) {
         if (units_[i].file.name != norm) {
@@ -88,6 +90,13 @@ int Manager::index_of(const std::string &name) const
             if (timer < 0) {
                 timer = static_cast<int>(i);
             }
+        } else if (units_[i].file.kind == UnitKind::Socket) {
+            if (want_socket) {
+                return static_cast<int>(i);
+            }
+            if (sock < 0) {
+                sock = static_cast<int>(i);
+            }
         } else if (service < 0) {
             service = static_cast<int>(i);
         }
@@ -97,6 +106,9 @@ int Manager::index_of(const std::string &name) const
     }
     if (service >= 0) {
         return service;
+    }
+    if (sock >= 0) {
+        return sock;
     }
     return timer;
 }
@@ -581,6 +593,7 @@ void Manager::advance()
             break;
         }
     }
+    advance_sockets();
 }
 
 }  // namespace faro

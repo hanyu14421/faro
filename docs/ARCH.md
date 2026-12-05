@@ -14,6 +14,9 @@
  src/boot/       early boot stages S0–S8 (PID 1 only)
  src/env/        host/container/cgroup detection
  src/manager/cgroup.cpp  leaf validation for placement
+ src/manager/socket.cpp  socket binding, accept, fd passing
+ src/manager/timer.cpp   timer unit arming
+ src/manager/timer_calendar.cpp  OnCalendar subset
  src/unit/       INI reader, unit model, parser
  src/ipc/        flat-JSON encode/decode for the control protocol
  src/log/        text log writer

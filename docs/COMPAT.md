@@ -25,7 +25,8 @@ See `docs/SPEC.md` §4 for the directive table. In short: `Type=process`,
 `ExecStartPost`, `stop-command`, `term-signal`, `restart-delay`,
 `Requires`, `Wants`, `After`, `Description`; plus `reload`, `add-dep`, `rm-dep`,
 `enable`/`disable` (`boot.d`), `mask`/`unmask` (`mask.d` → `/dev/null`),
-`unload`, timer units (`OnBootSec=`/`OnActiveSec=`/`OnUnitInactiveSec=` and the
+`unload`, socket units (activation with `Accept=no|yes`, fd passing),
+timer units (`OnBootSec=`/`OnActiveSec=`/`OnUnitInactiveSec=` and the
 calendar subset), early boot stages (PID 1 only), cgroup placement (`run-in-cgroup=` / `--cgroup-path`, join-only),
 manager environment file and `faro-ctl environment`.
 

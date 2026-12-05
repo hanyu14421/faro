@@ -79,9 +79,11 @@ bool restart_wanted(const ServiceSpec &spec, bool failed, int status)
     case RestartPolicy::OnSuccess:
         base = !failed;
         break;
-    case RestartPolicy::OnAbort:
     case RestartPolicy::OnAbnormal:
         base = failed && WIFSIGNALED(status);
+        break;
+    case RestartPolicy::OnAbort:
+        base = failed && WIFSIGNALED(status) && WCOREDUMP(status);
         break;
     }
     return base || forced;

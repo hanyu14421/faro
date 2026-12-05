@@ -34,7 +34,7 @@ struct TimerSpec {
     double on_unit_inactive_sec = -1; // repeating interval after the target stops
     std::vector<std::string> on_calendar;
     std::string unit;                 // target service, default "<base>.service"
-    double accuracy_sec = 0.0;        // fire up to this early (0 = exact)
+    double accuracy_sec = 0.0;        // may fire this late, never early (0 = exact)
     double randomized_sec = 0.0;      // uniform delay after the nominal time
     bool remain_after_elapse = true; // stay active once the last trigger fired
     bool persistent = false;          // catch up missed OnCalendar events
@@ -74,6 +74,7 @@ struct ServiceSpec {
     std::vector<std::string> exec_start_pre;
     std::vector<std::string> exec_start_post;
     std::vector<std::string> exec_stop;
+    std::vector<std::string> exec_stop_post;
     std::vector<std::string> exec_reload;
     std::string working_dir;
     std::string user;
@@ -85,10 +86,13 @@ struct ServiceSpec {
     std::vector<std::string> requires_names;
     std::vector<std::string> wants_names;
     std::vector<std::string> after_names;
+    std::vector<std::string> before_names;
 
     RestartPolicy restart = RestartPolicy::No;
     int restart_sec = 1;
     int restart_limit = 5;
+    double start_limit_interval_sec = 0.0;  // 0 = lifetime limit (legacy)
+    int start_limit_burst = 0;              // 0 = use restart_limit
     bool remain_after_exit = false;
     bool smooth_recovery = false;
     NotifyAccess notify_access = NotifyAccess::Main;

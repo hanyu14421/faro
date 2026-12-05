@@ -361,6 +361,29 @@ void Manager::resolve_deps(std::string &err)
         resolve(u.file.spec.wants_names, u.wants);
         resolve(u.file.spec.after_names, u.after);
     }
+
+    /* Before= is the reverse of After=: no start dependency, only ordering. */
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
+        for (const std::string &n : u.file.spec.before_names) {
+            int idx = index_of(n);
+
+            if (idx < 0) {
+                note("WARN", "unit " + u.key + ": Before= target not found: " + n);
+                continue;
+            }
+            if (idx == static_cast<int>(i)) {
+                continue;
+            }
+            Unit &target = units_[static_cast<size_t>(idx)];
+
+            if (std::find(target.after.begin(), target.after.end(), static_cast<int>(i)) ==
+                target.after.end()) {
+                target.after.push_back(static_cast<int>(i));
+            }
+        }
+    }
 }
 
 void Manager::on_sigchld()
@@ -389,8 +412,9 @@ int Manager::start(const std::string &name, std::string &err)
     u.svc.target = FARO_STARTED;
     u.svc.failed = 0;
     u.restart_count = 0;
+    u.start_times.clear();
     advance();
-    if (u.svc.state == FARO_STOPPED) {
+    if (u.svc.failed != 0) {
         err = "unit did not start: " + name;
         return -1;
     }
@@ -578,6 +602,17 @@ void Manager::advance()
 
                 if (d.svc.state == FARO_STOPPED && d.svc.failed == 0) {
                     d.svc.target = FARO_STARTED;
+                }
+            }
+            for (int dep : u.after) {
+                Unit &d = units_[static_cast<size_t>(dep)];
+
+                /* Ordering only: wait for an activation already in progress,
+                 * but do not pull in an inactive unit (that is Requires/Wants). */
+                if (d.svc.state == FARO_STARTING ||
+                    (d.svc.state == FARO_STOPPED && d.svc.target == FARO_STARTED)) {
+                    blocked = true;
+                    break;
                 }
             }
             if (broken) {

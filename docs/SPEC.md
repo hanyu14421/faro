@@ -48,7 +48,8 @@ Three relationship kinds, all names normalised by dropping `.service`:
 
 - `Requires=` — hard. If a required unit cannot start, the dependent fails.
 - `Wants=` — soft. The dependent starts the wanted unit but does not fail with it.
-- `After=` — ordering only, never activation.
+- `After=` — ordering only, never activation: a unit waits while an ordered dependency is still activating, but an inactive unit is not pulled in.
+- `Before=` — the reverse ordering; it is resolved into `After=` on the target at load time.
 
 Activation is explicit and cascading: starting a unit starts what it requires
 and wants, in dependency order. Stopping a hard dependency stops the dependents
@@ -82,8 +83,8 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 | key | status |
 |---|---|
 | `Description=` | supported |
-| `Requires=`, `Wants=`, `After=` | supported |
-| `Before=` | accepted but ordering is not enforced in M0 |
+| `Requires=`, `Wants=`, `After=` | supported (After is enforced during activation) |
+| `Before=` | supported (resolved into the target's After list) |
 | `Conflicts=` | M2 |
 
 ### `[Service]`
@@ -94,11 +95,13 @@ lifecycle and dependency semantics come from dinit, syntax from systemd.
 | `ExecStart=` | required; argv is split honouring quotes and backslashes |
 | `ExecStartPre=` | supported (single command) |
 | `ExecStartPost=` | supported (runs after the main command starts; failure fails the start) |
+| `ExecStopPost=` | supported; runs after stop (including a killed main process) and before STOPPED; failure is only a warning |
 | `WorkingDirectory=` | supported |
 | `User=`, `Group=` | supported (name lookup, group list reset when dropping root) |
 | `Environment=`, `EnvironmentFile=` | supported |
 | `Restart=no\|on-failure\|always\|on-success\|on-abnormal\|on-abort` | supported |
 | `RestartSec=` | supported |
+| `StartLimitIntervalSec=`, `StartLimitBurst=` | supported: sliding start window; interval 0 keeps the legacy lifetime `restart_limit` |
 | `SuccessExitStatus=` | supported (numeric codes and signal names) |
 | `RestartPreventExitStatus=`, `RestartForceExitStatus=` | supported |
 | `restart-limit-count=` | dinit extension, supported |
@@ -246,7 +249,9 @@ Behaviour matrix:
 | cgroup placement | yes | yes | yes |
 
 When PID 1 finishes a shutdown, it does not return to the kernel. After all
-units stop it runs the first executable of `/etc/faro/shutdown-hook` and
+units stop it broadcasts `SIGTERM` to remaining processes, waits up to three
+seconds, sends `SIGKILL`, and syncs (the same last-resort sweep as OpenRC and
+systemd-shutdown). It then runs the first executable of `/etc/faro/shutdown-hook` and
 `/usr/lib/faro/shutdown-hook` (argument `poweroff`, `halt` or `reboot`),
 `sync()`s, and calls `reboot(2)` with `RB_POWER_OFF`, `RB_HALT_SYSTEM` or
 `RB_AUTOBOOT`. `SIGINT` requests reboot; `SIGTERM`/`SIGPWR` request poweroff.
@@ -285,7 +290,7 @@ OnActiveSec=10min            ; since the timer started, one-shot
 OnUnitActiveSec=5min         ; repeating while the target runs
 OnUnitInactiveSec=1h         ; repeating interval after the target stops
 OnCalendar=Mon-Fri 02:30     ; repeating calendar expression
-AccuracySec=1s               ; fire up to this early (default 0 = exact)
+AccuracySec=1s               ; may fire up to 1s late, never early (default 0 = exact)
 RandomizedDelaySec=5min      ; uniform delay after the nominal onset
 RemainAfterElapse=yes        ; stay STARTED once nothing is left to trigger
 Persistent=yes               ; catch up a missed OnCalendar run (calendar only)
@@ -304,9 +309,9 @@ Persistent=yes               ; catch up a missed OnCalendar run (calendar only)
 - `OnUnitInactiveSec=` only counts after the target has actually run and then
   stopped; a target that never started does not arm it. The reference instant
   is the moment the manager observes the target reaching `STOPPED`.
-- `AccuracySec=` shifts the wake-up earlier, never later (default 0, exact); the nominal onset is
-  remembered so calendar expressions do not re-fire in a loop when the wake-up
-  lands a fraction early.
+- `AccuracySec=` may delay the wake-up by up to that value, never advance it
+  (default 0, exact). This matches systemd; the nominal onset is remembered
+  separately so calendar expressions do not re-fire in a loop.
 - `RandomizedDelaySec=` adds a uniform delay in `[0, value]` to each arm, which
   spreads fleets that share the same schedule.
 - `OnCalendar` grammar: `[Weekday] [YYYY-MM-DD] HH:MM[:SS]`, where each field

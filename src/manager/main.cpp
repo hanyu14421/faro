@@ -13,6 +13,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "boot/boot.h"
@@ -143,6 +144,53 @@ void notify_container_supervisor(faro::ShutdownAction action)
     close(fd);
 }
 
+/* Last-resort sweep, like OpenRC's final TERM/KILL and systemd-shutdown.
+ * Units are already stopped; this catches orphans and processes that escaped
+ * the unit cgroup before we unmount or leave the container. */
+void sweep_remaining_processes()
+{
+    if (kill(-1, SIGTERM) != 0) {
+        if (errno == ESRCH) {
+            return;
+        }
+    } else {
+        std::fprintf(stderr, "faro: sending SIGTERM to remaining processes\n");
+    }
+
+    struct timespec start;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
+    for (;;) {
+        pid_t reaped;
+
+        while ((reaped = waitpid(-1, nullptr, WNOHANG)) > 0) {
+        }
+        if (reaped < 0 && errno == ECHILD) {
+            break;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed_ms = (now.tv_sec - start.tv_sec) * 1000L +
+                          (now.tv_nsec - start.tv_nsec) / 1000000L;
+
+        if (elapsed_ms >= 3000) {
+            break;
+        }
+        struct timespec pause{0, 100 * 1000 * 1000};
+        (void)nanosleep(&pause, nullptr);
+    }
+    std::fprintf(stderr, "faro: sending SIGKILL to remaining processes\n");
+    (void)kill(-1, SIGKILL);
+
+    for (int i = 0; i < 10; i++) {
+        while (waitpid(-1, nullptr, WNOHANG) > 0) {
+        }
+        struct timespec pause{0, 50 * 1000 * 1000};
+        (void)nanosleep(&pause, nullptr);
+    }
+    sync();
+}
+
 /* Called only after all services have stopped and the control socket is gone.
  * As PID 1 faro must never return to the kernel: it either reboots or spins. */
 void finish_machine(faro::ShutdownAction action, bool is_pid1, bool in_container,
@@ -151,11 +199,11 @@ void finish_machine(faro::ShutdownAction action, bool is_pid1, bool in_container
     if (shutdown_on_exit || !is_pid1) {
         return;
     }
+    sweep_remaining_processes();
     if (in_container) {
         notify_container_supervisor(action);
         return;
     }
-    sync();
     run_shutdown_hook(action);
     sync();
 

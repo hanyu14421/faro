@@ -306,6 +306,7 @@ int Manager::start_unit(int idx)
     }
     close_notify(idx);
     u.smooth_restarting = false;
+    u.start_times.push_back(faro_now_ns());
     u.svc.state = FARO_STARTING;
     u.svc.target = FARO_STARTED;
     u.svc.generation++;
@@ -401,6 +402,29 @@ void Manager::finalize_scripted(int idx)
     }
 }
 
+bool Manager::restart_allowed(int idx)
+{
+    Unit &u = units_[idx];
+    int burst = u.file.spec.start_limit_burst > 0 ? u.file.spec.start_limit_burst
+                                                  : u.file.spec.restart_limit;
+
+    if (u.file.spec.start_limit_interval_sec <= 0.0) {
+        return u.restart_count < burst;
+    }
+
+    uint64_t window = static_cast<uint64_t>(u.file.spec.start_limit_interval_sec * 1e9);
+    uint64_t now = faro_now_ns();
+    size_t keep = 0;
+
+    for (size_t i = 0; i < u.start_times.size(); i++) {
+        if (now - u.start_times[i] <= window) {
+            u.start_times[keep++] = u.start_times[i];
+        }
+    }
+    u.start_times.resize(keep);
+    return static_cast<int>(u.start_times.size()) < burst;
+}
+
 void Manager::fail_start(int idx, const std::string &why)
 {
     Unit &u = units_[idx];
@@ -418,7 +442,7 @@ void Manager::fail_start(int idx, const std::string &why)
     cancel_start_timer(idx);
     close_notify(idx);
     note("ERR", "unit " + std::string(u.svc.name) + " failed to start: " + why);
-    if (wanted && retry && u.restart_count < u.file.spec.restart_limit) {
+    if (wanted && retry && restart_allowed(idx)) {
         u.restart_count++;
         u.svc.target = FARO_STARTED;
         arm_restart(idx);
@@ -543,6 +567,21 @@ void Manager::handle_stop_timer(int idx)
     }
 }
 
+void Manager::stop_post(int idx)
+{
+    Unit &u = units_[idx];
+
+    cancel_stop_timer(idx);
+    if (u.file.spec.exec_stop_post.empty()) {
+        release_stopped(idx, u.main_status);
+        return;
+    }
+    u.stage = Stage::StopPost;
+    if (spawn_command(idx, u.file.spec.exec_stop_post, Stage::StopPost, nullptr) < 0) {
+        release_stopped(idx, u.main_status);
+    }
+}
+
 void Manager::release_stopped(int idx, int status)
 {
     Unit &u = units_[idx];
@@ -598,7 +637,7 @@ void Manager::stop_unit(int idx)
             (void)kill(u.svc.pid, sig);
         }
     } else {
-        release_stopped(idx, u.main_status);
+        stop_post(idx);
         return;
     }
 
@@ -649,6 +688,13 @@ void Manager::handle_child(pid_t pid, int status)
         return;
     }
     if (stage == Stage::Stop) {
+        stop_post(idx);
+        return;
+    }
+    if (stage == Stage::StopPost) {
+        if (!ok) {
+            note("WARN", "unit " + std::string(u.svc.name) + ": ExecStopPost failed");
+        }
         release_stopped(idx, status);
         return;
     }
@@ -661,7 +707,7 @@ void Manager::handle_child(pid_t pid, int status)
             cancel_start_timer(idx);
             return;
         }
-        release_stopped(idx, status);
+        stop_post(idx);
         return;
     }
 
@@ -716,7 +762,7 @@ void Manager::handle_child(pid_t pid, int status)
     bool want_restart = detail::restart_wanted(u.file.spec, u.svc.failed != 0, status);
 
     if (u.file.spec.smooth_recovery && u.svc.target == FARO_STARTED && want_restart &&
-        u.restart_count < u.file.spec.restart_limit) {
+        restart_allowed(idx)) {
         // dinit smooth-recovery: restart the process without publishing a
         // stopped service, so dependents keep running and new dependents wait
         // instead of treating the unit as failed.
@@ -733,8 +779,7 @@ void Manager::handle_child(pid_t pid, int status)
         return;
     }
 
-    if (u.svc.target == FARO_STARTED && want_restart &&
-        u.restart_count < u.file.spec.restart_limit) {
+    if (u.svc.target == FARO_STARTED && want_restart && restart_allowed(idx)) {
         u.restart_count++;
         u.svc.target = FARO_STARTED;
         arm_restart(idx);

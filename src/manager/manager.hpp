@@ -15,7 +15,7 @@
 
 namespace faro {
 
-enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4, Reload = 5 };
+enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4, Reload = 5, StopPost = 6 };
 enum class ShutdownAction { PowerOff, Halt, Reboot };
 
 struct Unit {
@@ -53,6 +53,7 @@ struct Unit {
     bool notify_reloading = false;
     void *notify_tag = nullptr;
     int restart_count = 0;
+    std::vector<uint64_t> start_times;
     bool restart_after_stop = false;
     Stage stage = Stage::None;
     size_t step = 0;
@@ -154,8 +155,10 @@ private:
     int spawn_command(int idx, const std::vector<std::string> &cmd, Stage stage, pid_t *out);
     void finalize_scripted(int idx);
     void stop_unit(int idx);
+    void stop_post(int idx);
     void fail_start(int idx, const std::string &why);
     void arm_restart(int idx);
+    bool restart_allowed(int idx);
     void cancel_restart_timer(int idx);
     void cancel_stop_timer(int idx);
     int stop_signal_of(const Unit &u) const;

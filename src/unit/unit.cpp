@@ -364,6 +364,10 @@ UnitFile parse_unit_file(const std::string &path)
                 for (const auto &n : split_list(e.value)) {
                     uf.spec.after_names.push_back(strip_unit_suffix(n));
                 }
+            } else if (key == "Before") {
+                for (const auto &n : split_list(e.value)) {
+                    uf.spec.before_names.push_back(strip_unit_suffix(n));
+                }
             } else {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
                          "unknown or unimplemented [Unit] directive");
@@ -389,6 +393,8 @@ UnitFile parse_unit_file(const std::string &path)
                 uf.spec.exec_start_pre = split_command(e.value);
             } else if (key == "ExecStartPost") {
                 uf.spec.exec_start_post = split_command(e.value);
+            } else if (key == "ExecStopPost") {
+                uf.spec.exec_stop_post = split_command(e.value);
             } else if (key == "ExecReload") {
                 uf.spec.exec_reload = split_command(e.value);
             } else if (key == "WorkingDirectory") {
@@ -426,6 +432,18 @@ UnitFile parse_unit_file(const std::string &path)
                 }
             } else if (key == "RestartSec") {
                 uf.spec.restart_sec = parse_sec(e.value, uf.spec.restart_sec);
+            } else if (key == "StartLimitIntervalSec") {
+                uf.spec.start_limit_interval_sec = parse_duration(e.value, 1.0);
+            } else if (key == "StartLimitBurst") {
+                char *end = nullptr;
+                long n = std::strtol(e.value.c_str(), &end, 10);
+
+                if (end == e.value.c_str() || *end != '\0' || n < 0) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.RESTART", e.line, key,
+                             "StartLimitBurst= expects a non-negative integer");
+                } else {
+                    uf.spec.start_limit_burst = static_cast<int>(n);
+                }
             } else if (key == "SuccessExitStatus") {
                 for (const auto &n : split_list(e.value)) {
                     uf.spec.success_exit_status.push_back(n);

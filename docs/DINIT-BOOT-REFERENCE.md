@@ -124,6 +124,6 @@ Still to add:
    `Wants`, but not dinit's milestone (`depends-ms`). `udev-settle` and
    `early-root-rw` use it. If targets are added, this distinction matters.
 
-`After=` is still the elephant: dinit's graph relies on `depends-on`/
-`waits-for` for ordering; faro currently parses `After=` but does not use it
-during activation. Any target work must fix this first.
+`After=`/`Before=` are now enforced during activation: a unit waits for an
+ordered dependency that is still activating, without pulling in an inactive
+one. Target units and mount units remain the next layer.

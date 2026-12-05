@@ -434,7 +434,9 @@ void Manager::arm_timer(int idx)
     const TimerSpec &spec = u.file.timer;
 
     if (spec.accuracy_sec > 0) {
-        deadline -= seconds_to_ns(spec.accuracy_sec);
+        /* systemd semantics: never before the nominal time; the timer may
+         * be delayed by up to AccuracySec (default one minute there). */
+        deadline += seconds_to_ns(spec.accuracy_sec);
     }
     if (spec.randomized_sec > 0) {
         double span = spec.randomized_sec;

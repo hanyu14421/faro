@@ -56,7 +56,7 @@ manager environment file and `faro-ctl environment`.
 | `command =` | `ExecStart=` |
 | `depends-on` | `Requires=` |
 | `waits-for` | `Wants=` |
-| `before`/`after` | `After=` (ordering is derived from it) |
+| `before`/`after` | `Before=` / `After=` (both enforced) |
 | `restart` (`always`/`on-failure`) | `Restart=always` / `Restart=on-failure` |
 | `restart-delay` | `RestartSec=` |
 | `restart-limit-count` | `restart-limit-count=` (kept verbatim) |

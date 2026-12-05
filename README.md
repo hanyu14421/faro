@@ -15,7 +15,7 @@ binary log format, no D-Bus, no cgroup accounting.
 M0 — the kernel of the supervisor is in place:
 
 - four-state service model (`STOPPED` / `STARTING` / `STARTED` / `STOPPING`)
-- hard/soft dependencies (`Requires=`, `Wants=`, `After=`), activation cascade,
+- hard/soft dependencies (`Requires=`, `Wants=`), explicit ordering (`After=`, `Before=`), activation cascade,
   runtime `add-dep` / `rm-dep`
 - `process` and `scripted` service types, `ExecStartPre=` / `ExecStartPost=`,
   `stop-command`, `term-signal`, restart policy with limits

@@ -555,7 +555,15 @@ void Control::handle_line(int fd, const std::string &line)
         }
         return;
     }
-    if (cmd == "stop" || cmd == "release") {
+    if (cmd == "release") {
+        if (mgr_.release_unit(name, err) != 0) {
+            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+        } else {
+            reply_ok(fd, req);
+        }
+        return;
+    }
+    if (cmd == "stop") {
         if (mgr_.stop(name, err) != 0) {
             reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
         } else {

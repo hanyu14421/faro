@@ -78,6 +78,9 @@ from the leaves when `app` stops.
 Automatic release is the default for dependency activations. `pin` is the way
 to say "the user, not the graph, decides":
 
+- `release UNIT` — drop the explicit activation; the unit stops if no other
+  active unit depends on it, otherwise it stays and is released when the last
+  dependent stops.
 - `pin UNIT` — stop it now and forbid automatic or explicit starts until unpinned.
 - `unpin UNIT` — allow starts again.
 - `wake UNIT` — clear the "stopped because of failure" state and try again.

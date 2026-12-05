@@ -556,6 +556,27 @@ int Manager::trigger_unit(const std::string &name, bool on, std::string &err)
     return 0;
 }
 
+int Manager::release_unit(const std::string &name, std::string &err)
+{
+    int idx = index_of(name);
+
+    if (idx < 0) {
+        err = "unit not found: " + name;
+        return -1;
+    }
+    Unit &u = units_[idx];
+
+    /* Dropping the explicit activation does not stop a unit that another
+     * active unit still depends on.  It does make the unit releasable when
+     * that last dependent goes away. */
+    u.auto_pulled = true;
+    if (u.svc.state != FARO_STOPPED && !has_active_dependent(idx)) {
+        u.svc.target = FARO_STOPPED;
+        stop_unit(idx);
+    }
+    return 0;
+}
+
 int Manager::restart_service(const std::string &name, std::string &err)
 {
     int idx = index_of(name);

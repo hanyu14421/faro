@@ -921,6 +921,25 @@ void Manager::release_stopped(int idx, int status)
     }
 }
 
+bool Manager::has_active_dependent(int idx) const
+{
+    for (size_t j = 0; j < units_.size(); j++) {
+        if (static_cast<int>(j) == idx || units_[j].svc.state == FARO_STOPPED ||
+            units_[j].svc.target != FARO_STARTED) {
+            continue;
+        }
+        const Unit &other = units_[j];
+
+        if (std::find(other.reqs.begin(), other.reqs.end(), idx) != other.reqs.end() ||
+            std::find(other.wants.begin(), other.wants.end(), idx) != other.wants.end() ||
+            std::find(other.milestones.begin(), other.milestones.end(), idx) !=
+                other.milestones.end()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Drop units that were activated solely for this unit.  A dependency stays
  * alive if any other active unit still names it in its dependency vectors. */
 void Manager::release_dependencies(int idx)
@@ -952,24 +971,7 @@ void Manager::release_dependencies(int idx)
             if (!d.auto_pulled || d.svc.target != FARO_STARTED) {
                 continue;
             }
-            bool needed = false;
-
-            for (size_t j = 0; j < units_.size(); j++) {
-                if (static_cast<int>(j) == dep || units_[j].svc.state == FARO_STOPPED ||
-                    units_[j].svc.target != FARO_STARTED) {
-                    continue;
-                }
-                const Unit &other = units_[j];
-
-                if (std::find(other.reqs.begin(), other.reqs.end(), dep) != other.reqs.end() ||
-                    std::find(other.wants.begin(), other.wants.end(), dep) != other.wants.end() ||
-                    std::find(other.milestones.begin(), other.milestones.end(), dep) !=
-                        other.milestones.end()) {
-                    needed = true;
-                    break;
-                }
-            }
-            if (needed) {
+            if (has_active_dependent(dep)) {
                 continue;
             }
             d.auto_pulled = false;

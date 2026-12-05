@@ -145,6 +145,7 @@ public:
     int open_notify(int idx);
     int reload_unit(const std::string &name, std::string &err);
     int trigger_unit(const std::string &name, bool on, std::string &err);
+    int release_unit(const std::string &name, std::string &err);
 
     std::string status_json(int idx) const;
     std::string list_json() const;
@@ -190,6 +191,7 @@ private:
     int stop_signal_of(const Unit &u) const;
     void release_stopped(int idx, int status);
     void release_dependencies(int idx);
+    bool has_active_dependent(int idx) const;
     void cancel_mount_helper(int idx);
     std::string boot_link(const std::string &unit_file_name) const;
     std::string mask_link(const std::string &unit_file_name) const;

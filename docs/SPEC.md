@@ -250,8 +250,15 @@ units stop it runs the first executable of `/etc/faro/shutdown-hook` and
 `/usr/lib/faro/shutdown-hook` (argument `poweroff`, `halt` or `reboot`),
 `sync()`s, and calls `reboot(2)` with `RB_POWER_OFF`, `RB_HALT_SYSTEM` or
 `RB_AUTOBOOT`. `SIGINT` requests reboot; `SIGTERM`/`SIGPWR` request poweroff.
-In a container or when not PID 1 the manager just exits; `--shutdown-on-exit`
-suppresses the system call for test harnesses.
+In a container the manager still stops all units but skips the shutdown hook
+and global unmount, then notifies the container supervisor through
+`$NOTIFY_SOCKET` with `EXIT_STATUS=0`, `X_SYSTEMD_SHUTDOWN=<action>` and
+`FARO_SHUTDOWN=<action>`, and exits. systemd-compatible managers such as
+Droidspaces use that handshake to restart or power off the container; faro
+never calls `reboot(2)` there, so it cannot reboot the host by accident.
+Without a supervisor socket it simply exits. When not PID 1 (plain
+supervisor) it also just exits. `--shutdown-on-exit` suppresses the machine
+action for test harnesses.
 
 `faro-ctl environment` prints the probe snapshot (implemented).
 

@@ -1,12 +1,16 @@
 // Faro — PID 1 / supervisor entry point.
 // SPDX-License-Identifier: MIT
 #include <cerrno>
+#include <cstddef>
 #include <csignal>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <sys/reboot.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -87,12 +91,68 @@ void run_shutdown_hook(faro::ShutdownAction action)
     }
 }
 
+/* Container managers that speak the sd_notify protocol need to know whether
+ * the requested action was reboot or poweroff; then PID 1 can simply exit.
+ * This is the same handshake systemd-shutdown performs before reboot(2). */
+void notify_container_supervisor(faro::ShutdownAction action)
+{
+    const char *path = std::getenv("NOTIFY_SOCKET");
+
+    if (path == nullptr || path[0] == '\0') {
+        return;
+    }
+
+    std::string message = "EXIT_STATUS=0\nX_SYSTEMD_SHUTDOWN=";
+    message += action_name(action);
+    message += "\nFARO_SHUTDOWN=";
+    message += action_name(action);
+    message += "\n";
+
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+
+    if (fd < 0) {
+        return;
+    }
+
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    socklen_t len = 0;
+
+    if (path[0] == '@') {
+        size_t n = std::strlen(path + 1);
+
+        if (n + 2 > sizeof(addr.sun_path)) {
+            close(fd);
+            return;
+        }
+        addr.sun_path[0] = '\0';
+        std::memcpy(addr.sun_path + 1, path + 1, n);
+        len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + n);
+    } else {
+        size_t n = std::strlen(path);
+
+        if (n + 1 > sizeof(addr.sun_path)) {
+            close(fd);
+            return;
+        }
+        std::memcpy(addr.sun_path, path, n + 1);
+        len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + n + 1);
+    }
+    (void)sendto(fd, message.data(), message.size(), 0,
+                 reinterpret_cast<const sockaddr *>(&addr), len);
+    close(fd);
+}
+
 /* Called only after all services have stopped and the control socket is gone.
  * As PID 1 faro must never return to the kernel: it either reboots or spins. */
 void finish_machine(faro::ShutdownAction action, bool is_pid1, bool in_container,
                     bool shutdown_on_exit)
 {
-    if (!is_pid1 || in_container || shutdown_on_exit) {
+    if (shutdown_on_exit || !is_pid1) {
+        return;
+    }
+    if (in_container) {
+        notify_container_supervisor(action);
         return;
     }
     sync();

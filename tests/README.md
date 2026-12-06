@@ -24,7 +24,7 @@ Current coverage:
 | `timer-calendar` | supported aliases/expressions, invalid ranges and strictly-future next occurrence |
 | `event-loop` | fd readiness dispatch, callback-time FD deletion and slot reuse, timer callback rearming, one-shot timer ordering/cancellation/capacity, deferred-work FIFO/budget/capacity and nonblocking child reaping |
 | `spawn-lifecycle` | spawn argument validation, exec/setup failures, exit status, signal-mask reset, SIGCHLD/signalfd reaping and exactly-once collection |
-| `manager-child-tracking` | live child tracking across unit-table reordering and same-name/different-kind reloads |
+| `manager-child-tracking` | live child tracking across unit-table reordering and same-name/different-kind reloads, plus explicit restart waiting for the old child to exit before advancing the service generation |
 
 This remains an early verification layer, not the complete suite. Next add
 black-box tests for the manager/control protocol, dependency scheduling,

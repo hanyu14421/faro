@@ -309,6 +309,8 @@ bool Manager::reload(std::string &err)
 
         if (it != old.end()) {
             u = *it;
+            /* The descriptor is now owned by the reloaded unit. */
+            it->main_pidfd = -1;
             previous_type = type_name(it->file.spec.type);
             SvcType old_type = it->file.spec.type;
             bool type_changed = old_type != file.spec.type;
@@ -371,14 +373,20 @@ bool Manager::reload(std::string &err)
             note("WARN", "unit " + o.key +
                              ": unit file disappeared while active, keeping state");
             units_.push_back(std::move(o));
-        } else if (o.restart_timer >= 0) {
-            /* This stopped unit is being dropped; its pending restart timer
-             * would otherwise keep a slot and a manager pointer alive. */
-            detail::TimerTag *tag = static_cast<detail::TimerTag *>(
-                faro_loop_cancel_timer(loop_, o.restart_timer));
+        } else {
+            if (o.main_pidfd >= 0) {
+                (void)close(o.main_pidfd);
+                o.main_pidfd = -1;
+            }
+            if (o.restart_timer >= 0) {
+                /* This stopped unit is being dropped; its pending restart timer
+                 * would otherwise keep a slot and a manager pointer alive. */
+                detail::TimerTag *tag = static_cast<detail::TimerTag *>(
+                    faro_loop_cancel_timer(loop_, o.restart_timer));
 
-            delete tag;
-            o.restart_timer = -1;
+                delete tag;
+                o.restart_timer = -1;
+            }
         }
     }
 

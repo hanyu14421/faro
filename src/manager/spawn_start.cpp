@@ -133,8 +133,8 @@ void Manager::handle_start_timer(int idx)
     if (u.svc.state != FARO_STARTING && !(u.svc.state == FARO_STARTED && u.stage == Stage::Post)) {
         return;
     }
-    if (u.main_pid > 0 && main_pid_current(u)) {
-        (void)faro_signal_service(u.main_pid, SIGKILL);
+    if (u.main_pid > 0) {
+        (void)signal_main(u, SIGKILL, !u.file.spec.signal_process_only);
     }
     if (u.aux_pid > 0) {
         (void)faro_signal_service(u.aux_pid, SIGKILL);

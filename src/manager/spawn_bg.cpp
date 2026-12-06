@@ -95,8 +95,7 @@ void Manager::handle_bg_poll(uint64_t unit_id)
             return;
         }
     }
-    u.main_pid = 0;
-    u.main_start_ticks = 0;
+    clear_main_identity(u);
     u.svc.pid = 0;
     u.bg_start_ticks = 0;
     if (u.svc.target == FARO_STOPPED) {
@@ -176,11 +175,27 @@ void Manager::finalize_bgprocess(int idx, int status)
             detail::read_pid_start_ticks(stopped_daemon, stopped_ticks)) {
             int sig = stop_signal_of(u);
 
-            (void)faro_signal_service(stopped_daemon, sig);
+            struct faro_pidref ref = {0, 0, -1};
+
+            if (faro_pidref_open(&ref, stopped_daemon) != 0) {
+                release_stopped(idx, status);
+                return;
+            }
+            int sig_rc = faro_pidref_signal(&ref, sig);
+
+            if (sig_rc == -ENOSYS) {
+                sig_rc = kill(stopped_daemon, sig) == 0 ? 0 : -errno;
+            }
+            if (sig_rc != 0) {
+                faro_pidref_close(&ref);
+                release_stopped(idx, status);
+                return;
+            }
             u.main_pid = stopped_daemon;
-            u.main_start_ticks = stopped_ticks;
+            u.main_pidfd = ref.fd;
+            u.main_start_ticks = ref.start_ticks;
             u.svc.pid = stopped_daemon;
-            u.bg_start_ticks = stopped_ticks;
+            u.bg_start_ticks = ref.start_ticks;
             u.svc.state = FARO_STOPPING;
             u.stage = Stage::None;
             arm_bg_poll(idx);
@@ -204,15 +219,19 @@ void Manager::finalize_bgprocess(int idx, int status)
         fail_start(idx, "invalid pid in pid-file: " + u.file.spec.pid_file);
         return;
     }
-    u.main_pid = daemon;
-    u.svc.pid = daemon;
-    if (!detail::read_pid_start_ticks(daemon, u.main_start_ticks)) {
-        /* Without this fingerprint bg_pid_stale() cannot tell a live daemon
+    struct faro_pidref ref = {0, 0, -1};
+
+    if (faro_pidref_open(&ref, daemon) != 0) {
+        /* Without a stable identity bg_pid_stale() cannot tell a live daemon
          * from an unrelated process that later inherited the same pid. */
         fail_start(idx, "cannot verify started pid " + std::to_string(daemon));
         return;
     }
-    u.bg_start_ticks = u.main_start_ticks;
+    u.main_pid = daemon;
+    u.main_pidfd = ref.fd;
+    u.main_start_ticks = ref.start_ticks;
+    u.bg_start_ticks = ref.start_ticks;
+    u.svc.pid = daemon;
     u.svc.state = FARO_STARTED;
     u.svc.target = FARO_STARTED;
     u.svc.failed = 0;

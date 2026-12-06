@@ -24,58 +24,7 @@ namespace detail {
 
 bool read_pid_start_ticks(pid_t pid, uint64_t &out)
 {
-    char path[64];
-    char buf[1024];
-
-    snprintf(path, sizeof(path), "/proc/%ld/stat", static_cast<long>(pid));
-    FILE *f = fopen(path, "re");
-
-    if (f == nullptr) {
-        return false;
-    }
-    bool ok = fgets(buf, sizeof(buf), f) != nullptr;
-
-    if (fclose(f) != 0) {
-        ok = false;
-    }
-    if (!ok) {
-        return false;
-    }
-    char *close = std::strrchr(buf, ')');
-
-    if (close == nullptr) {
-        return false;
-    }
-    char *p = close + 1;
-    int field = 3;
-
-    while (field <= 22) {
-        while (*p == ' ') {
-            p++;
-        }
-        if (*p == '\0' || *p == '\n') {
-            return false;
-        }
-        char *end = p;
-
-        while (*end != '\0' && *end != ' ' && *end != '\n') {
-            end++;
-        }
-        if (field == 22) {
-            errno = 0;
-            char *num_end = nullptr;
-            unsigned long long value = std::strtoull(p, &num_end, 10);
-
-            if (errno != 0 || num_end == p || num_end != end) {
-                return false;
-            }
-            out = static_cast<uint64_t>(value);
-            return true;
-        }
-        p = end;
-        field++;
-    }
-    return false;
+    return faro_read_pid_start_ticks(pid, &out) == 0;
 }
 
 }  // namespace detail
@@ -85,16 +34,47 @@ bool Manager::main_pid_current(const Unit &u) const
     if (u.main_pid <= 0) {
         return false;
     }
-    if (u.main_start_ticks == 0) {
+    if (u.main_pidfd < 0 && u.main_start_ticks == 0) {
         /* A directly spawned child is protected by parent-child
-         * relationship until it is reaped; only adopted pids require a
-         * /proc fingerprint. */
+         * relationship until it is reaped. */
         return true;
     }
-    uint64_t ticks = 0;
+    const struct faro_pidref ref = {u.main_pid, u.main_start_ticks, u.main_pidfd};
 
-    return detail::read_pid_start_ticks(u.main_pid, ticks) &&
-           ticks == u.main_start_ticks;
+    return faro_pidref_current(&ref) == 0;
+}
+
+int Manager::signal_main(const Unit &u, int signo, bool group) const
+{
+    if (!main_pid_current(u)) {
+        return -ESRCH;
+    }
+    const struct faro_pidref ref = {u.main_pid, u.main_start_ticks, u.main_pidfd};
+
+    if (!group) {
+        int rc = faro_pidref_signal(&ref, signo);
+
+        if (rc != -ENOSYS) {
+            return rc;
+        }
+        return kill(u.main_pid, signo) == 0 ? 0 : -errno;
+    }
+    /* Linux has no pidfd equivalent for process groups.  Keep the group
+     * semantics, but only after the leader identity was pinned. */
+    if (u.main_pidfd >= 0 && faro_pidref_signal(&ref, signo) < 0) {
+        return -ESRCH;
+    }
+    return kill(-u.main_pid, signo) == 0 ? 0 : -errno;
+}
+
+void Manager::clear_main_identity(Unit &u)
+{
+    struct faro_pidref ref = {u.main_pid, u.main_start_ticks, u.main_pidfd};
+
+    faro_pidref_close(&ref);
+    u.main_pid = 0;
+    u.main_pidfd = -1;
+    u.main_start_ticks = 0;
 }
 
 void Manager::on_sigchld()
@@ -279,8 +259,13 @@ int Manager::signal_unit(const std::string &name, int signo, std::string &err)
         err = "unit pid was reused; refusing to signal a stale pid: " + name;
         return -1;
     }
-    if (faro_signal_service_mode(units_[idx].svc.pid, signo,
-                                 units_[idx].file.spec.signal_process_only ? 0 : 1) < 0) {
+    const bool group = !units_[idx].file.spec.signal_process_only;
+    int rc = units_[idx].svc.pid == units_[idx].main_pid
+                 ? signal_main(units_[idx], signo, group)
+                 : faro_signal_service_mode(units_[idx].svc.pid, signo,
+                                            group ? 1 : 0);
+
+    if (rc < 0) {
         err = "cannot signal unit: " + name;
         return -1;
     }

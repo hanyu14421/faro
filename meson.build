@@ -100,6 +100,7 @@ core_sources = files(
   'src/event/reap.c',
   'src/core/service.c',
   'src/core/spawn.c',
+  'src/core/pidref.c',
   'src/log/log.c',
 )
 

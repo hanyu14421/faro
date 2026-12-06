@@ -47,6 +47,14 @@ test_spawn_lifecycle = executable(
 )
 test('spawn-lifecycle', test_spawn_lifecycle)
 
+test_pidref = executable(
+  'test-pidref',
+  ['c/test_pidref.c', '../src/core/pidref.c'],
+  include_directories: include_directories('../include'),
+  install: false,
+)
+test('pidref', test_pidref)
+
 manager_test_sources = files(
   '../src/manager/manager.cpp',
   '../src/manager/manager_commands.cpp',

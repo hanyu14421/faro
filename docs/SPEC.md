@@ -264,8 +264,13 @@ from a pid other than the accepted set are ignored with a warning. The socket
 requires `SO_PASSCRED`; truncated datagrams (`MSG_TRUNC`/`MSG_CTRUNC`) are
 dropped. `MAINPID=` is accepted only for a process that is the sender, a
 descendant of the old main pid, or a child already owned by this unit, and
-never for pid 1 or the manager. A `type = notify` service that exits before
-`READY=1`, or exceeds `start-timeout` while waiting, fails the start.
+never for pid 1 or the manager. An adopted `MAINPID` is pinned with
+`pidfd_open(2)`; later single-process signals use `pidfd_send_signal(2)`, so a
+recycled pid can never receive them. On kernels without pidfd support the
+starttime field of `/proc/<pid>/stat` is compared before every signal instead.
+Process-group and cgroup signals keep their group semantics and are not
+pidfd-atomic. A `type = notify` service that exits before `READY=1`, or exceeds
+`start-timeout` while waiting, fails the start.
 
 ### Mount keys
 

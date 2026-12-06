@@ -106,8 +106,9 @@ void Manager::stop_unit(int idx)
             !u.file.spec.cgroup_path.empty()) {
             (void)faro_signal_cgroup(u.file.spec.cgroup_path.c_str(), sig);
         }
-        if (u.svc.pid > 0 &&
-            (u.svc.pid != u.main_pid || main_pid_current(u))) {
+        if (u.main_pid > 0 && u.svc.pid == u.main_pid) {
+            (void)signal_main(u, sig, group != 0);
+        } else if (u.svc.pid > 0) {
             (void)faro_signal_service_mode(u.svc.pid, sig, group);
         }
         if (u.aux_pid > 0) {
@@ -157,10 +158,10 @@ void Manager::stop_unit(int idx)
         if (u.main_pid > 0 && main_ok) {
             if (u.file.spec.kill_mode == KillMode::ControlGroup) {
                 if (!cgroup_signalled || u.main_pid != u.svc.pid) {
-                    (void)faro_signal_service(u.main_pid, sig);
+                    (void)signal_main(u, sig, true);
                 }
             } else {
-                (void)kill(u.main_pid, sig);
+                (void)signal_main(u, sig, false);
             }
         }
     } else {
@@ -214,8 +215,7 @@ void Manager::handle_child(pid_t pid, int status)
         u.aux_pid = 0;
     }
     if (u.main_pid == pid) {
-        u.main_pid = 0;
-        u.main_start_ticks = 0;
+        clear_main_identity(u);
         cancel_bg_poll(idx);
     }
 

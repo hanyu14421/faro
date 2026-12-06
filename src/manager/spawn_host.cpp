@@ -465,11 +465,16 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     }
     children_[pid] = ChildInfo{idx, stage};
     if (stage == Stage::Main) {
+        struct faro_pidref ref = {0, 0, -1};
+
+        clear_main_identity(u);
         u.main_pid = pid;
         u.svc.pid = pid;
         u.aux_pid = 0;
-        u.main_start_ticks = 0;
-        (void)detail::read_pid_start_ticks(pid, u.main_start_ticks);
+        if (faro_pidref_open(&ref, pid) == 0) {
+            u.main_start_ticks = ref.start_ticks;
+            u.main_pidfd = ref.fd;
+        }
     }
     if (out != nullptr) {
         *out = pid;

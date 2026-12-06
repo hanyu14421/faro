@@ -373,7 +373,11 @@ int test_reload_preserves_stop_timeout_escalation()
     int index = manager.index_of("worker.service");
     CHECK(index >= 0);
     pid_t pid = manager.units()[static_cast<size_t>(index)].svc.pid;
+    int main_pidfd = manager.units()[static_cast<size_t>(index)].main_pidfd;
+    uint64_t start_ticks =
+        manager.units()[static_cast<size_t>(index)].main_start_ticks;
     CHECK(pid > 1);
+    CHECK(start_ticks > 0);
     ChildGuard child{pid, false};
     CHECK(wait_for_comm(pid, "sleep"));
 
@@ -389,6 +393,10 @@ int test_reload_preserves_stop_timeout_escalation()
     index = manager.index_of("worker.service");
     CHECK(index >= 0);
     CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPING);
+    /* Reload must carry the pinned identity across, not just the pid. */
+    CHECK(manager.units()[static_cast<size_t>(index)].main_pidfd == main_pidfd);
+    CHECK(manager.units()[static_cast<size_t>(index)].main_start_ticks ==
+          start_ticks);
 
     /* A second reload must not grant a fresh full stop-timeout. */
     CHECK(run_loop_for(&loop.loop, 300ull * 1000000ull));

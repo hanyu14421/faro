@@ -284,9 +284,9 @@ void Manager::handle_watchdog(int idx)
         return;
     }
     note("ERR", "unit " + std::string(u.svc.name) + ": watchdog timeout, killing");
-    if (u.main_pid > 0 && main_pid_current(u)) {
-        (void)faro_signal_service(u.main_pid, SIGABRT);
-    } else if (u.main_pid <= 0 && u.svc.pid > 0) {
+    if (u.main_pid > 0) {
+        (void)signal_main(u, SIGABRT, !u.file.spec.signal_process_only);
+    } else if (u.svc.pid > 0) {
         (void)faro_signal_service(u.svc.pid, SIGABRT);
     }
 }
@@ -448,16 +448,19 @@ void Manager::handle_notify(int idx)
                 bool belongs = target == sender || is_descendant(target, u.main_pid) ||
                                is_descendant(target, sender);
 
-                /* Re-read the fingerprint just before committing, and keep
-                 * checking it before every later signal.  A pid that exits
-                 * between this read and adoption may be reused, but it can
-                 * never be mistaken for the recorded process afterwards. */
-                uint64_t recheck = 0;
-                bool still_same = target_verified &&
-                     detail::read_pid_start_ticks(target, recheck) &&
-                     recheck == target_ticks;
                 if (!owned_by_others && !auxiliary_own && belongs &&
-                    target_verified && still_same && access(proc, F_OK) == 0) {
+                    target_verified && access(proc, F_OK) == 0) {
+                    /* Open the pidfd before committing: pidfd_send_signal()
+                     * then targets this exact process even if the number is
+                     * recycled immediately afterwards. */
+                    struct faro_pidref ref = {0, 0, -1};
+
+                    if (faro_pidref_open(&ref, target) != 0) {
+                        note("WARN", "unit " + std::string(u.svc.name) +
+                                         ": rejected MAINPID=" + value);
+                        return;
+                    }
+                    target_ticks = ref.start_ticks;
                     if (own == children_.end()) {
                         children_[target] = ChildInfo{idx, Stage::Main, false};
                     } else {
@@ -469,7 +472,11 @@ void Manager::handle_notify(int idx)
                     if (old != children_.end()) {
                         old->second.ignored = true;
                     }
+                    if (u.main_pidfd >= 0) {
+                        (void)close(u.main_pidfd);
+                    }
                     u.main_pid = target;
+                    u.main_pidfd = ref.fd;
                     u.main_start_ticks = target_ticks;
                     u.svc.pid = u.main_pid;
                 } else {

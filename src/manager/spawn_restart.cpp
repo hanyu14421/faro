@@ -146,7 +146,10 @@ void Manager::handle_stop_timer(int idx)
             (p == u.svc.pid || p == u.main_pid)) {
             continue;
         }
-        if (u.file.spec.kill_mode == KillMode::Process) {
+        if (p == u.main_pid) {
+            (void)signal_main(u, sig,
+                              u.file.spec.kill_mode != KillMode::Process);
+        } else if (u.file.spec.kill_mode == KillMode::Process) {
             (void)kill(p, sig);
         } else {
             /* The cgroup signal covers every member; the process-group
@@ -213,8 +216,7 @@ void Manager::release_stopped(int idx, int status)
     u.svc.pid = 0;
     u.bg_start_ticks = 0;
     cancel_bg_poll(idx);
-    u.main_pid = 0;
-    u.main_start_ticks = 0;
+    clear_main_identity(u);
     u.aux_pid = 0;
     cancel_stop_timer(idx);
     if (u.restart_after_stop) {

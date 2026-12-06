@@ -4,6 +4,7 @@
 #include "manager/control_util.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>

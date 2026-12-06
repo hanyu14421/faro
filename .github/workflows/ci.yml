@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA to verify"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  build-and-test:
+    name: Ubuntu 24.04 / ${{ matrix.compiler }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: GCC 13
+            cc: gcc-13
+            cxx: g++-13
+            packages: gcc-13 g++-13
+          - compiler: Clang 18
+            cc: clang-18
+            cxx: clang++-18
+            packages: clang-18
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install build dependencies
+        shell: bash
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ${PACKAGES} meson ninja-build pkg-config python3
+
+      - name: Record build environment
+        shell: bash
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            uname -a
+            cat /etc/os-release
+            "$CC" --version
+            "$CXX" --version
+            meson --version
+            ninja --version
+          } | tee evidence/environment.txt
+
+      - name: Configure strict C18 / C++17 build
+        shell: bash
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          meson setup build \
+            --buildtype=debug \
+            -Dtests=true \
+            -Dc23=false \
+            -Dcpp23=false \
+            2>&1 | tee evidence/configure.log
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          meson compile -C build -j"$(nproc)" \
+            2>&1 | tee evidence/build.log
+
+      - name: Run complete test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          meson test -C build --print-errorlogs --num-processes "$(nproc)" \
+            2>&1 | tee evidence/test.log
+
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-24.04-${{ matrix.compiler == 'GCC 13' && 'gcc13' || 'clang18' }}
+          path: |
+            evidence/
+            build/meson-logs/
+          if-no-files-found: warn

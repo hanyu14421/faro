@@ -240,6 +240,7 @@ int test_restart_waits_for_old_child_before_new_instance()
     uint64_t unit_id = manager.units()[static_cast<size_t>(index)].id;
     uint64_t old_generation = manager.units()[static_cast<size_t>(index)].svc.generation;
     CHECK(old_pid > 1);
+    ChildGuard old_child{old_pid, false};
     CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STARTED);
 
     CHECK(manager.restart_service("worker.service", err) == 0);
@@ -252,11 +253,7 @@ int test_restart_waits_for_old_child_before_new_instance()
     CHECK(stopping.svc.pid == old_pid);
 
     int old_status = 0;
-    pid_t waited;
-    do {
-        waited = waitpid(old_pid, &old_status, 0);
-    } while (waited < 0 && errno == EINTR);
-    CHECK(waited == old_pid);
+    CHECK(old_child.terminate_and_reap(SIGTERM, old_status));
     manager.handle_child(old_pid, old_status);
 
     index = manager.index_of("worker.service");

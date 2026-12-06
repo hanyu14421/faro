@@ -57,6 +57,14 @@ ninja -C build
 
 产物为 `build/faro`、`build/faro-ctl`、`build/faro-check`。
 
+可选的仓库内测试套件（C18 / C++17）：
+
+```sh
+meson setup build-tests -Dtests=true
+ninja -C build-tests
+meson test -C build-tests --print-errorlogs
+```
+
 ## 快速开始
 
 ```sh
@@ -111,6 +119,7 @@ src/env/           主机/容器/cgroup 探测
 cli/faro-ctl/      控制客户端
 cli/faro-check/    unit 检查器
 data/examples/     示例 unit
+tests/             C18 / C++17 测试套件
 docs/              规范、架构与兼容性文档
 ```
 

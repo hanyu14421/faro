@@ -414,7 +414,27 @@ void Manager::handle_notify(int idx)
                 std::snprintf(proc, sizeof(proc), "/proc/%ld", pid);
 
                 auto own = children_.find(target);
-                bool owned_by_others = own != children_.end() && own->second.unit != idx;
+                auto owned_by_other_unit = [&](pid_t p) {
+                    for (size_t i = 0; i < units_.size(); i++) {
+                        if (static_cast<int>(i) == idx) {
+                            continue;
+                        }
+                        const Unit &other = units_[i];
+
+                        if (other.main_pid == p || other.svc.pid == p ||
+                            other.aux_pid == p) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                /* A process already owned by another unit must never be
+                 * adopted: doing so would redirect its stop signals.  Check
+                 * unit state as well as children_, because bg/pid-file and
+                 * socket-activated mains are not always in children_. */
+                bool owned_by_others = owned_by_other_unit(target) ||
+                                       (own != children_.end() &&
+                                        own->second.unit != idx);
                 /* A Pre/Post/Reload/Stop hook is manager-owned and short lived;
                  * letting it claim MAINPID would make the service lose its
                  * real process when the hook exits. */

@@ -94,17 +94,33 @@ build with zero warnings in all four cells. Clang is not required to build faro,
 but a change that only builds under GCC is not accepted.
 
 Headers remain usable outside Meson: `attrs.h` compiles as C18 with attributes
-off when no generated `faro_config.h` is on the include path, which is what the
-test harness and editors see.
+off when no generated `faro_config.h` is on the include path. This fallback is
+also exercised by standalone C test targets.
+
+## Test policy
+
+- Tests live in `tests/` and are built only when configured with
+  `-Dtests=true`; they are not installed.
+- Tests use the same language baseline as the production module they exercise:
+  C tests compile as C18 (with the same optional, feature-tested C23 mode), and
+  C++ tests compile as C++17. Tests must not require a newer language mode
+  than the production code.
+- C tests for the kernel layer must remain C translation units. Do not let
+  C++ test helpers or frameworks introduce a C++ runtime dependency into C
+  production objects.
+- The initial suite uses small in-tree assertions and no third-party test
+  framework. Test infrastructure may grow when it provides clear value.
+- Tests assert documented semantics and safety invariants. Internal details
+  that are still evolving must not be frozen as permanent public behaviour.
+- A bug fix should add a regression test for the triggering case whenever the
+  behaviour can be exercised deterministically.
 
 ## C++ policy (C++17 base)
 
-- C++17 is the minimum and the shipping standard for the model side and all
-  three binaries. No shipped target uses C++23.
-- C++23 is allowed **only** in an external verification harness outside this
-  repository, only for features that measurably improve checking, and only
-  behind a compiler feature test. A C++17 path must remain. This repository
-  contains no tests, test framework or CI configuration.
+- C++17 is the minimum and shipping standard for the model side, all binaries,
+  and all C++ tests. No shipped target or in-tree test uses C++23.
+- C++23 may be explored only in a separate external experiment; it must never
+  become a requirement for building or running the repository test suite.
 
 - The C core (`src/event`, `src/core`, `src/log`, `src/boot`) must not acquire
   a C++ runtime dependency. This is checked, not assumed:

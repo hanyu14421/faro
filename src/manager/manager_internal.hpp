@@ -46,6 +46,7 @@ void load_env_file(Manager &mgr, const std::string &path,
 std::vector<std::string> collect_units(const std::string &dir, std::error_code &ec);
 
 void restart_timer_cb(void *user);
+void start_timer_cb(void *user);
 void stop_timer_cb(void *user);
 void timer_unit_cb(void *user);
 void socket_cb(int fd, unsigned revents, void *user);

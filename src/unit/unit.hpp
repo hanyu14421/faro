@@ -177,6 +177,9 @@ struct ServiceSpec {
     bool no_new_privs = false;
     bool unmask_intr = false;
     int oom_score_adj = 0;
+    int ioprio_class = 0;
+    int ioprio_data = 0;
+    bool ioprio_set = false;
     std::string consumer_of;
     std::string install_wanted_by;
 };

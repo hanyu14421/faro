@@ -26,7 +26,7 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
 - Service types: `process`, `scripted`, `bgprocess`, `triggered`, `internal`;
   `type = notify` waits for `READY=1`.
 - Process control: `command`, `stop-command`, `working-dir`, `run-as`,
-  `faro-group`, `env-file`, `faro-environment`, `nice`, `rlimit-*`,
+  `faro-group`, `env-file`, `faro-environment`, `nice`, `ioprio`, `rlimit-*`,
   `term-signal`, `faro-kill-signal`, `faro-final-kill-signal`, `faro-umask`.
 - Lifecycle: `restart` (`yes|no|on-failure`), `restart-delay`,
   `restart-limit-count`, `restart-limit-interval`, `smooth-recovery`,
@@ -42,6 +42,8 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
   `type = internal` makes a target. `.service`/`.target` suffixes remain valid.
 - Commands: `faro-exec-start-pre`, `faro-exec-start-post`, `faro-exec-reload`,
   `faro-exec-stop-post`; `chain-to`, `always-chain`.
+- Logging: `logfile`, `logfile-uid`, `logfile-gid`, `logfile-permissions`,
+  `log-type = none|file`.
 - Readiness: `ready-notification = pipefd:N|pipevar:NAME`; `$NOTIFY_SOCKET`
   with `READY=1`, `STATUS=`, `WATCHDOG=1`,
   `RELOADING=`, `STOPPING=`, `MAINPID=`, `ERRNO=`; `faro-notify-access`,
@@ -78,7 +80,7 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
 | directive / feature | current behaviour |
 |---|---|
 | `log-type`, `log-file` | accepted; output is always plain text under `<log-dir>/<unit>.log` |
-| `options` | parsed flags; `starts-rwfs`/console/log ownership remain faro-managed |
+| `options` | parsed flags; `kill-all-on-stop` maps to `faro-kill-mode = control-group`; console ownership remains faro-managed |
 | `x-systemd.*` fstab options | ignored unless mapped to a real faro key |
 | automount / autofs | not implemented; mount units and fstab only |
 | `fuser -k`-style forced unmount | not built in; shutdown uses normal unmount then `MNT_DETACH` |

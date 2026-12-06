@@ -12,6 +12,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -122,6 +123,13 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
         }
         if (fd > STDERR_FILENO) {
             (void)close(fd);
+        }
+    }
+
+    if (spec->ioprio_value > 0) {
+        if (syscall(SYS_ioprio_set, 1 /* IOPRIO_WHO_PROCESS */, 0,
+                    spec->ioprio_value) != 0) {
+            child_fail(status_fd, 126, errno);
         }
     }
 

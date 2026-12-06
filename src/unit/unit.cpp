@@ -171,29 +171,6 @@ UnitFile parse_unit_file(const std::string &path)
             if (key == "what") {
                 uf.swap.what = scalar_value(val);
                 continue;
-            } else if (key == "oom-score-adj") {
-            int v = parse_int(scalar_value(val), uf.spec.oom_score_adj);
-
-            if (v < -1000 || v > 1000) {
-                add_diag(uf, Severity::Error, "FARO.E.UNIT.OOMADJ", e.line, key,
-                         "oom-score-adj must be between -1000 and 1000");
-            } else {
-                uf.spec.oom_score_adj = v;
-            }
-        } else if (key == "capabilities" || key == "securebits" ||
-                   key == "ioprio") {
-            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
-                     key + "= is recognised but not applied by faro");
-        } else if (key == "socket-listen" || key == "socket-permissions" ||
-                   key == "socket-uid" || key == "socket-gid") {
-            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
-                     key + "= is recognised; use a .socket unit with ListenStream=");
-        } else if (key == "load-options" || key == "inittab-id" ||
-                   key == "inittab-line" || key == "log-buffer-size") {
-            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
-                     key + "= is recognised but only relevant to dinit's own loader");
-        } else if (key == "consumer-of") {
-            uf.spec.consumer_of = strip_unit_suffix(scalar_value(val));
         } else if (key == "options") {
                 uf.swap.options = scalar_value(val);
                 continue;
@@ -299,8 +276,7 @@ UnitFile parse_unit_file(const std::string &path)
             } else {
                 uf.spec.oom_score_adj = v;
             }
-        } else if (key == "capabilities" || key == "securebits" ||
-                   key == "ioprio") {
+        } else if (key == "capabilities" || key == "securebits") {
             add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
                      key + "= is recognised but not applied by faro");
         } else if (key == "socket-listen" || key == "socket-permissions" ||
@@ -313,6 +289,34 @@ UnitFile parse_unit_file(const std::string &path)
                      key + "= is recognised but only relevant to dinit's own loader");
         } else if (key == "consumer-of") {
             uf.spec.consumer_of = strip_unit_suffix(scalar_value(val));
+        } else if (key == "ioprio") {
+            std::string iop = lower_copy(scalar_value(val));
+            if (iop == "none") {
+                uf.spec.ioprio_class = 0;
+                uf.spec.ioprio_data = 0;
+                uf.spec.ioprio_set = true;
+            } else if (iop == "idle") {
+                uf.spec.ioprio_class = 3;
+                uf.spec.ioprio_data = 0;
+                uf.spec.ioprio_set = true;
+            } else if (iop.compare(0, 12, "best-effort:") == 0) {
+                int prio = parse_int(iop.substr(12), -1);
+
+                if (prio < 0 || prio > 7) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.IOPRIO", e.line, key,
+                             "best-effort priority must be 0..7");
+                } else {
+                    uf.spec.ioprio_class = 2;
+                    uf.spec.ioprio_data = prio;
+                    uf.spec.ioprio_set = true;
+                }
+            } else if (iop.compare(0, 9, "realtime:") == 0) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.IOPRIO", e.line, key,
+                         "realtime I/O priority is not supported; use idle or best-effort");
+            } else {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.IOPRIO", e.line, key,
+                         "ioprio expects none, idle, best-effort:0..7");
+            }
         } else if (key == "options") {
             add(e.line, "Unit", "Options", val);
         } else if (key == "rlimit-addrspace") {

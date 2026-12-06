@@ -27,6 +27,7 @@ M0 — the kernel of the supervisor is in place:
 - dinit dependency directories (`waits-for.d`, `depends-on.d`, `depends-ms.d`)
 - plain-text per-service logs with `logfile`, `logfile-uid`, `logfile-gid` and
   `logfile-permissions`; `log-type = none|file`
+- Linux I/O priority via `ioprio = none|idle|best-effort:0..7`
 - Unix socket control protocol (line-delimited JSON) with `faro-ctl`, including
   live `reload` on SIGHUP or command
 - manager environment file with `!clear` / `!unset` / `!import`

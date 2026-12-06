@@ -19,6 +19,7 @@ M0 已完整落地，后续功能继续按同一模型扩展：
 - `prepared-by` 预备服务与 `ready-notification = pipefd:N|pipevar:NAME`
 - dinit 依赖目录（`waits-for.d`、`depends-on.d`、`depends-ms.d`）
 - 纯文本服务日志，支持 `logfile`、`logfile-uid`、`logfile-gid`、`logfile-permissions`；`log-type = none|file`
+- Linux I/O 优先级：`ioprio = none|idle|best-effort:0..7`
 - Unix socket 控制协议（逐行 JSON）与 `faro-ctl`；支持 SIGHUP 或命令触发的在线 `reload`
 - 管理器环境文件，支持 `!clear` / `!unset` / `!import`
 - `enable`/`disable`（`boot.d` 链接）、`mask`/`unmask`（链接到 `/dev/null`）、`unload`、`is-enabled`

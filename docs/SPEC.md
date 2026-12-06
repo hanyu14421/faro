@@ -167,6 +167,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `options =` | parsed flags: `starts-rwfs`, `starts-log`, `runs-on-console`, `starts-on-console`, `shares-console`, `pass-cs-fd`, `start-interruptible`, `skippable`, `signal-process-only`, `kill-all-on-stop`, `no-new-privs`, `unmask-intr`, `always-chain` |
 | `rlimit-*` | supported: `soft[:hard]`, a number or `unlimited`; applied after dropping privileges; `rlimit-addrspace` aliases `rlimit-as` |
 | `oom-score-adj =` | supported (`-1000..1000`) |
+| `ioprio = none\|idle\|best-effort:0..7` | supported; `realtime:` is rejected because it can starve other processes |
 | `log-type = none\|file`, `logfile =`, `logfile-uid =`, `logfile-gid =`, `logfile-permissions =` | supported; default `<log-dir>/<unit>.log`, mode 0640 |
 | `consumer-of =` | recognised; unit still logs to its own file |
 
@@ -410,6 +411,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.UNIT.CONDITION` | error | `failure-conditions =` not one of none/process-stops/process-fails |
 | `FARO.E.UNIT.NICE` | error | `nice` outside -20..19 |
 | `FARO.E.UNIT.RLIMIT` | error | unknown rlimit resource, bad value, or soft > hard |
+| `FARO.E.UNIT.IOPRIO` | error | bad `ioprio` class or priority; `realtime` is not supported |
 | `FARO.E.UNIT.NOTIFYACCESS` | error | `faro-notify-access` not `main` or `all` |
 | `FARO.W.UNIT.WATCHDOG` | warning | `faro-watchdog-sec` on a non-notify service |
 | `FARO.E.UNIT.KILLMODE` | error | unknown `faro-kill-mode` |

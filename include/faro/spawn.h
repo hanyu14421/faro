@@ -31,6 +31,7 @@ struct faro_spawn_spec {
     int log_gid;               /* -1 = unchanged */
     int no_new_privs;          /* 1 = set PR_SET_NO_NEW_PRIVS */
     int oom_score_adj;         /* 0 = leave unchanged */
+    int ioprio_value;          /* 0 = leave unchanged */
     int log_discard;           /* 1 = send stdout/stderr to /dev/null */
     const char *cgroup_path;   /* NULL = no placement (M0: unused) */
     char *const *envp;         /* NULL = inherit environ */

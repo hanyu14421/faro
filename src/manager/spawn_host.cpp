@@ -369,6 +369,9 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     sp.log_gid = spec.logfile_gid;
     sp.no_new_privs = spec.no_new_privs ? 1 : 0;
     sp.oom_score_adj = spec.oom_score_adj;
+    sp.ioprio_value = spec.ioprio_set
+                          ? ((spec.ioprio_class << 13) | spec.ioprio_data)
+                          : 0;
     sp.log_discard = spec.log_none ? 1 : 0;
     sp.cwd = spec.working_dir.empty() ? nullptr : spec.working_dir.c_str();
     sp.cgroup_path = cg.empty() ? nullptr : cg.c_str();

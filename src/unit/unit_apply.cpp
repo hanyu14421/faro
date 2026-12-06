@@ -204,6 +204,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                         uf.spec.signal_process_only = true;
                     } else if (o == "kill-all-on-stop") {
                         uf.spec.kill_all_on_stop = true;
+                        uf.spec.kill_mode = KillMode::ControlGroup;
                     } else if (o == "no-new-privs") {
                         uf.spec.no_new_privs = true;
                     } else if (o == "unmask-intr") {

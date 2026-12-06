@@ -64,8 +64,7 @@ void add_dependency_dir(UnitFile &uf, int line, const std::string &key,
                      " entries in dependency directory " + path);
     }
 
-    /* Directory order is unspecified; sort so the same tree always yields
-     * the same dependency list. */
+    /* Sort so the same tree always yields the same dependency list. */
     std::sort(found.begin(), found.end());
     for (const auto &name : found) {
         if (std::find(out.begin(), out.end(), name) == out.end()) {
@@ -576,18 +575,6 @@ void apply_ini(UnitFile &uf, const Ini &ini)
             continue;
         }
 
-        if (uf.kind == UnitKind::Socket && sec == "Service") {
-            add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
-                     "[Service] is not valid in a .socket unit");
-            continue;
-        }
-
-        if ((uf.kind == UnitKind::Timer || uf.kind == UnitKind::Target) && sec == "Service") {
-            add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
-                     "[Service] is not valid in a .timer unit");
-            continue;
-        }
-
         add_diag(uf, Severity::Warning, "FARO.W.UNIT.SECTION", e.line, sec,
                  "unknown section");
     }
@@ -617,20 +604,36 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                      "at most 4 listen sockets per unit are supported");
         }
         if (!uf.socket.symlinks.empty()) {
-            for (const SocketListen &l : uf.socket.listen) {
+            if (uf.socket.listen.size() != 1) {
+                add_diag(uf, Severity::Error, "FARO.E.SOCKET.SYMLINK", 0, "Symlinks",
+                         "Symlinks= requires exactly one unix socket listener");
+            } else {
+                const SocketListen &l = uf.socket.listen.front();
                 if (l.kind != ListenKind::Stream && l.kind != ListenKind::Datagram &&
-                    l.kind != ListenKind::SeqPacket) {
+                    l.kind != ListenKind::SeqPacket)
                     add_diag(uf, Severity::Error, "FARO.E.SOCKET.SYMLINK", 0, "Symlinks",
                              "Symlinks= needs unix socket listeners");
-                } else if (l.address.empty() || l.address[0] != '/') {
+                else if (l.address.empty() || l.address[0] != '/')
                     add_diag(uf, Severity::Error, "FARO.E.SOCKET.SYMLINK", 0, "Symlinks",
                              "Symlinks= needs absolute unix socket paths");
+                for (const std::string &alias : uf.socket.symlinks) {
+                    if (alias.empty() || alias[0] != '/')
+                        add_diag(uf, Severity::Error, "FARO.E.SOCKET.SYMLINK", 0, "Symlinks", "Symlinks= entries must be absolute paths");
+                    else if (alias == l.address)
+                        add_diag(uf, Severity::Error, "FARO.E.SOCKET.SYMLINK", 0, "Symlinks", "Symlinks= must not alias the socket path itself");
                 }
             }
         }
         if (uf.socket.listen.empty()) {
             add_diag(uf, Severity::Error, "FARO.E.SOCKET.EMPTY", 0, "",
                      "socket needs at least one ListenStream=/ListenDatagram=/ListenFIFO=");
+        }
+        for (const SocketListen &l : uf.socket.listen) {
+            if (l.kind == ListenKind::Fifo &&
+                (l.address.empty() || l.address[0] != '/')) {
+                add_diag(uf, Severity::Error, "FARO.E.SOCKET.FIFO_PATH", 0, "ListenFIFO",
+                         "ListenFIFO= needs an absolute path");
+            }
         }
         if (uf.socket.service.empty()) {
             uf.socket.service = uf.name;

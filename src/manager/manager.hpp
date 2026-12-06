@@ -226,6 +226,7 @@ private:
     void arm_stop_timer(int idx, uint64_t delay_ns);
     void sweep_lifecycle_deadlines();
     int stop_signal_of(const Unit &u) const;
+    bool bg_pid_stale(const Unit &u) const;
     void release_stopped(int idx, int status);
     void release_dependencies(int idx);
     bool has_active_dependent(int idx) const;

@@ -219,6 +219,7 @@ void Manager::handle_mount_result(uint64_t unit_id, int rc)
     Unit &u = units_[idx];
 
     u.mount_pid = 0;
+    u.mount_orphan = false;
     u.mount_deadline_ns = 0;
     if (u.mount_fd >= 0) {
         (void)faro_loop_del_fd(loop_, u.mount_fd);

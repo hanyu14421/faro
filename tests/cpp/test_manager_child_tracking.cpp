@@ -1415,6 +1415,85 @@ int test_bgprocess_stop_ignores_stale_pid_file()
     return 0;
 }
 
+int test_unload_reindexes_live_child()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("a-removable.service",
+                          "type = process\n"
+                          "command = /bin/true\n"
+                          "restart = no\n"));
+    CHECK(tree.write_unit("z-keeper.service", kSleeper));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("z-keeper.service", err) == 0);
+
+    int keeper = manager.index_of("z-keeper.service");
+    CHECK(keeper >= 0);
+    pid_t child = manager.units()[static_cast<size_t>(keeper)].svc.pid;
+    CHECK(child > 1);
+    ChildGuard guard{child, false};
+
+    CHECK(manager.unload_unit("a-removable.service", err) == 0);
+    int shifted = manager.index_of("z-keeper.service");
+    CHECK(shifted >= 0);
+    CHECK(shifted != keeper);
+
+    int status = 0;
+    CHECK(guard.terminate_and_reap(SIGTERM, status));
+    manager.handle_child(child, status);
+
+    const faro::Unit &u = manager.units()[static_cast<size_t>(shifted)];
+    CHECK(u.svc.pid == 0);
+    CHECK(u.svc.state == FARO_STOPPED);
+    CHECK(u.svc.failed == 0);
+    return 0;
+}
+
+int test_bgprocess_manual_stop_is_not_a_failure()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string pid_file = tree.path + "/daemon.pid";
+
+    CHECK(tree.write_unit("bg.service",
+                          "type = bgprocess\n"
+                          "command = /bin/true\n"
+                          "pid-file = " + pid_file + "\n"
+                          "restart = always\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    int idx = manager.index_of("bg.service");
+    CHECK(idx >= 0);
+    /* Simulate a requested stop after the daemon has already disappeared.
+     * The poll path must finish the stop, not mark the unit failed and restart
+     * it against the explicit target. */
+    faro::Unit &u = const_cast<faro::Unit &>(manager.units()[static_cast<size_t>(idx)]);
+    u.svc.state = FARO_STARTED;
+    u.svc.target = FARO_STOPPED;
+    u.svc.pid = 2147483647;
+    u.bg_start_ticks = 0;
+    manager.handle_bg_poll(u.id);
+
+    CHECK(u.svc.state == FARO_STOPPED);
+    CHECK(u.svc.failed == 0);
+    CHECK(u.svc.pid == 0);
+    CHECK(u.svc.target == FARO_STOPPED);
+    CHECK(!u.restart_pending);
+    return 0;
+}
+
 }  // namespace
 
 int main()
@@ -1439,7 +1518,9 @@ int main()
         test_control_reply_error_closes_connection() != 0 ||
         test_suffixless_timer_lookup_and_enable() != 0 ||
         test_bgprocess_stop_ignores_stale_pid_file() != 0 ||
-        test_manual_start_cancels_pending_automatic_restart() != 0) {
+        test_manual_start_cancels_pending_automatic_restart() != 0 ||
+        test_unload_reindexes_live_child() != 0 ||
+        test_bgprocess_manual_stop_is_not_a_failure() != 0) {
         return 1;
     }
     std::puts("manager child tracking tests: PASS");

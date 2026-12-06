@@ -47,11 +47,41 @@ void append_utf8(std::string &out, unsigned int cp)
     } else if (cp < 0x800u) {
         out.push_back(static_cast<char>(0xc0u | (cp >> 6)));
         out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
-    } else {
+    } else if (cp < 0x10000u) {
         out.push_back(static_cast<char>(0xe0u | (cp >> 12)));
         out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3fu)));
         out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+    } else {
+        out.push_back(static_cast<char>(0xf0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
     }
+}
+
+/* Reads exactly four hex digits; returns false on any non-hex byte. */
+bool read_hex4(std::string_view line, size_t &i, unsigned int &cp)
+{
+    if (i + 4 > line.size()) {
+        return false;
+    }
+    cp = 0;
+    for (size_t n = 0; n < 4; n++) {
+        char h = line[i++];
+        unsigned int digit;
+
+        if (h >= '0' && h <= '9') {
+            digit = static_cast<unsigned int>(h - '0');
+        } else if (h >= 'a' && h <= 'f') {
+            digit = static_cast<unsigned int>(h - 'a' + 10);
+        } else if (h >= 'A' && h <= 'F') {
+            digit = static_cast<unsigned int>(h - 'A' + 10);
+        } else {
+            return false;
+        }
+        cp = (cp << 4) | digit;
+    }
+    return true;
 }
 
 bool read_string(std::string_view line, size_t &i, std::string &out)
@@ -99,26 +129,29 @@ bool read_string(std::string_view line, size_t &i, std::string &out)
             out.push_back(e);
             break;
         case 'u': {
-            if (i + 4 > line.size()) {
+            unsigned int cp = 0;
+
+            if (!read_hex4(line, i, cp)) {
                 return false;
             }
-            unsigned int cp = 0;
-            for (size_t n = 0; n < 4; n++) {
-                char h = line[i++];
-                unsigned int digit;
-                if (h >= '0' && h <= '9') {
-                    digit = static_cast<unsigned int>(h - '0');
-                } else if (h >= 'a' && h <= 'f') {
-                    digit = static_cast<unsigned int>(h - 'a' + 10);
-                } else if (h >= 'A' && h <= 'F') {
-                    digit = static_cast<unsigned int>(h - 'A' + 10);
-                } else {
+            if (cp >= 0xdc00u && cp <= 0xdfffu) {
+                return false;   /* lone low surrogate */
+            }
+            if (cp >= 0xd800u && cp <= 0xdbffu) {
+                /* A high surrogate is only valid as the first half of a
+                 * surrogate pair: \uD800..\uDBFF \uDC00..\uDFFF. */
+                unsigned int low = 0;
+
+                if (i + 2 > line.size() || line[i] != '\\' ||
+                    line[i + 1] != 'u') {
                     return false;
                 }
-                cp = (cp << 4) | digit;
-            }
-            if (cp >= 0xd800u && cp <= 0xdfffu) {
-                return false;
+                i += 2;
+                if (!read_hex4(line, i, low) ||
+                    low < 0xdc00u || low > 0xdfffu) {
+                    return false;
+                }
+                cp = 0x10000u + ((cp - 0xd800u) << 10) + (low - 0xdc00u);
             }
             append_utf8(out, cp);
             break;
@@ -132,9 +165,61 @@ bool read_string(std::string_view line, size_t &i, std::string &out)
 
 void skip_ws(std::string_view line, size_t &i)
 {
-    while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) {
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t' ||
+                               line[i] == '\r' || line[i] == '\n')) {
         i++;
     }
+}
+
+bool valid_scalar(std::string_view v)
+{
+    if (v == "true" || v == "false" || v == "null") {
+        return true;
+    }
+    size_t i = 0;
+
+    if (i < v.size() && v[i] == '-') {
+        i++;
+    }
+    if (i >= v.size()) {
+        return false;
+    }
+    if (v[i] == '0') {
+        i++;
+    } else {
+        if (v[i] < '1' || v[i] > '9') {
+            return false;
+        }
+        while (i < v.size() && v[i] >= '0' && v[i] <= '9') {
+            i++;
+        }
+    }
+    if (i < v.size() && v[i] == '.') {
+        i++;
+        size_t digits = i;
+
+        while (i < v.size() && v[i] >= '0' && v[i] <= '9') {
+            i++;
+        }
+        if (i == digits) {
+            return false;
+        }
+    }
+    if (i < v.size() && (v[i] == 'e' || v[i] == 'E')) {
+        i++;
+        if (i < v.size() && (v[i] == '+' || v[i] == '-')) {
+            i++;
+        }
+        size_t digits = i;
+
+        while (i < v.size() && v[i] >= '0' && v[i] <= '9') {
+            i++;
+        }
+        if (i == digits) {
+            return false;
+        }
+    }
+    return i == v.size();
 }
 
 }  // namespace
@@ -211,6 +296,17 @@ bool parse_object(std::string_view line, Fields &out)
             if (depth != 0 || in_str) {
                 return false;
             }
+            /* i already points past the closing bracket. */
+            size_t tail = (i > start) ? i - 1 : i;
+
+            while (tail > start &&
+                   (line[tail - 1] == ' ' || line[tail - 1] == '\t' ||
+                    line[tail - 1] == '\r' || line[tail - 1] == '\n')) {
+                tail--;
+            }
+            if (tail > start && line[tail - 1] == ',') {
+                return false;   /* trailing comma inside an array */
+            }
             value.assign(line.substr(start, i - start));
         } else {
             size_t start = i;
@@ -218,8 +314,12 @@ bool parse_object(std::string_view line, Fields &out)
                 i++;
             }
             value.assign(line.substr(start, i - start));
-            while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) {
+            while (!value.empty() && (value.back() == ' ' || value.back() == '\t' ||
+                                      value.back() == '\r' || value.back() == '\n')) {
                 value.pop_back();
+            }
+            if (!valid_scalar(value)) {
+                return false;
             }
         }
         if (value.empty() && line[i - 1] != '"') {
@@ -229,6 +329,10 @@ bool parse_object(std::string_view line, Fields &out)
         skip_ws(line, i);
         if (i < line.size() && line[i] == ',') {
             i++;
+            skip_ws(line, i);
+            if (i < line.size() && line[i] == '}') {
+                return false;   /* trailing comma in the object */
+            }
             continue;
         }
         if (i < line.size() && line[i] == '}') {

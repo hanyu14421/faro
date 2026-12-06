@@ -351,16 +351,34 @@ bool Manager::reload(std::string &err)
         units_.push_back(std::move(u));
     }
 
-    for (auto &o : old) {
+    for (size_t oi = 0; oi < old.size(); oi++) {
+        auto &o = old[oi];
+        bool unreaped_child = false;
+
+        for (const auto &child : children_) {
+            if (child.second.unit == static_cast<int>(oi)) {
+                unreaped_child = true;
+                break;
+            }
+        }
         /* A timed-out mount can be STOPPED while its helper is still alive
          * (mount_orphan).  Dropping that unit would orphan the helper and the
-         * late mount cleanup path.  Keep any unit with an in-flight helper. */
+         * late mount cleanup path.  Keep any unit with an in-flight helper or
+         * a child that has not been reaped yet. */
         if ((o.svc.state != FARO_STOPPED || o.mount_pid > 0 || o.mount_orphan ||
-             o.generated) &&
+             o.generated || unreaped_child) &&
             index_of_key(o.key) < 0) {
             note("WARN", "unit " + o.key +
                              ": unit file disappeared while active, keeping state");
             units_.push_back(std::move(o));
+        } else if (o.restart_timer >= 0) {
+            /* This stopped unit is being dropped; its pending restart timer
+             * would otherwise keep a slot and a manager pointer alive. */
+            detail::TimerTag *tag = static_cast<detail::TimerTag *>(
+                faro_loop_cancel_timer(loop_, o.restart_timer));
+
+            delete tag;
+            o.restart_timer = -1;
         }
     }
 

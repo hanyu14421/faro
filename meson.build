@@ -134,14 +134,15 @@ core_dep = declare_dependency(
 
 executable('faro',
   ['src/manager/main.cpp', 'src/manager/manager.cpp', 'src/manager/manager_commands.cpp',
-   'src/manager/report.cpp', 'src/manager/spawn_host.cpp', 'src/manager/spawn_start.cpp',
+   'src/manager/report.cpp', 'src/manager/spawn_host.cpp', 'src/manager/spawn_bg.cpp',
+   'src/manager/spawn_start.cpp',
    'src/manager/spawn_restart.cpp', 'src/manager/spawn_stop.cpp',
    'src/manager/manager_util.cpp', 'src/manager/enable.cpp',
    'src/manager/device.cpp',
    'src/manager/mount_common.cpp', 'src/manager/mount.cpp', 'src/manager/mount_fstab.cpp',
    'src/manager/swap.cpp',
    'src/env/detect.cpp',
-   'src/manager/control.cpp'],
+   'src/manager/control.cpp', 'src/manager/control_commands.cpp'],
   dependencies: [core_dep],
   install: false,
 )

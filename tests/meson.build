@@ -52,6 +52,7 @@ manager_test_sources = files(
   '../src/manager/manager_commands.cpp',
   '../src/manager/report.cpp',
   '../src/manager/spawn_host.cpp',
+  '../src/manager/spawn_bg.cpp',
   '../src/manager/spawn_start.cpp',
   '../src/manager/spawn_restart.cpp',
   '../src/manager/spawn_stop.cpp',
@@ -64,6 +65,7 @@ manager_test_sources = files(
   '../src/manager/swap.cpp',
   '../src/env/detect.cpp',
   '../src/manager/control.cpp',
+  '../src/manager/control_commands.cpp',
 )
 
 test_manager_child_tracking = executable(

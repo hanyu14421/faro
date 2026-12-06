@@ -103,6 +103,12 @@ int Manager::start(const std::string &name, std::string &err)
         err = "unit is pinned: " + name;
         return -1;
     }
+    if (u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING) {
+        /* start() on an already active unit is a no-op.  Resetting the
+         * failure counters here would let a caller clear the start-limit
+         * history without ever stopping the service. */
+        return 0;
+    }
     u.svc.target = FARO_STARTED;
     u.auto_pulled = false;
     u.svc.failed = 0;
@@ -248,6 +254,10 @@ int Manager::signal_unit(const std::string &name, int signo, std::string &err)
     }
     if (units_[idx].svc.pid <= 0) {
         err = "unit is not running: " + name;
+        return -1;
+    }
+    if (bg_pid_stale(units_[idx])) {
+        err = "unit pid was reused; refusing to signal a stale bgprocess pid: " + name;
         return -1;
     }
     if (faro_signal_service_mode(units_[idx].svc.pid, signo,

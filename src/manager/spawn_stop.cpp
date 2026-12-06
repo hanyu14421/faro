@@ -66,6 +66,15 @@ void Manager::stop_unit(int idx)
     cancel_start_timer(idx);
     cancel_restart_timer(idx);
     u.smooth_restarting = false;
+    if (bg_pid_stale(u)) {
+        /* A bgprocess daemon is not our child and may have been reaped and
+         * replaced by an unrelated process.  Never signal a recycled pid. */
+        note("WARN", "unit " + std::string(u.svc.name) +
+                         ": bgprocess pid was reused; treating daemon as gone");
+        u.svc.target = FARO_STOPPED;
+        release_stopped(idx, 0);
+        return;
+    }
     if (u.svc.state == FARO_STOPPED) {
         u.svc.target = FARO_STOPPED;
         release_dependencies(idx);

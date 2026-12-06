@@ -127,6 +127,7 @@ void Manager::handle_stop_timer(int idx)
     note("WARN", "unit " + std::string(u.svc.name) + " did not stop in time, killing");
     pid_t pids[3] = {u.main_pid, u.svc.pid, u.aux_pid};
     bool cgroup_signalled = false;
+    bool stale_bg = bg_pid_stale(u);
 
     if (u.file.spec.kill_mode == KillMode::ControlGroup &&
         !u.file.spec.cgroup_path.empty()) {
@@ -135,6 +136,12 @@ void Manager::handle_stop_timer(int idx)
     }
     for (pid_t p : pids) {
         if (p <= 0) {
+            continue;
+        }
+        /* The final kill can happen seconds after stop began; a bgprocess
+         * daemon is not our child, so its pid may already belong to someone
+         * else. */
+        if (stale_bg && (p == u.svc.pid || p == u.main_pid)) {
             continue;
         }
         if (u.file.spec.kill_mode == KillMode::Process) {

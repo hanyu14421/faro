@@ -25,24 +25,25 @@
 #include "manager/socket_tag.hpp"
 
 namespace faro {
-
 namespace detail {
-
 void socket_cb(int fd, unsigned revents, void *user)
 {
     (void)revents;
     SocketTag *t = static_cast<SocketTag *>(user);
-
     int idx = t->mgr->index_of_id(t->unit_id);
     if (idx >= 0) {
         t->mgr->socket_event(idx, fd);
     }
 }
-
 }  // namespace detail
-
 namespace {
-
+/* Error unwinding must not let a path swap delete an unrelated regular file. */
+void unlink_special_node(const std::string &p)
+{
+    struct stat st {};
+    if (lstat(p.c_str(), &st) == 0 && (S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode)))
+        (void)unlink(p.c_str());
+}
 int bind_unix(const SocketListen &l, const SocketSpec &spec, int type, std::string &path,
               std::string &err)
 {
@@ -77,7 +78,7 @@ int bind_unix(const SocketListen &l, const SocketSpec &spec, int type, std::stri
         (void)close(fd);
         return -1;
     }
-    (void)unlink(l.address.c_str());
+    unlink_special_node(l.address);
     if (bind(fd, reinterpret_cast<struct sockaddr *>(&sa), sizeof(sa)) != 0) {
         err = "bind " + l.address + ": " + std::string(std::strerror(errno));
         (void)close(fd);
@@ -88,32 +89,34 @@ int bind_unix(const SocketListen &l, const SocketSpec &spec, int type, std::stri
     if (lstat(l.address.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) {
         err = "bind " + l.address + ": path is not a socket after bind";
         (void)close(fd);
-        (void)unlink(l.address.c_str());
+        unlink_special_node(l.address);
         return -1;
     }
     if ((type == SOCK_STREAM || type == SOCK_SEQPACKET) && listen(fd, spec.backlog) != 0) {
         err = "listen " + l.address + ": " + std::string(std::strerror(errno));
         (void)close(fd);
-        (void)unlink(l.address.c_str());
+        unlink_special_node(l.address);
         return -1;
     }
-    if (chmod(l.address.c_str(), static_cast<mode_t>(spec.mode)) != 0) {
-        err = "chmod " + l.address + ": " + std::string(std::strerror(errno));
+    /* Apply mode and ownership to the bound inode through the descriptor.
+     * chmod()/chown() by path would follow a symlink planted between bind()
+     * and this call and change an unrelated file's permissions. */
+    if (fchmod(fd, static_cast<mode_t>(spec.mode)) != 0) {
+        err = "fchmod " + l.address + ": " + std::string(std::strerror(errno));
         (void)close(fd);
-        (void)unlink(l.address.c_str());
+        unlink_special_node(l.address);
         return -1;
     }
     if ((spec.uid >= 0 || spec.gid >= 0) &&
-        chown(l.address.c_str(), spec.uid, spec.gid) != 0) {
-        err = "chown " + l.address + ": " + std::string(std::strerror(errno));
+        fchown(fd, spec.uid, spec.gid) != 0) {
+        err = "fchown " + l.address + ": " + std::string(std::strerror(errno));
         (void)close(fd);
-        (void)unlink(l.address.c_str());
+        unlink_special_node(l.address);
         return -1;
     }
     path = l.address;
     return fd;
 }
-
 // "host:port", ":port" or plain "port" -> IPv4/IPv6 listener.
 int bind_inet(const SocketListen &l, const SocketSpec &spec, int type, std::string &err)
 {
@@ -214,7 +217,6 @@ int bind_inet(const SocketListen &l, const SocketSpec &spec, int type, std::stri
     }
     return fd;
 }
-
 int bind_fifo(const SocketListen &l, const SocketSpec &spec, long mode,
               bool &created, std::string &err)
 {
@@ -233,30 +235,44 @@ int bind_fifo(const SocketListen &l, const SocketSpec &spec, long mode,
             return -1;
         }
     }
-    if (created && chmod(l.address.c_str(), static_cast<mode_t>(mode)) != 0) {
-        err = "chmod " + l.address + ": " + std::string(std::strerror(errno));
-        (void)unlink(l.address.c_str());
-        return -1;
-    }
-    if ((spec.uid >= 0 || spec.gid >= 0) &&
-        chown(l.address.c_str(), spec.uid, spec.gid) != 0) {
-        err = "chown " + l.address + ": " + std::string(std::strerror(errno));
-        if (created) {
-            (void)unlink(l.address.c_str());
-        }
-        return -1;
-    }
-    int fd = open(l.address.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    /* O_NOFOLLOW closes the symlink-swap race between the lstat() above and
+     * open(); the fstat() check rejects a regular file swapped in afterwards. */
+    int fd = open(l.address.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
 
     if (fd < 0) {
         err = "open fifo " + l.address + ": " + std::string(std::strerror(errno));
         if (created) {
-            (void)unlink(l.address.c_str());
+            unlink_special_node(l.address);
         }
+        return -1;
+    }
+    struct stat st {};
+
+    if (fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode)) {
+        err = "path is not a FIFO after open: " + l.address;
+        (void)close(fd);
+        if (created) {
+            unlink_special_node(l.address);
+        }
+        return -1;
+    }
+    if (created && fchmod(fd, static_cast<mode_t>(mode)) != 0) {
+        err = "fchmod " + l.address + ": " + std::string(std::strerror(errno));
+        (void)close(fd);
+        unlink_special_node(l.address);
+        return -1;
+    }
+    if ((spec.uid >= 0 || spec.gid >= 0) &&
+        fchown(fd, spec.uid, spec.gid) != 0) {
+        err = "fchown " + l.address + ": " + std::string(std::strerror(errno));
+        (void)close(fd);
+        if (created) {
+            unlink_special_node(l.address);
+        }
+        return -1;
     }
     return fd;
 }
-
 // "route 0x10", "audit 0x1", or a bare protocol number.
 int netlink_protocol(const std::string &name)
 {
@@ -286,7 +302,6 @@ int netlink_protocol(const std::string &name)
     }
     return -1;
 }
-
 int bind_netlink(const SocketListen &l, const SocketSpec &spec, std::string &err)
 {
     std::string proto = l.address;
@@ -340,7 +355,6 @@ int bind_netlink(const SocketListen &l, const SocketSpec &spec, std::string &err
     }
     return fd;
 }
-
 void close_all(Unit &u)
 {
     for (int fd : u.socket_fds) {
@@ -348,11 +362,17 @@ void close_all(Unit &u)
     }
     u.socket_fds.clear();
     for (const std::string &p : u.socket_paths) {
-        (void)unlink(p.c_str());
+        /* Only remove the special node we created; a regular file that has
+         * replaced the path in the meantime must survive. */
+        unlink_special_node(p);
     }
     u.socket_paths.clear();
     for (const std::string &p : u.socket_links) {
-        (void)unlink(p.c_str());
+        struct stat st {};
+
+        if (lstat(p.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
+            (void)unlink(p.c_str());
+        }
     }
     u.socket_links.clear();
 }
@@ -383,7 +403,6 @@ void Manager::socket_watch(int idx)
         u.socket_watching = false;
     }
 }
-
 void Manager::socket_unwatch(int idx)
 {
     Unit &u = units_[idx];
@@ -397,7 +416,6 @@ void Manager::socket_unwatch(int idx)
     u.socket_tags.clear();
     u.socket_watching = false;
 }
-
 int Manager::socket_owner_of(int service_idx) const
 {
     for (size_t i = 0; i < units_.size(); i++) {
@@ -412,7 +430,6 @@ int Manager::socket_owner_of(int service_idx) const
     }
     return -1;
 }
-
 int Manager::start_socket(int idx)
 {
     Unit &u = units_[idx];
@@ -466,15 +483,43 @@ int Manager::start_socket(int idx)
             note("ERR", "socket " + u.key + " failed to bind: " + err);
             return -1;
         }
+        /* Register the descriptor and its path before any operation that
+         * can fail, so close_all() releases both.  Doing it afterwards leaked
+         * the socket node when fcntl() below failed. */
         u.socket_fds.push_back(fd);
         if (owned_path && !path.empty()) {
             u.socket_paths.push_back(path);
+        }
+        if (spec.accept) {
+            /* socket_event() calls accept4() directly.  A blocking listener
+             * can park the whole manager if the connection is reset between
+             * the readiness event and accept(). */
+            int flags = fcntl(fd, F_GETFL);
+
+            if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+                close_all(u);
+                u.svc.state = FARO_STOPPED;
+                u.svc.target = FARO_STOPPED;
+                u.svc.failed = 1;
+                release_dependencies(idx);
+                note("ERR", "socket " + u.key + ": cannot make listener non-blocking");
+                return -1;
+            }
         }
         if (!path.empty()) {
             bool symlink_failed = false;
 
             for (const std::string &alias : spec.symlinks) {
-                (void)unlink(alias.c_str());
+                struct stat st {};
+
+                if (lstat(alias.c_str(), &st) == 0 && !S_ISLNK(st.st_mode)) {
+                    err = "refusing to replace non-symlink " + alias;
+                    symlink_failed = true;
+                    break;
+                }
+                if (lstat(alias.c_str(), &st) == 0) {
+                    (void)unlink(alias.c_str());
+                }
                 if (symlink(l.address.c_str(), alias.c_str()) != 0) {
                     err = "symlink " + alias + " -> " + l.address + ": " +
                           std::string(std::strerror(errno));
@@ -501,7 +546,6 @@ int Manager::start_socket(int idx)
     socket_watch(idx);
     return 0;
 }
-
 void Manager::stop_socket(int idx)
 {
     Unit &u = units_[idx];
@@ -522,7 +566,11 @@ void Manager::stop_socket(int idx)
     }
     u.socket_pending.clear();
     for (const std::string &p : u.socket_links) {
-        (void)unlink(p.c_str());
+        struct stat st {};
+
+        if (lstat(p.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
+            (void)unlink(p.c_str());
+        }
     }
     u.socket_links.clear();
     close_all(u);
@@ -532,7 +580,6 @@ void Manager::stop_socket(int idx)
     u.svc.target = FARO_STOPPED;
     release_dependencies(idx);
 }
-
 void Manager::socket_event(int idx, int listen_fd)
 {
     Unit &u = units_[idx];
@@ -595,7 +642,6 @@ void Manager::socket_event(int idx, int listen_fd)
         u.socket_spawn_pending = true;  // pass the listening fds
     }
 }
-
 // Called from Manager::advance on every tick: resume per-connection sockets
 // when their service has exited, and keep Accept=no sockets armed.
 void Manager::advance_sockets()
@@ -648,7 +694,6 @@ void Manager::advance_sockets()
             svc.svc.target = FARO_STARTED;
             svc.svc.failed = 0;
         }
-
     }
 }
 

@@ -360,21 +360,31 @@ void Manager::advance_timers()
         const faro_service &target = units_[static_cast<size_t>(t)].svc;
 
         if (target.state != FARO_STOPPED) {
-            u.timer_target_was_active = true;
             u.timer_inactive_since_ns = 0;
-            if (u.timer_active_since_ns == 0) {
+            if (!u.timer_target_was_active) {
+                /* Inactive -> active is a new activation baseline.  An
+                 * OnUnitActiveSec deadline computed from the previous
+                 * activation is stale and must be replaced now, even when a
+                 * calendar timer currently occupies the slot. */
+                u.timer_target_was_active = true;
                 u.timer_active_since_ns = faro_now_ns();
-                if (u.file.timer.on_unit_active_sec >= 0 && u.timer_id < 0) {
+                if (u.file.timer.on_unit_active_sec >= 0) {
                     arm_timer(static_cast<int>(i));
                 }
+            } else if (u.timer_active_since_ns == 0) {
+                u.timer_active_since_ns = faro_now_ns();
             }
         } else {
             u.timer_active_since_ns = 0;
-            if (u.timer_target_was_active && u.timer_inactive_since_ns == 0) {
+            if (u.timer_target_was_active) {
+                /* Active -> inactive starts the OnUnitInactiveSec clock.
+                 * Keep the old flag set until arm_timer() has read the
+                 * freshly recorded inactive timestamp. */
                 u.timer_inactive_since_ns = faro_now_ns();
-                if (u.file.timer.on_unit_inactive_sec >= 0 && u.timer_id < 0) {
+                if (u.file.timer.on_unit_inactive_sec >= 0) {
                     arm_timer(static_cast<int>(i));
                 }
+                u.timer_target_was_active = false;
             }
         }
         /* A timer that lost the allocation race must not miss OnBoot/OnStartup
@@ -464,6 +474,15 @@ void Manager::arm_timer(int idx)
     if (shutting_down_ || u.svc.target == FARO_STOPPED) {
         return;
     }
+    /* Every arm replaces the schedule.  Cancel first so a rearm on an
+     * activation transition cannot leak the old timer slot/tag. */
+    if (u.timer_id >= 0) {
+        detail::TimerTag *old =
+            static_cast<detail::TimerTag *>(faro_loop_cancel_timer(loop_, u.timer_id));
+
+        delete old;
+        u.timer_id = -1;
+    }
     u.timer_arm_failed = false;
     int t = index_of(u.file.timer.unit);
     bool target_active = false;
@@ -472,7 +491,10 @@ void Manager::arm_timer(int idx)
     if (t >= 0) {
         target_active = units_[static_cast<size_t>(t)].svc.state != FARO_STOPPED;
     }
-    if (!target_active && u.timer_target_was_active) {
+    if (!target_active) {
+        /* This timestamp is reset as soon as the target becomes active, so
+         * it is still the correct base even after the transition flag has
+         * been cleared (for example when a retry arms after a slot miss). */
         inactive_since = u.timer_inactive_since_ns;
     }
     std::string err;

@@ -285,7 +285,8 @@ void on_signal(int signo, void *user)
         }
         break;
     case SIGHUP:
-        if (g_mgr != nullptr) {
+        /* A reload must not start new units after shutdown has begun. */
+        if (g_mgr != nullptr && !g_shutting_down && !g_mgr->is_shutting_down()) {
             std::string err;
 
             if (g_mgr->reload(err)) {
@@ -463,7 +464,13 @@ int main(int argc, char **argv)
     g_mgr = nullptr;
     g_loop = nullptr;
     faro_loop_fini(&loop);
-    (void)unlink(socket_path.c_str());
+    {
+        struct stat st {};
+
+        if (lstat(socket_path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode)) {
+            (void)unlink(socket_path.c_str());
+        }
+    }
 
     if (shutdown_on_exit) {
         std::printf("faro: all units stopped%s\n", supervise ? " (supervise)" : "");

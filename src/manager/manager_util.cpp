@@ -138,7 +138,8 @@ void env_set(std::vector<std::pair<std::string, std::string>> &into,
              const std::string &name, const std::string &value)
 {
     if (name.empty() || name.find('=') != std::string::npos ||
-        name.find('\0') != std::string::npos) {
+        name.find('\0') != std::string::npos ||
+        value.find('\0') != std::string::npos) {
         return;
     }
     into.erase(std::remove_if(into.begin(), into.end(),

@@ -15,7 +15,8 @@ namespace fs = std::filesystem;
 
 bool valid_unit_name(const std::string &name)
 {
-    return !name.empty() && name.find('/') == std::string::npos &&
+    return !name.empty() && name != "." && name != ".." &&
+           name.find('/') == std::string::npos &&
            name.find('\0') == std::string::npos;
 }
 
@@ -83,10 +84,15 @@ std::string Manager::mask_link(const std::string &unit_file_name) const
 bool Manager::is_masked(const std::string &unit_file_name) const
 {
     std::error_code ec;
-
     fs::file_status st = fs::symlink_status(mask_link(unit_file_name), ec);
 
-    return !ec && st.type() != fs::file_type::not_found;
+    if (ec || st.type() != fs::file_type::symlink) {
+        return false;
+    }
+    std::error_code read_ec;
+
+    return fs::read_symlink(mask_link(unit_file_name), read_ec).string() == "/dev/null" &&
+           !read_ec;
 }
 
 std::string Manager::full_unit_name(const std::string &name) const
@@ -265,9 +271,17 @@ int Manager::mask_unit(const std::string &name, std::string &err)
         return -1;
     }
     if (idx >= 0) {
-        std::string ignored;
+        std::string unload_err;
 
-        (void)unload_unit(norm, ignored);
+        /* If the stopped unit still owns a live helper or unreaped child,
+         * keeping it loaded while masked would leave a startable ghost. */
+        if (unload_unit(norm, unload_err) != 0) {
+            std::error_code rm_ec;
+
+            fs::remove(link, rm_ec);
+            err = "cannot unload while masking: " + unload_err;
+            return -1;
+        }
     }
     return 0;
 }
@@ -347,6 +361,19 @@ int Manager::unload_unit(const std::string &name, std::string &err)
         err = "unit is not stopped: " + norm;
         return -1;
     }
+    /* A timed-out mount can be STOPPED while its helper still exists; the
+     * late cleanup path needs that Unit slot.  The same applies to any child
+     * record that has not been reaped yet. */
+    if (u.mount_pid > 0 || u.mount_orphan) {
+        err = "unit still has a live mount helper: " + norm;
+        return -1;
+    }
+    for (const auto &child : children_) {
+        if (child.second.unit == idx) {
+            err = "unit still has an unreaped child: " + norm;
+            return -1;
+        }
+    }
     for (auto &other : units_) {
         if (&other == &u) {
             continue;
@@ -356,8 +383,26 @@ int Manager::unload_unit(const std::string &name, std::string &err)
                           other.wants.end());
         other.after.erase(std::remove(other.after.begin(), other.after.end(), idx),
                           other.after.end());
+        other.milestones.erase(
+            std::remove(other.milestones.begin(), other.milestones.end(), idx),
+            other.milestones.end());
     }
+    cancel_restart_timer(idx);
     units_.erase(units_.begin() + static_cast<long>(idx));
+
+    /* Child records store unit indices, not stable ids.  Removing a unit
+     * shifts every later index, so a live child of another unit would
+     * otherwise be delivered to the wrong unit or dropped as out of range. */
+    for (auto it = children_.begin(); it != children_.end();) {
+        if (it->second.unit == idx) {
+            it = children_.erase(it);
+            continue;
+        }
+        if (it->second.unit > idx) {
+            --it->second.unit;
+        }
+        ++it;
+    }
 
     /* Indices shifted; rebuild the graph from the file-level names. */
     std::string ignored;

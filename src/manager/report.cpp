@@ -66,7 +66,8 @@ void Manager::set_default_cgroup(const std::string &path)
 void Manager::set_env(const std::string &name, const std::string &value)
 {
     if (name.empty() || name.find('=') != std::string::npos ||
-        name.find('\0') != std::string::npos) {
+        name.find('\0') != std::string::npos ||
+        value.find('\0') != std::string::npos) {
         return;
     }
     for (auto &kv : env_) {

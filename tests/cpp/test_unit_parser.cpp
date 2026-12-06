@@ -66,6 +66,7 @@ void test_flat_service()
         "worker.service",
         "# flat syntax\n"
         "command = /bin/echo hello\n"
+        "command += again\n"
         "depends-on = network.service storage\n"
         "waits-for = logger.service\n"
         "depends-ms = base.target\n"
@@ -81,9 +82,10 @@ void test_flat_service()
     CHECK(unit.ok());
     CHECK(unit.kind == faro::UnitKind::Service);
     CHECK(unit.name == "worker");
-    CHECK(unit.spec.exec_start.size() == 2u);
+    CHECK(unit.spec.exec_start.size() == 3u);
     CHECK(unit.spec.exec_start[0] == "/bin/echo");
     CHECK(unit.spec.exec_start[1] == "hello");
+    CHECK(unit.spec.exec_start[2] == "again");
     CHECK(unit.spec.requires_names.size() == 2u);
     CHECK(unit.spec.requires_names[0] == "network");
     CHECK(unit.spec.requires_names[1] == "storage");

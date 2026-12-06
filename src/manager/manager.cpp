@@ -89,12 +89,22 @@ int Manager::index_of_id(uint64_t id) const
     return -1;
 }
 
-int Manager::index_of(const std::string &name) const
+int Manager::index_of_key(const std::string &key) const
 {
     for (size_t i = 0; i < units_.size(); i++) {
-        if (units_[i].key == name) {
+        if (units_[i].key == key) {
             return static_cast<int>(i);
         }
+    }
+    return -1;
+}
+
+int Manager::index_of(const std::string &name) const
+{
+    int exact = index_of_key(name);
+
+    if (exact >= 0) {
+        return exact;
     }
     std::string norm = strip_unit_suffix(name);
     bool want_timer = name.size() > 6 && name.compare(name.size() - 6, 6, ".timer") == 0;
@@ -103,6 +113,13 @@ int Manager::index_of(const std::string &name) const
     bool want_target = name.size() > 7 && name.compare(name.size() - 7, 7, ".target") == 0;
     bool want_mount = name.size() > 6 && name.compare(name.size() - 6, 6, ".mount") == 0;
     bool want_swap = name.size() > 5 && name.compare(name.size() - 5, 5, ".swap") == 0;
+
+    /* An explicit suffix names one unit kind. Only a suffix-less name may
+     * fall back to another kind, e.g. "worker" -> worker.service. */
+    if (want_swap || want_mount || want_target || want_service ||
+        want_socket || want_timer) {
+        return -1;
+    }
     int service = -1;
     int timer = -1;
     int sock = -1;
@@ -276,9 +293,9 @@ bool Manager::reload(std::string &err)
     }
 
     std::vector<Unit> old = std::move(units_);
-    std::vector<std::string> old_names;
+    std::vector<std::string> old_keys;
     for (auto &u : old) {
-        old_names.push_back(u.svc.name);
+        old_keys.push_back(u.key);
     }
     units_.clear();
 
@@ -362,7 +379,7 @@ bool Manager::reload(std::string &err)
          * late mount cleanup path.  Keep any unit with an in-flight helper. */
         if ((o.svc.state != FARO_STOPPED || o.mount_pid > 0 || o.mount_orphan ||
              o.generated) &&
-            index_of(o.key) < 0) {
+            index_of_key(o.key) < 0) {
             note("WARN", "unit " + o.key +
                              ": unit file disappeared while active, keeping state");
             units_.push_back(std::move(o));
@@ -371,8 +388,8 @@ bool Manager::reload(std::string &err)
 
     /* Children and timers reference unit indices; remap or drop them. */
     for (auto it = children_.begin(); it != children_.end();) {
-        if (it->second.unit >= 0 && it->second.unit < static_cast<int>(old_names.size())) {
-            int idx = index_of(old_names[static_cast<size_t>(it->second.unit)]);
+        if (it->second.unit >= 0 && it->second.unit < static_cast<int>(old_keys.size())) {
+            int idx = index_of_key(old_keys[static_cast<size_t>(it->second.unit)]);
 
             if (idx >= 0) {
                 it->second.unit = idx;

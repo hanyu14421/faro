@@ -177,6 +177,7 @@ private:
         bool ignored = false;
     };
 
+    int index_of_key(const std::string &key) const;
     void resolve_deps(std::string &err);
     void resolve_log_targets();
     int ensure_local_fs_target();

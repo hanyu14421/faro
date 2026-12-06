@@ -292,6 +292,14 @@ A stopped service may change its `type` on reload; the runtime service type
 is updated and any one-shot completion marker from the old definition is
 discarded.
 
+Unit identity during reload is the full key including its suffix. A newly
+loaded `worker.target` therefore does not stand in for a removed
+`worker.service`: an active old service is retained under its own key until
+its child is reaped, and child tracking is remapped by exact key, not by the
+suffix-stripped name. An explicitly suffixed lookup never falls back to a
+different unit kind; only a suffix-less name such as `worker` gets kind
+preference.
+
 Local entries start with the boot transaction. Entries with `_netdev` or a
 network filesystem type (`nfs`, `nfs4`, `cifs`, `smbfs`, `9p`, ...) are held
 until `network.target` or `network-online.target` reaches `STARTED`; without

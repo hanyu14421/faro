@@ -20,6 +20,7 @@ quick-start behaviour and the documentation map.
 | [`DINIT-BOOT-REFERENCE.md`](DINIT-BOOT-REFERENCE.md) | upstream reference | Artix dinit boot/shutdown graph and the faro mapping |
 | [`PROVENANCE.md`](PROVENANCE.md) | provenance | upstream projects read for behaviour, no code copied |
 | [`STYLE.md`](STYLE.md) | engineering rules | C/C++ policy, formatting, size, warnings, build matrix |
+| [`../tests/README.md`](../tests/README.md) | test suite | test layout, language boundaries, current coverage and follow-up layers |
 
 When documents disagree, use this precedence:
 

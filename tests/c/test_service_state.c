@@ -1,11 +1,10 @@
 /* Faro test suite — C service state machine tests.
  * SPDX-License-Identifier: MIT
  */
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
-
-#include <sys/wait.h>
 
 #include "faro/service.h"
 
@@ -128,7 +127,7 @@ static int test_pinning_and_names(void)
     CHECK(svc.name[sizeof(svc.name) - 1] == '\0');
 
     svc.pinned = 1;
-    CHECK(faro_service_request_start(&svc) == -1 * 1 /* -EPERM */);
+    CHECK(faro_service_request_start(&svc) == -EPERM);
     CHECK(svc.state == FARO_STOPPED);
     CHECK(strcmp(faro_state_name(FARO_STOPPED), "STOPPED") == 0);
     CHECK(strcmp(faro_state_name(FARO_STARTING), "STARTING") == 0);

@@ -297,6 +297,23 @@ void mark_timer_fired(void *user)
     static_cast<TimerFlag *>(user)->fired = true;
 }
 
+bool run_loop_for(faro_loop *loop, uint64_t delay_ns)
+{
+    TimerFlag wake;
+    int timer = faro_loop_add_timer(loop, faro_now_ns() + delay_ns,
+                                    mark_timer_fired, &wake);
+    if (timer < 0) {
+        return false;
+    }
+    while (!wake.fired) {
+        if (faro_loop_run_once(loop, 16) < 0) {
+            (void)faro_loop_cancel_timer(loop, timer);
+            return false;
+        }
+    }
+    return true;
+}
+
 const char *kTermIgnoringService =
     "type = process\n"
     "command = /bin/sh -c 'trap \"\" TERM; exec /bin/sleep 60'\n"
@@ -337,14 +354,13 @@ int test_reload_preserves_stop_timeout_escalation()
     CHECK(index >= 0);
     CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPING);
 
-    TimerFlag wake;
-    int wake_timer = faro_loop_add_timer(&loop.loop,
-                                         faro_now_ns() + 2ull * 1000000000ull,
-                                         mark_timer_fired, &wake);
-    CHECK(wake_timer >= 0);
-    while (!wake.fired) {
-        CHECK(faro_loop_run_once(&loop.loop, 16) >= 0);
-    }
+    /* A second reload must not grant a fresh full stop-timeout. */
+    CHECK(run_loop_for(&loop.loop, 300ull * 1000000ull));
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPING);
+    CHECK(manager.reload(err));
+    CHECK(run_loop_for(&loop.loop, 800ull * 1000000ull));
 
     int status = 0;
     pid_t reaped;
@@ -416,14 +432,13 @@ int test_reload_preserves_pending_restart()
     /* Reload must preserve the scheduled retry, not merely the desired target. */
     CHECK(manager.reload(err));
 
-    TimerFlag wake;
-    int wake_timer = faro_loop_add_timer(&loop.loop,
-                                         faro_now_ns() + 2ull * 1000000000ull,
-                                         mark_timer_fired, &wake);
-    CHECK(wake_timer >= 0);
-    while (!wake.fired) {
-        CHECK(faro_loop_run_once(&loop.loop, 16) >= 0);
-    }
+    /* A second reload must not grant a fresh full restart-delay. */
+    CHECK(run_loop_for(&loop.loop, 300ull * 1000000ull));
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].restart_pending);
+    CHECK(manager.reload(err));
+    CHECK(run_loop_for(&loop.loop, 800ull * 1000000ull));
 
     index = manager.index_of("worker.service");
     CHECK(index >= 0);
@@ -440,6 +455,81 @@ int test_reload_preserves_pending_restart()
     return 0;
 }
 
+
+
+int test_manual_start_cancels_pending_automatic_restart()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+
+    const std::string marker = tree.path + "/first-attempt";
+    const std::string command =
+        "type = process\n"
+        "command = /bin/sh -c 'if [ ! -e " + marker +
+        " ]; then : > " + marker + "; exit 1; fi; exec /bin/sleep 60'\n"
+        "restart = on-failure\n"
+        "restart-delay = 5\n"
+        "restart-limit-count = 2\n";
+    CHECK(tree.write_unit("worker.service", command));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+
+    int index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    pid_t first_pid = manager.units()[static_cast<size_t>(index)].svc.pid;
+    CHECK(first_pid > 1);
+    ChildGuard first_child{first_pid, false};
+
+    int first_status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(first_pid, &first_status, 0);
+    } while (waited < 0 && errno == EINTR);
+    CHECK(waited == first_pid);
+    first_child.reaped = true;
+    CHECK(WIFEXITED(first_status));
+    CHECK(WEXITSTATUS(first_status) != 0);
+    manager.handle_child(first_pid, first_status);
+
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].restart_pending);
+    CHECK(manager.units()[static_cast<size_t>(index)].restart_timer >= 0);
+
+    /* An explicit start supersedes the delayed automatic retry. */
+    CHECK(manager.start("worker.service", err) == 0);
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    pid_t manual_pid = manager.units()[static_cast<size_t>(index)].svc.pid;
+    int restart_timer_after_manual_start =
+        manager.units()[static_cast<size_t>(index)].restart_timer;
+    bool restart_pending_after_manual_start =
+        manager.units()[static_cast<size_t>(index)].restart_pending;
+    uint64_t restart_deadline_after_manual_start =
+        manager.units()[static_cast<size_t>(index)].restart_deadline_ns;
+    CHECK(manual_pid > 1);
+    ChildGuard manual_child{manual_pid, false};
+    CHECK(wait_for_comm(manual_pid, "sleep"));
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STARTED);
+
+    /* Stop performs cleanup so a failing assertion cannot leave a timer or child. */
+    CHECK(manager.stop("worker.service", err) == 0);
+    int status = 0;
+    CHECK(manual_child.terminate_and_reap(SIGTERM, status));
+    manager.handle_child(manual_pid, status);
+
+    CHECK(restart_timer_after_manual_start < 0);
+    CHECK(!restart_pending_after_manual_start);
+    CHECK(restart_deadline_after_manual_start == 0);
+    return 0;
+}
+
 }  // namespace
 
 int main()
@@ -448,7 +538,8 @@ int main()
         test_removed_live_service_is_not_replaced_by_same_name_target() != 0 ||
         test_restart_waits_for_old_child_before_new_instance() != 0 ||
         test_reload_preserves_stop_timeout_escalation() != 0 ||
-        test_reload_preserves_pending_restart() != 0) {
+        test_reload_preserves_pending_restart() != 0 ||
+        test_manual_start_cancels_pending_automatic_restart() != 0) {
         return 1;
     }
     std::puts("manager child tracking tests: PASS");

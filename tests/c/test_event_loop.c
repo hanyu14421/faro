@@ -12,6 +12,15 @@
 #include "faro/loop.h"
 #include "faro/reap.h"
 
+#if defined(__GNUC__) && !defined(__clang__)
+/* CHECK() returns early on failure, so -fanalyzer sees every not-yet-closed
+ * descriptor on those failure paths as leaked.  The test exits immediately. */
+#pragma GCC diagnostic ignored "-Wanalyzer-file-leak"
+#if __GNUC__ >= 13
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
+#endif
+
 #define CHECK(expr) do { \
     if (!(expr)) { \
         fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #expr); \

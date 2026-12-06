@@ -129,18 +129,18 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
+      # MemorySanitizer needs every dependency (including libstdc++/libc++)
+      # to be MSan-instrumented; distro packages produce false positives.
       matrix:
         include:
           - { sanitizer: address, arch: x86_64, runner: ubuntu-24.04 }
           - { sanitizer: undefined, arch: x86_64, runner: ubuntu-24.04 }
           - { sanitizer: leak, arch: x86_64, runner: ubuntu-24.04 }
           - { sanitizer: thread, arch: x86_64, runner: ubuntu-24.04 }
-          - { sanitizer: memory, arch: x86_64, runner: ubuntu-24.04 }
           - { sanitizer: address, arch: aarch64, runner: ubuntu-24.04-arm }
           - { sanitizer: undefined, arch: aarch64, runner: ubuntu-24.04-arm }
           - { sanitizer: leak, arch: aarch64, runner: ubuntu-24.04-arm }
           - { sanitizer: thread, arch: aarch64, runner: ubuntu-24.04-arm }
-          - { sanitizer: memory, arch: aarch64, runner: ubuntu-24.04-arm }
 
     steps:
       - uses: actions/checkout@v7

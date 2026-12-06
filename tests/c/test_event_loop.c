@@ -40,7 +40,9 @@ static void read_ready(int fd, unsigned events, void *user)
 
     result->calls++;
     result->events = events;
-    (void)read(fd, &result->byte, 1);
+    ssize_t nread = read(fd, &result->byte, 1);
+
+    (void)nread;
 }
 
 struct timer_result {
@@ -251,7 +253,9 @@ static void mutate_fd_set(int fd, unsigned events, void *user)
 
     (void)events;
     result->old_calls++;
-    (void)read(fd, &byte, 1);
+    ssize_t nread = read(fd, &byte, 1);
+
+    (void)nread;
     if (result->changed) {
         return;
     }

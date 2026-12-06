@@ -6,6 +6,7 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <sys/socket.h>
@@ -319,10 +320,34 @@ void Manager::handle_notify(int idx)
     }
     buf[n] = '\0';
     pid_t sender = 0;
-    for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
-        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS) {
-            sender = reinterpret_cast<struct ucred *>(CMSG_DATA(c))->pid;
+    /* Read cmsghdr fields through memcpy instead of the CMSG_* pointer
+     * macros: musl's macros cast an unaligned control buffer to cmsghdr*
+     * and mix size_t with ptrdiff_t, which Clang rejects under -Werror. */
+    unsigned char *cursor = static_cast<unsigned char *>(msg.msg_control);
+    size_t remaining = msg.msg_controllen;
+
+    while (cursor != nullptr && remaining >= sizeof(struct cmsghdr)) {
+        struct cmsghdr c;
+
+        std::memcpy(&c, cursor, sizeof(c));
+        if (c.cmsg_len < sizeof(c) || c.cmsg_len > remaining) {
+            break;
         }
+        if (c.cmsg_level == SOL_SOCKET && c.cmsg_type == SCM_CREDENTIALS &&
+            c.cmsg_len >= CMSG_LEN(sizeof(struct ucred))) {
+            struct ucred cred;
+
+            std::memcpy(&cred, cursor + CMSG_ALIGN(sizeof(struct cmsghdr)),
+                        sizeof(cred));
+            sender = cred.pid;
+        }
+        size_t step = CMSG_ALIGN(c.cmsg_len);
+
+        if (step > remaining) {
+            break;
+        }
+        cursor += step;
+        remaining -= step;
     }
     bool accepted = sender > 1 && u.main_pid > 0 &&
                     ((u.file.spec.notify_access == NotifyAccess::All)

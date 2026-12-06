@@ -1,0 +1,62 @@
+// Faro test suite — control-protocol JSON helper tests.
+// SPDX-License-Identifier: MIT
+#include "ipc/json.hpp"
+
+#include <cstdio>
+#include <string>
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        std::fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #expr); \
+        failures++; \
+    } \
+} while (0)
+
+void test_round_trip_escaping()
+{
+    const std::string original = "quote: \" slash: \\ line:\n tab:\t";
+    const std::string encoded = faro::make_object({{"message", original}});
+    faro::Fields fields;
+
+    CHECK(faro::parse_object(encoded, fields));
+    CHECK(fields.size() == 1u);
+    CHECK(fields["message"] == original);
+    CHECK(faro::quote(original) == encoded.substr(encoded.find(':') + 1,
+                                                   encoded.size() - encoded.find(':') - 2));
+}
+
+void test_scalar_values_and_whitespace()
+{
+    faro::Fields fields;
+    CHECK(faro::parse_object("  { \"pid\" : 123, \"ready\" : true }  ", fields));
+    CHECK(fields["pid"] == "123");
+    CHECK(fields["ready"] == "true");
+}
+
+void test_invalid_objects()
+{
+    faro::Fields fields;
+    CHECK(!faro::parse_object("[]", fields));
+    CHECK(!faro::parse_object("{\"key\"}", fields));
+    CHECK(!faro::parse_object("{\"key\":\"unterminated}", fields));
+    CHECK(!faro::parse_object("{\"key\":1", fields));
+}
+
+}  // namespace
+
+int main()
+{
+    test_round_trip_escaping();
+    test_scalar_values_and_whitespace();
+    test_invalid_objects();
+    if (failures != 0) {
+        std::fprintf(stderr, "JSON tests: %d failure(s)\n", failures);
+        return 1;
+    }
+    std::puts("JSON tests: PASS");
+    return 0;
+}

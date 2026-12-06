@@ -33,6 +33,7 @@ struct faro_fd_slot {
     faro_fd_cb cb;
     void *user;
     int used;
+    uint32_t generation; /* distinguishes stale epoll events after slot reuse */
 };
 
 struct faro_timer_slot {

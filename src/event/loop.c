@@ -107,7 +107,11 @@ int faro_loop_add_fd(struct faro_loop *l, int fd, unsigned events,
 
     memset(&ev, 0, sizeof(ev));
     ev.events = to_epoll(events) | EPOLLRDHUP;
-    ev.data.u32 = (uint32_t)slot;
+    l->fds[slot].generation++;
+    if (l->fds[slot].generation == 0u) {
+        l->fds[slot].generation = 1u;
+    }
+    ev.data.u64 = ((uint64_t)l->fds[slot].generation << 32) | (uint32_t)slot;
     if (epoll_ctl(l->epfd, EPOLL_CTL_ADD, fd, &ev) != 0) {
         return -errno;
     }
@@ -128,7 +132,12 @@ int faro_loop_del_fd(struct faro_loop *l, int fd)
     for (int i = 0; i < FARO_MAX_FDS; i++) {
         if (l->fds[i].used != 0 && l->fds[i].fd == fd) {
             (void)epoll_ctl(l->epfd, EPOLL_CTL_DEL, fd, NULL);
-            memset(&l->fds[i], 0, sizeof(l->fds[i]));
+            {
+                uint32_t generation = l->fds[i].generation;
+
+                memset(&l->fds[i], 0, sizeof(l->fds[i]));
+                l->fds[i].generation = generation;
+            }
             return 0;
         }
     }
@@ -357,13 +366,15 @@ int faro_loop_run_once(struct faro_loop *l, int max_events)
     }
 
     for (int i = 0; i < n; i++) {
-        unsigned idx = evs[i].data.u32;
+        unsigned idx = (unsigned)(evs[i].data.u64 & 0xffffffffu);
+        uint32_t generation = (uint32_t)(evs[i].data.u64 >> 32);
         int fd;
         unsigned revents;
         faro_fd_cb cb;
         void *user;
 
-        if (idx >= (unsigned)FARO_MAX_FDS || l->fds[idx].used == 0) {
+        if (idx >= (unsigned)FARO_MAX_FDS || l->fds[idx].used == 0 ||
+            l->fds[idx].generation != generation) {
             continue;
         }
         fd = l->fds[idx].fd;

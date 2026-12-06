@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "boot/boot.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -14,7 +15,6 @@
 
 #define STAGE_FILE "/run/faro/boot-stage"
 #define FAIL_FILE "/run/faro/boot-failure.log"
-
 static char g_err[256];
 static char g_early_stage_log[256];
 
@@ -23,6 +23,32 @@ static void fail(const char *stage, const char *reason)
     snprintf(g_err, sizeof(g_err), "%s: %s: %s", stage, reason, strerror(errno));
 }
 
+/* Compare one /proc/mounts escaped field with an unescaped target. */
+static int mount_field_matches(const char *field, const char *target)
+{
+    size_t i = 0, j = 0;
+
+    while (field[i] != '\0' && !isspace((unsigned char)field[i])) {
+        int value = (unsigned char)field[i];
+
+        if (field[i] == '\\' && field[i + 1] != '\0' &&
+            field[i + 2] != '\0' && field[i + 3] != '\0' &&
+            field[i + 1] >= '0' && field[i + 1] <= '7' &&
+            field[i + 2] >= '0' && field[i + 2] <= '7' &&
+            field[i + 3] >= '0' && field[i + 3] <= '7') {
+            value = (field[i + 1] - '0') * 64 + (field[i + 2] - '0') * 8 +
+                    (field[i + 3] - '0');
+            i += 4;
+        } else {
+            i++;
+        }
+        if (target[j] != (char)value) {
+            return 0;
+        }
+        j++;
+    }
+    return target[j] == '\0';
+}
 // Reads /proc/self/mounts and reports whether `target` is a mount point.
 static int is_mounted(const char *target)
 {
@@ -33,10 +59,15 @@ static int is_mounted(const char *target)
     char line[512];
 
     while (fgets(line, sizeof(line), f) != NULL) {
-        char dev[256] = {0};
-        char mnt[256] = {0};
+        const char *p = line;
 
-        if (sscanf(line, "%255s %255s", dev, mnt) == 2 && strcmp(mnt, target) == 0) {
+        while (*p != '\0' && !isspace((unsigned char)*p)) {
+            p++;
+        }
+        while (isspace((unsigned char)*p)) {
+            p++;
+        }
+        if (mount_field_matches(p, target)) {
             fclose(f);
             return 1;
         }
@@ -44,7 +75,6 @@ static int is_mounted(const char *target)
     fclose(f);
     return 0;
 }
-
 static int mkdir_p(const char *path, mode_t mode)
 {
     if (mkdir(path, mode) == 0 || errno == EEXIST) {

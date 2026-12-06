@@ -1143,6 +1143,158 @@ int test_timer_natural_end_releases_dependencies()
     return 0;
 }
 
+int test_on_unit_active_fires_once_per_activation()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = scripted\n"
+                          "command = /bin/true\n"
+                          "stop-timeout = 0\n"
+                          "faro-remain-after-exit = yes\n"));
+    CHECK(tree.write_unit("active.timer",
+                          "type = timer\n"
+                          "faro-unit = worker.service\n"
+                          "faro-on-unit-active = 0.05\n"
+                          "faro-accuracy-sec = 0\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+    CHECK(manager.start("active.timer", err) == 0);
+
+    int timer_index = manager.index_of("active.timer");
+    CHECK(timer_index >= 0);
+    bool fired = false;
+
+    for (int attempt = 0; attempt < 10; attempt++) {
+        CHECK(run_loop_for(&loop.loop, 50ull * 1000000ull));
+        timer_index = manager.index_of("active.timer");
+        CHECK(timer_index >= 0);
+        if (manager.units()[static_cast<size_t>(timer_index)].timer_last_wall != 0) {
+            fired = true;
+            break;
+        }
+    }
+    CHECK(fired);
+    CHECK(manager.units()[static_cast<size_t>(timer_index)].timer_id < 0);
+
+    /* The target stayed active. A second interval would be a repeating
+     * OnUnitActiveSec, which systemd does not implement. */
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    timer_index = manager.index_of("active.timer");
+    CHECK(timer_index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(timer_index)].timer_id < 0);
+
+    CHECK(manager.stop("active.timer", err) == 0);
+    CHECK(manager.stop("worker.service", err) == 0);
+    int worker_index = manager.index_of("worker.service");
+    CHECK(worker_index >= 0);
+    for (int attempt = 0; attempt < 20 &&
+                            manager.units()[static_cast<size_t>(worker_index)].svc.state !=
+                                FARO_STOPPED;
+         attempt++) {
+        CHECK(run_loop_for(&loop.loop, 50ull * 1000000ull));
+    }
+    CHECK(manager.units()[static_cast<size_t>(worker_index)].svc.state == FARO_STOPPED);
+    return 0;
+}
+
+int test_on_unit_inactive_fires_once_per_stop()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "stop-timeout = 0\n"));
+    CHECK(tree.write_unit("inactive.timer",
+                          "type = timer\n"
+                          "faro-unit = worker.service\n"
+                          "faro-on-unit-inactive = 0.05\n"
+                          "faro-accuracy-sec = 0\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+    int worker_index = manager.index_of("worker.service");
+    CHECK(worker_index >= 0);
+    ChildGuard child{manager.units()[static_cast<size_t>(worker_index)].svc.pid, false};
+    CHECK(child.pid > 1);
+    CHECK(manager.start("inactive.timer", err) == 0);
+    CHECK(run_loop_for(&loop.loop, 50ull * 1000000ull));
+    manager.advance();
+    CHECK(manager.stop("worker.service", err) == 0);
+    manager.advance();
+
+    int timer_index = manager.index_of("inactive.timer");
+    CHECK(timer_index >= 0);
+    bool fired = false;
+
+    for (int attempt = 0; attempt < 20; attempt++) {
+        CHECK(run_loop_for(&loop.loop, 50ull * 1000000ull));
+        manager.advance();
+        timer_index = manager.index_of("inactive.timer");
+        CHECK(timer_index >= 0);
+        if (manager.units()[static_cast<size_t>(timer_index)].timer_last_wall != 0) {
+            fired = true;
+            break;
+        }
+        manager.advance();
+    }
+    CHECK(fired);
+    timer_index = manager.index_of("inactive.timer");
+    CHECK(timer_index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(timer_index)].timer_id < 0);
+
+    int status = 0;
+    pid_t reaped = 0;
+    for (int attempt = 0; attempt < 20 && reaped == 0; attempt++) {
+        pid_t result;
+
+        do {
+            result = waitpid(child.pid, &status, WNOHANG);
+        } while (result < 0 && errno == EINTR);
+        if (result == child.pid) {
+            reaped = result;
+        } else {
+            usleep(100000);
+        }
+    }
+    CHECK(reaped == child.pid);
+    child.reaped = true;
+    manager.handle_child(reaped, status);
+    manager.advance();
+    CHECK(manager.stop("inactive.timer", err) == 0);
+    return 0;
+}
+
+int test_bare_ipv6_listen_is_rejected()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("bad.socket",
+                          "type = socket\n"
+                          "faro-listen-stream = ::1\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("bad.socket", err) != 0);
+    return 0;
+}
+
 int test_control_reply_error_closes_connection()
 {
     TempTree tree;
@@ -1197,6 +1349,9 @@ int main()
         test_restart_timer_survives_timer_exhaustion() != 0 ||
         test_timer_unit_rearms_after_slot_exhaustion() != 0 ||
         test_timer_natural_end_releases_dependencies() != 0 ||
+        test_on_unit_active_fires_once_per_activation() != 0 ||
+        test_bare_ipv6_listen_is_rejected() != 0 ||
+        test_on_unit_inactive_fires_once_per_stop() != 0 ||
         test_control_reply_error_closes_connection() != 0 ||
         test_manual_start_cancels_pending_automatic_restart() != 0) {
         return 1;

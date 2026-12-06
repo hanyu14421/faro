@@ -199,25 +199,53 @@ int parse_int(const std::string &text, int fallback)
     return static_cast<int>(v);
 }
 
-int parse_sec(const std::string &text, int fallback)
+int parse_signed_int(const std::string &text, int fallback)
+{
+    char *end = nullptr;
+    errno = 0;
+    long v = std::strtol(text.c_str(), &end, 10);
+
+    if (errno != 0 || end == text.c_str() || *end != '\0' || v < -1000000 || v > 1000000) {
+        return fallback;
+    }
+    return static_cast<int>(v);
+}
+
+int parse_sec(const std::string &text, int fallback, bool *ok)
 {
     // Accept "5", "5s", "1min".
+    if (ok != nullptr) {
+        *ok = false;
+    }
     if (text.empty()) {
         return fallback;
     }
+    int v = -1;
+
     if (text.back() == 's') {
-        return parse_int(text.substr(0, text.size() - 1), fallback);
+        v = parse_int(text.substr(0, text.size() - 1), -1);
+    } else if (text.size() > 3 && text.compare(text.size() - 3, 3, "min") == 0) {
+        int minutes = parse_int(text.substr(0, text.size() - 3), -1);
+
+        v = minutes < 0 ? -1 : minutes * 60;
+    } else {
+        v = parse_int(text, -1);
     }
-    if (text.size() > 3 && text.compare(text.size() - 3, 3, "min") == 0) {
-        int v = parse_int(text.substr(0, text.size() - 3), -1);
-        return (v < 0) ? fallback : v * 60;
+    if (v < 0) {
+        return fallback;
     }
-    return parse_int(text, fallback);
+    if (ok != nullptr) {
+        *ok = true;
+    }
+    return v;
 }
 
 // "10", "10s", "500ms", "5min", "2h", "1d" -> seconds, -1 on error.
-double parse_duration(const std::string &text, double fallback)
+double parse_duration(const std::string &text, double fallback, bool *ok)
 {
+    if (ok != nullptr) {
+        *ok = false;
+    }
     if (text.empty()) {
         return fallback;
     }
@@ -229,22 +257,25 @@ double parse_duration(const std::string &text, double fallback)
         return fallback;
     }
     std::string unit(end);
+    double out = 0.0;
+
     if (unit.empty() || unit == "s") {
-        return v;
+        out = v;
+    } else if (unit == "ms") {
+        out = v / 1000.0;
+    } else if (unit == "min") {
+        out = v * 60.0;
+    } else if (unit == "h") {
+        out = v * 3600.0;
+    } else if (unit == "d") {
+        out = v * 86400.0;
+    } else {
+        return fallback;
     }
-    if (unit == "ms") {
-        return v / 1000.0;
+    if (ok != nullptr) {
+        *ok = true;
     }
-    if (unit == "min") {
-        return v * 60.0;
-    }
-    if (unit == "h") {
-        return v * 3600.0;
-    }
-    if (unit == "d") {
-        return v * 86400.0;
-    }
-    return fallback;
+    return out;
 }
 
 bool ends_with(const std::string &s, const char *suffix)

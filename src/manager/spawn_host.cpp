@@ -1,6 +1,7 @@
 // Faro — process lifecycle: spawn chains, exit handling, stop/restart.
 // SPDX-License-Identifier: MIT
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -575,7 +576,14 @@ void Manager::handle_bg_poll(uint64_t unit_id)
     if (u.svc.pid <= 0 || (u.svc.state != FARO_STARTED && u.svc.state != FARO_STOPPING)) {
         return;
     }
-    if (kill(u.svc.pid, 0) == 0 || errno == EPERM) {
+    uint64_t ticks = 0;
+
+    if (u.bg_start_ticks != 0 && detail::read_pid_start_ticks(u.svc.pid, ticks)) {
+        if (ticks == u.bg_start_ticks) {
+            arm_bg_poll(idx);
+            return;
+        }
+    } else if (kill(u.svc.pid, 0) == 0 || errno == EPERM) {
         arm_bg_poll(idx);
         return;
     }
@@ -585,6 +593,7 @@ void Manager::handle_bg_poll(uint64_t unit_id)
     }
     u.main_pid = 0;
     u.svc.pid = 0;
+    u.bg_start_ticks = 0;
     u.svc.last_status = 0;
     u.svc.state = FARO_STOPPED;
     u.svc.failed = 0;
@@ -645,6 +654,7 @@ void Manager::finalize_bgprocess(int idx, int status)
     }
     u.main_pid = daemon;
     u.svc.pid = daemon;
+    (void)detail::read_pid_start_ticks(daemon, u.bg_start_ticks);
     u.svc.state = FARO_STARTED;
     u.svc.target = FARO_STARTED;
     u.svc.failed = 0;

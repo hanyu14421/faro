@@ -20,6 +20,65 @@
 #include "faro/spawn.h"
 
 namespace faro {
+namespace detail {
+
+bool read_pid_start_ticks(pid_t pid, uint64_t &out)
+{
+    char path[64];
+    char buf[1024];
+
+    snprintf(path, sizeof(path), "/proc/%ld/stat", static_cast<long>(pid));
+    FILE *f = fopen(path, "re");
+
+    if (f == nullptr) {
+        return false;
+    }
+    bool ok = fgets(buf, sizeof(buf), f) != nullptr;
+
+    if (fclose(f) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        return false;
+    }
+    char *close = std::strrchr(buf, ')');
+
+    if (close == nullptr) {
+        return false;
+    }
+    char *p = close + 1;
+    int field = 3;
+
+    while (field <= 22) {
+        while (*p == ' ') {
+            p++;
+        }
+        if (*p == '\0' || *p == '\n') {
+            return false;
+        }
+        char *end = p;
+
+        while (*end != '\0' && *end != ' ' && *end != '\n') {
+            end++;
+        }
+        if (field == 22) {
+            errno = 0;
+            char *num_end = nullptr;
+            unsigned long long value = std::strtoull(p, &num_end, 10);
+
+            if (errno != 0 || num_end == p || num_end != end) {
+                return false;
+            }
+            out = static_cast<uint64_t>(value);
+            return true;
+        }
+        p = end;
+        field++;
+    }
+    return false;
+}
+
+}  // namespace detail
 
 void Manager::on_sigchld()
 {

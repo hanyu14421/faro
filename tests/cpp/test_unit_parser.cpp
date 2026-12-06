@@ -160,6 +160,42 @@ void test_invalid_extension_and_syntax()
     CHECK(saw_syntax_error);
 }
 
+void test_signed_limits_and_duration_diagnostics()
+{
+    TempDir dir;
+    CHECK(dir.valid());
+    if (!dir.valid()) {
+        return;
+    }
+
+    const std::string good = dir.file(
+        "limits.service",
+        "command = /bin/true\n"
+        "nice = -5\n"
+        "oom-score-adj = -500\n"
+        "restart-delay = 5s\n");
+    faro::UnitFile unit = faro::parse_unit_file(good);
+
+    CHECK(unit.ok());
+    CHECK(unit.spec.nice == -5);
+    CHECK(unit.spec.oom_score_adj == -500);
+
+    const std::string bad = dir.file(
+        "bad-duration.service",
+        "command = /bin/true\n"
+        "restart-delay = 5m\n");
+    faro::UnitFile broken = faro::parse_unit_file(bad);
+
+    CHECK(!broken.ok());
+    bool saw_duration = false;
+    for (const faro::Diag &diag : broken.diags) {
+        if (diag.code == "FARO.E.UNIT.DURATION") {
+            saw_duration = true;
+        }
+    }
+    CHECK(saw_duration);
+}
+
 void test_missing_file_diagnostic()
 {
     faro::UnitFile unit = faro::parse_unit_file("/no/such/faro-test-unit.service");
@@ -175,6 +211,7 @@ int main()
     test_flat_service();
     test_mount_policy_precedence();
     test_invalid_extension_and_syntax();
+    test_signed_limits_and_duration_diagnostics();
     test_missing_file_diagnostic();
     if (failures != 0) {
         std::fprintf(stderr, "unit parser tests: %d failure(s)\n", failures);

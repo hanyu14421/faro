@@ -181,11 +181,16 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
         int n = snprintf(adjbuf, sizeof(adjbuf), "%d", spec->oom_score_adj);
 
         adjfd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
-        if (adjfd >= 0) {
-            if (n > 0) {
-                (void)write(adjfd, adjbuf, (size_t)n);
-            }
+        if (adjfd < 0) {
+            child_fail(status_fd, 126, errno);
+        }
+        if (n <= 0 || write(adjfd, adjbuf, (size_t)n) != n) {
+            int saved = errno;
             close(adjfd);
+            child_fail(status_fd, 126, saved != 0 ? saved : EIO);
+        }
+        if (close(adjfd) != 0) {
+            child_fail(status_fd, 126, errno);
         }
     }
 

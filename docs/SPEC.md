@@ -423,8 +423,8 @@ A timer uses `type = timer`; the file suffix may be `.timer`.
 | `faro-on-boot =` | since manager start, one-shot |
 | `faro-on-startup =` | same anchor (alias kept) |
 | `faro-on-active =` | since the timer started, one-shot |
-| `faro-on-unit-active =` | repeating while the target runs |
-| `faro-on-unit-inactive =` | repeating interval after the target stops |
+| `faro-on-unit-active =` | once per target activation (systemd semantics) |
+| `faro-on-unit-inactive =` | once per target deactivation (systemd semantics) |
 | `faro-on-calendar =` | repeating calendar expression |
 | `faro-accuracy-sec =` | may fire late, never early (default 0 = exact) |
 | `faro-randomized-delay-sec =` | uniform delay after the nominal onset |
@@ -668,8 +668,8 @@ faro-unit = backup.service          # default: the timer's own base name
 faro-on-boot = 45s                  # since manager start, one-shot
 faro-on-startup = 45s               # same anchor (alias kept)
 faro-on-active = 10min              # since the timer started, one-shot
-faro-on-unit-active = 5min          # repeating while the target runs
-faro-on-unit-inactive = 1h          # repeating interval after the target stops
+faro-on-unit-active = 5min          # once per target activation
+faro-on-unit-inactive = 1h          # once per target deactivation
 faro-on-calendar = Mon-Fri 02:30    # repeating calendar expression
 faro-accuracy-sec = 1s              # may fire up to 1s late, never early (default 0 = exact)
 faro-randomized-delay-sec = 5min    # uniform delay after the nominal onset
@@ -684,12 +684,13 @@ faro-persistent = yes               # catch up a missed calendar run (calendar o
   pass starts it with all dependency rules intact. A target that is already
   running is not restarted.
 - Only one loop timer is armed per unit, at the earliest of the triggers.
-- `faro-on-unit-active =` repeats while the target is active, counting from the
-  moment it became active (and from the last fire when it triggers against an
-  already-running target).
-- `faro-on-unit-inactive =` only counts after the target has actually run and
-  then stopped; a target that never started does not arm it. The reference
-  instant is the moment the manager observes the target reaching `STOPPED`.
+- `faro-on-unit-active =` fires once relative to the target's last activation.
+  A target that stays active does not make the timer repeat; stop and start it
+  again to schedule another occurrence.
+- `faro-on-unit-inactive =` counts once after the target has actually run and
+  then stopped; a target that never started does not arm it, and staying stopped
+  does not repeat the timer. The reference instant is the moment the manager
+  observes the target reaching `STOPPED`.
 - `faro-accuracy-sec =` may delay the wake-up by up to that value, never advance
   it (default 0, exact). This matches systemd; the nominal onset is remembered
   separately so calendar expressions do not re-fire in a loop.

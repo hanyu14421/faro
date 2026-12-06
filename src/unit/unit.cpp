@@ -268,7 +268,7 @@ UnitFile parse_unit_file(const std::string &path)
                          "ready-notification expects pipefd:N or pipevar:NAME");
             }
         } else if (key == "oom-score-adj") {
-            int v = parse_int(scalar_value(val), uf.spec.oom_score_adj);
+            int v = parse_signed_int(scalar_value(val), -1000001);
 
             if (v < -1000 || v > 1000) {
                 add_diag(uf, Severity::Error, "FARO.E.UNIT.OOMADJ", e.line, key,

@@ -42,6 +42,19 @@ struct Field {
         }
         return false;
     }
+
+    int max_value() const
+    {
+        int out = -1;
+
+        if (any) {
+            return 9999;
+        }
+        for (const auto &range : ranges) {
+            out = std::max(out, range.second);
+        }
+        return out;
+    }
 };
 
 struct CalSpec {
@@ -398,7 +411,39 @@ time_t calendar_next(const CalSpec &spec, time_t base)
     if (localtime_r(&base, &start) == nullptr) {
         return -1;
     }
-    for (int day_offset = 0; day_offset <= 366 * 8; day_offset++) {
+    std::vector<int> hours;
+    std::vector<int> minutes;
+    std::vector<int> seconds;
+
+    for (int v = 0; v <= 23; v++) {
+        if (spec.hour.matches(v)) {
+            hours.push_back(v);
+        }
+    }
+    for (int v = 0; v <= 59; v++) {
+        if (spec.minute.matches(v)) {
+            minutes.push_back(v);
+        }
+    }
+    for (int v = 0; v <= 59; v++) {
+        if (spec.second.matches(v)) {
+            seconds.push_back(v);
+        }
+    }
+    if (hours.empty() || minutes.empty() || seconds.empty()) {
+        return -1;
+    }
+    int start_year = start.tm_year + 1900;
+    int max_year = spec.year.any ? start_year + 400 : spec.year.max_value();
+
+    if (max_year > 9999) {
+        max_year = 9999;
+    }
+    int base_hour = start.tm_hour;
+    int base_minute = start.tm_min;
+    int base_second = start.tm_sec;
+
+    for (int day_offset = 0; day_offset <= 366 * 10000; day_offset++) {
         struct tm date = start;
 
         // Normalize the date at noon to avoid DST midnight jumps.
@@ -414,6 +459,9 @@ time_t calendar_next(const CalSpec &spec, time_t base)
         }
         struct tm day {};
         localtime_r(&noon, &day);
+        if (day.tm_year + 1900 > max_year) {
+            return -1;
+        }
         if (!spec.weekday.matches(day.tm_wday)) {
             continue;
         }
@@ -426,28 +474,15 @@ time_t calendar_next(const CalSpec &spec, time_t base)
         if (!spec.year.matches(day.tm_year + 1900)) {
             continue;
         }
-        std::vector<int> hours;
-        std::vector<int> minutes;
-        std::vector<int> seconds;
-
-        for (int v = 0; v <= 23; v++) {
-            if (spec.hour.matches(v)) {
-                hours.push_back(v);
-            }
-        }
-        for (int v = 0; v <= 59; v++) {
-            if (spec.minute.matches(v)) {
-                minutes.push_back(v);
-            }
-        }
-        for (int v = 0; v <= 59; v++) {
-            if (spec.second.matches(v)) {
-                seconds.push_back(v);
-            }
-        }
         for (int h : hours) {
             for (int m : minutes) {
                 for (int s : seconds) {
+                    if (day_offset == 0 &&
+                        (h < base_hour ||
+                         (h == base_hour && (m < base_minute ||
+                                             (m == base_minute && s <= base_second))))) {
+                        continue;
+                    }
                     struct tm cand = day;
 
                     cand.tm_hour = h;

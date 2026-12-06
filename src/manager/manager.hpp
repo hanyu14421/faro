@@ -53,6 +53,7 @@ struct Unit {
     int start_timer = -1;
     uint64_t start_deadline_ns = 0;
     int bg_poll_timer = -1;
+    uint64_t bg_start_ticks = 0;  // /proc stat starttime, detects pid reuse
     int mount_fd = -1;       // status pipe for an in-flight mount helper
     void *mount_fd_tag = nullptr;  // loop fd registration owned with mount_fd
     pid_t mount_pid = 0;     // helper child performing mount(2)

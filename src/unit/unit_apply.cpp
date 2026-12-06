@@ -139,6 +139,29 @@ static bool parse_rlimit(const std::string &value, rlim_t *soft, rlim_t *hard)
 
 void apply_ini(UnitFile &uf, const Ini &ini)
 {
+    auto sec_value = [&](const IniEntry &entry, int fallback) {
+        bool ok = false;
+        int value = parse_sec(entry.value, fallback, &ok);
+
+        if (!ok) {
+            add_diag(uf, Severity::Error, "FARO.E.UNIT.DURATION", entry.line,
+                     entry.key, "invalid duration: " + entry.value);
+            return fallback;
+        }
+        return value;
+    };
+    auto duration_value = [&](const IniEntry &entry, double fallback) {
+        bool ok = false;
+        double value = parse_duration(entry.value, fallback, &ok);
+
+        if (!ok) {
+            add_diag(uf, Severity::Error, "FARO.E.UNIT.DURATION", entry.line,
+                     entry.key, "invalid duration: " + entry.value);
+            return fallback;
+        }
+        return value;
+    };
+
     for (const auto &e : ini.entries) {
 
         const std::string &sec = e.section;
@@ -298,9 +321,9 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                              "unsupported Restart value: " + e.value);
                 }
             } else if (key == "RestartSec") {
-                uf.spec.restart_sec = parse_sec(e.value, uf.spec.restart_sec);
+                uf.spec.restart_sec = sec_value(e, uf.spec.restart_sec);
             } else if (key == "StartLimitIntervalSec") {
-                uf.spec.start_limit_interval_sec = parse_duration(e.value, 1.0);
+                uf.spec.start_limit_interval_sec = duration_value(e, 1.0);
             } else if (key == "StartLimitBurst") {
                 char *end = nullptr;
                 long n = std::strtol(e.value.c_str(), &end, 10);
@@ -339,7 +362,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                              "NotifyAccess= supports main or all");
                 }
             } else if (key == "WatchdogSec") {
-                uf.spec.watchdog_sec = parse_sec(e.value, uf.spec.watchdog_sec);
+                uf.spec.watchdog_sec = sec_value(e, uf.spec.watchdog_sec);
                 if (uf.spec.type != SvcType::Notify && uf.spec.watchdog_sec > 0) {
                     add_diag(uf, Severity::Warning, "FARO.W.UNIT.WATCHDOG", e.line, key,
                              "WatchdogSec= only takes effect with Type=notify");
@@ -362,7 +385,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                              "failure-conditions expects none, process-stops or process-fails: " + e.value);
                 }
             } else if (key == "restart-delay") {
-                uf.spec.restart_sec = parse_sec(e.value, uf.spec.restart_sec);
+                uf.spec.restart_sec = sec_value(e, uf.spec.restart_sec);
             } else if (key == "KillMode") {
                 if (e.value == "control-group" || e.value == "cgroup") {
                     uf.spec.kill_mode = KillMode::ControlGroup;
@@ -379,17 +402,20 @@ void apply_ini(UnitFile &uf, const Ini &ini)
             } else if (key == "FinalKillSignal") {
                 uf.spec.final_kill_signal = e.value;
             } else if (key == "TimeoutStopSec") {
-                uf.spec.stop_timeout_sec = parse_sec(e.value, uf.spec.stop_timeout_sec);
+                uf.spec.stop_timeout_sec = sec_value(e, uf.spec.stop_timeout_sec);
             } else if (key == "TimeoutStartSec") {
-                uf.spec.start_timeout_sec = parse_sec(e.value, uf.spec.start_timeout_sec);
+                uf.spec.start_timeout_sec = sec_value(e, uf.spec.start_timeout_sec);
             } else if (key == "UMask") {
                 uf.spec.umask = static_cast<int>(std::strtol(e.value.c_str(), nullptr, 8));
             } else if (key == "Nice") {
-                uf.spec.nice = parse_int(e.value, uf.spec.nice);
-                if (uf.spec.nice < -20 || uf.spec.nice > 19) {
+                int nice = parse_signed_int(e.value, -1000001);
+
+                if (nice < -20 || nice > 19) {
                     add_diag(uf, Severity::Error, "FARO.E.UNIT.NICE", e.line, key,
                              "Nice= must be between -20 and 19");
                     uf.spec.nice = 999;
+                } else {
+                    uf.spec.nice = nice;
                 }
             } else if (key == "restart-limit-count") {
                 uf.spec.restart_limit = parse_int(e.value, uf.spec.restart_limit);
@@ -398,7 +424,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                 add_diag(uf, Severity::Info, "FARO.I.CGROUP.PLACEMENT", e.line, key,
                          "faro joins this existing leaf cgroup at start; it never creates or limits one");
             } else if (key == "start-timeout") {
-                uf.spec.start_timeout_sec = parse_sec(e.value, uf.spec.start_timeout_sec);
+                uf.spec.start_timeout_sec = sec_value(e, uf.spec.start_timeout_sec);
             } else if (key == "PIDFile") {
                 uf.spec.pid_file = e.value;
             } else if (key == "ChainTo") {
@@ -430,7 +456,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                     uf.spec.rlimits.push_back(rl);
                 }
             } else if (key == "stop-timeout") {
-                uf.spec.stop_timeout_sec = parse_sec(e.value, uf.spec.stop_timeout_sec);
+                uf.spec.stop_timeout_sec = sec_value(e, uf.spec.stop_timeout_sec);
             } else {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
                          "unknown or unimplemented [Service] directive");
@@ -453,23 +479,23 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                 add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
                          "[Timer] is only valid in a .timer unit");
             } else if (key == "OnBootSec") {
-                uf.timer.on_boot_sec = parse_duration(e.value, -1);
+                uf.timer.on_boot_sec = duration_value(e, -1);
             } else if (key == "OnStartupSec") {
-                uf.timer.on_startup_sec = parse_duration(e.value, -1);
+                uf.timer.on_startup_sec = duration_value(e, -1);
             } else if (key == "OnActiveSec") {
-                uf.timer.on_active_sec = parse_duration(e.value, -1);
+                uf.timer.on_active_sec = duration_value(e, -1);
             } else if (key == "OnUnitActiveSec") {
-                uf.timer.on_unit_active_sec = parse_duration(e.value, -1);
+                uf.timer.on_unit_active_sec = duration_value(e, -1);
             } else if (key == "OnUnitInactiveSec") {
-                uf.timer.on_unit_inactive_sec = parse_duration(e.value, -1);
+                uf.timer.on_unit_inactive_sec = duration_value(e, -1);
             } else if (key == "OnCalendar") {
                 uf.timer.on_calendar.push_back(e.value);
             } else if (key == "Unit") {
                 uf.timer.unit = strip_unit_suffix(e.value);
             } else if (key == "AccuracySec") {
-                uf.timer.accuracy_sec = parse_duration(e.value, 1.0);
+                uf.timer.accuracy_sec = duration_value(e, 1.0);
             } else if (key == "RandomizedDelaySec") {
-                uf.timer.randomized_sec = parse_duration(e.value, 0.0);
+                uf.timer.randomized_sec = duration_value(e, 0.0);
             } else if (key == "RemainAfterElapse") {
                 uf.timer.remain_after_elapse = (e.value == "yes" || e.value == "true");
             } else if (key == "Persistent") {

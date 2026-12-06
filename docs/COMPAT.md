@@ -19,6 +19,12 @@ These are design decisions, not missing features.
 | `BusName=`, `Forking=`, `Idle=` | **never** | no D-Bus, no forking detection |
 | per-service mount namespaces, autofs, udev hotplug | **never** | faro manages mounts as units, not as a device-discovery system |
 
+## Explicit limits
+
+- dinit `$1` service arguments are not implemented. `$1` in a command expands to
+  the empty string; `faro-ctl start` does not accept per-start arguments. Do not
+  rely on `$1` until argument passing exists.
+
 ## Supported now
 
 The runtime is dinit syntax, not a systemd INI compatibility layer.

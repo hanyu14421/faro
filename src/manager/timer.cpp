@@ -193,24 +193,17 @@ bool missed_calendar(const TimerSpec &spec, time_t last, time_t now, time_t &fou
     bool any = false;
 
     for (const std::string &cal : spec.on_calendar) {
-        time_t base = last;
         time_t cand = 0;
         std::string err;
 
-        for (int i = 0; i < 2048; i++) {
-            if (!timer_calendar_next(cal, base, cand, err)) {
-                break;
-            }
-            if (cand > now) {
-                break;
-            }
-            found = any ? std::min(found, cand) : cand;
-            any = true;
-            if (cand == base) {
-                break;
-            }
-            base = cand;
+        /* Persistent timers need the earliest occurrence missed since the
+         * saved wall time, not every occurrence in between.  Asking for the
+         * first one also removes the old 2048-occurrence cutoff. */
+        if (!timer_calendar_next(cal, last, cand, err) || cand > now) {
+            continue;
         }
+        found = any ? std::min(found, cand) : cand;
+        any = true;
     }
     return any;
 }
@@ -369,16 +362,14 @@ void Manager::handle_timer_unit(int idx)
     u.timer_last_wall = (u.timer_next_wall > u.timer_last_wall) ? u.timer_next_wall : wall;
     u.timer_next_wall = 0;
     u.timer_next_ns = 0;
-    u.timer_inactive_since_ns = 0;
 
     int t = index_of(u.file.timer.unit);
     bool target_active_now =
         t >= 0 && units_[static_cast<size_t>(t)].svc.state != FARO_STOPPED;
 
-    if (target_active_now && u.file.timer.on_unit_active_sec >= 0) {
-        // Repeating OnUnitActiveSec: count the next interval from this fire.
-        u.timer_active_since_ns = faro_now_ns();
-    } else if (!target_active_now) {
+    if (!target_active_now) {
+        // systemd semantics: OnUnitActiveSec is relative to the last activation,
+        // so a target that stays active does not make the timer repeat.
         u.timer_active_since_ns = 0;
     }
     if (t < 0) {

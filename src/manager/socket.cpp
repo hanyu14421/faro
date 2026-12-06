@@ -76,6 +76,14 @@ int bind_unix(const SocketListen &l, const SocketSpec &spec, int type, std::stri
         (void)close(fd);
         return -1;
     }
+    struct stat st {};
+
+    if (lstat(l.address.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) {
+        err = "bind " + l.address + ": path is not a socket after bind";
+        (void)close(fd);
+        (void)unlink(l.address.c_str());
+        return -1;
+    }
     if ((type == SOCK_STREAM || type == SOCK_SEQPACKET) && listen(fd, spec.backlog) != 0) {
         err = "listen " + l.address + ": " + std::string(std::strerror(errno));
         (void)close(fd);
@@ -107,16 +115,30 @@ int bind_inet(const SocketListen &l, const SocketSpec &spec, int type, std::stri
     std::string addr = l.address;
     std::string host;
     std::string port;
-    size_t colon = addr.find_last_of(':');
 
-    if (colon == std::string::npos) {
-        port = addr;
+    if (!addr.empty() && addr.front() == '[') {
+        size_t close = addr.find(']');
+
+        if (close == std::string::npos ||
+            (close + 1 < addr.size() && addr[close + 1] != ':')) {
+            err = "IPv6 address must use [addr]:port: " + l.address;
+            return -1;
+        }
+        host = addr.substr(1, close - 1);
+        port = close + 1 < addr.size() ? addr.substr(close + 2) : "0";
     } else {
-        host = addr.substr(0, colon);
-        port = addr.substr(colon + 1);
-    }
-    if (host.size() > 1 && host.front() == '[' && host.back() == ']') {
-        host = host.substr(1, host.size() - 2);
+        size_t colon = addr.find_last_of(':');
+
+        if (colon == std::string::npos) {
+            port = addr;
+        } else {
+            host = addr.substr(0, colon);
+            port = addr.substr(colon + 1);
+            if (host.find(':') != std::string::npos) {
+                err = "IPv6 address must use [addr]:port: " + l.address;
+                return -1;
+            }
+        }
     }
     if (host.empty()) {
         host = "0.0.0.0";
@@ -186,19 +208,29 @@ int bind_inet(const SocketListen &l, const SocketSpec &spec, int type, std::stri
 
 int bind_fifo(const SocketListen &l, const SocketSpec &spec, long mode, std::string &err)
 {
-    if (mkfifo(l.address.c_str(), static_cast<mode_t>(mode)) != 0 && errno != EEXIST) {
+    bool created = false;
+
+    if (mkfifo(l.address.c_str(), static_cast<mode_t>(mode)) == 0) {
+        created = true;
+    } else if (errno != EEXIST) {
         err = "mkfifo " + l.address + ": " + std::string(std::strerror(errno));
         return -1;
     }
     if ((spec.uid >= 0 || spec.gid >= 0) &&
         chown(l.address.c_str(), spec.uid, spec.gid) != 0) {
         err = "chown " + l.address + ": " + std::string(std::strerror(errno));
+        if (created) {
+            (void)unlink(l.address.c_str());
+        }
         return -1;
     }
     int fd = open(l.address.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
 
     if (fd < 0) {
         err = "open fifo " + l.address + ": " + std::string(std::strerror(errno));
+        if (created) {
+            (void)unlink(l.address.c_str());
+        }
     }
     return fd;
 }

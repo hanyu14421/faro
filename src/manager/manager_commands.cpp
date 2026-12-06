@@ -263,29 +263,38 @@ void Manager::shutdown(ShutdownAction action)
     advance_shutdown();
 }
 
-void Manager::sweep_stop_deadlines()
+void Manager::sweep_lifecycle_deadlines()
 {
     uint64_t now = faro_now_ns();
 
     for (size_t i = 0; i < units_.size(); i++) {
         Unit &u = units_[i];
+        int idx = static_cast<int>(i);
 
-        if (u.svc.state != FARO_STOPPING || u.stop_timer >= 0) {
+        /* Every lifecycle path records an absolute deadline before arming
+         * its one-shot timer. If the timer table was full, the saved
+         * deadline is the fallback: the manager tick enforces it instead of
+         * leaving a unit stuck in STOPPING or STARTING forever. */
+        if (u.svc.state == FARO_STOPPING && u.stop_timer < 0 &&
+            (u.stop_deadline_ns == 0 || now >= u.stop_deadline_ns)) {
+            handle_stop_timer(idx);
             continue;
         }
-        /* The stop path always records a deadline before arming the timer.
-         * If the timer table was full, the saved deadline is the fallback:
-         * the manager tick escalates instead of leaving the unit STOPPING
-         * forever. A zero deadline means the deadline already expired. */
-        if (u.stop_deadline_ns == 0 || now >= u.stop_deadline_ns) {
-            handle_stop_timer(static_cast<int>(i));
+        if (u.svc.state == FARO_STARTING && u.start_timer < 0 &&
+            u.start_deadline_ns != 0 && now >= u.start_deadline_ns) {
+            handle_start_timer(idx);
+        }
+        if (u.file.kind == UnitKind::Mount && u.svc.state == FARO_STARTING &&
+            u.mount_pid > 0 && u.mount_timer < 0 && u.mount_deadline_ns != 0 &&
+            now >= u.mount_deadline_ns) {
+            handle_mount_timeout(u.id);
         }
     }
 }
 
 void Manager::advance_shutdown()
 {
-    sweep_stop_deadlines();
+    sweep_lifecycle_deadlines();
     for (int iter = 0; iter < 64; iter++) {
         bool running = false;
         bool progress = false;
@@ -365,7 +374,7 @@ bool Manager::finished() const
 
 void Manager::advance()
 {
-    sweep_stop_deadlines();
+    sweep_lifecycle_deadlines();
     if (shutting_down_) {
         advance_shutdown();
         publish_events();

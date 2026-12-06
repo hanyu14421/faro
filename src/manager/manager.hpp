@@ -50,11 +50,13 @@ struct Unit {
     uint64_t stop_deadline_ns = 0;
     bool stop_final_sent = false;
     int start_timer = -1;
+    uint64_t start_deadline_ns = 0;
     int bg_poll_timer = -1;
     int mount_fd = -1;       // status pipe for an in-flight mount helper
     pid_t mount_pid = 0;     // helper child performing mount(2)
     bool mount_orphan = false;  // helper was killed; reap and clean up late mount
     int mount_timer = -1;
+    uint64_t mount_deadline_ns = 0;
     bool smooth_restarting = false;
     int notify_fd = -1;
     int ready_fd = -1;       // dinit ready-notification pipe
@@ -218,7 +220,7 @@ private:
     void cancel_restart_timer(int idx);
     void cancel_stop_timer(int idx);
     void arm_stop_timer(int idx, uint64_t delay_ns);
-    void sweep_stop_deadlines();
+    void sweep_lifecycle_deadlines();
     int stop_signal_of(const Unit &u) const;
     void release_stopped(int idx, int status);
     void release_dependencies(int idx);

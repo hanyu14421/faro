@@ -165,10 +165,14 @@ int Manager::start_mount(int idx)
         detail::MountTag *timer_tag = new detail::MountTag{this, u.id};
         uint64_t delay = static_cast<uint64_t>(u.file.mount.timeout_sec) * 1000000000ull;
 
-        u.mount_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay,
+        u.mount_deadline_ns = faro_now_ns() + delay;
+        u.mount_timer = faro_loop_add_timer(loop_, u.mount_deadline_ns,
                                            detail::mount_timeout_cb, timer_tag);
         if (u.mount_timer < 0) {
             delete timer_tag;
+            note("ERR", "unit " + std::string(u.svc.name) +
+                             ": no timer slot for mount timeout; "
+                             "manager tick will enforce the deadline");
         }
     }
     return 0;
@@ -178,6 +182,7 @@ void Manager::cancel_mount_helper(int idx)
 {
     Unit &u = units_[idx];
 
+    u.mount_deadline_ns = 0;
     if (u.mount_fd >= 0) {
         (void)faro_loop_del_fd(loop_, u.mount_fd);
         close(u.mount_fd);
@@ -208,6 +213,7 @@ void Manager::handle_mount_result(uint64_t unit_id, int rc)
     Unit &u = units_[idx];
 
     u.mount_pid = 0;
+    u.mount_deadline_ns = 0;
     if (u.mount_fd >= 0) {
         (void)faro_loop_del_fd(loop_, u.mount_fd);
         close(u.mount_fd);
@@ -249,6 +255,7 @@ void Manager::handle_mount_timeout(uint64_t unit_id)
     /* This callback owns the timer tag; stop cancel_mount_helper() from
      * deleting it a second time.  The timer slot has already fired. */
     u.mount_timer = -1;
+    u.mount_deadline_ns = 0;
 
     /* Keep the helper pid: after SIGKILL it may still return from mount(2)
      * and leave a mounted filesystem behind.  cleanup_mount_orphan() will

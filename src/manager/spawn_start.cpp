@@ -91,11 +91,15 @@ void Manager::arm_start_timer(int idx)
     detail::TimerTag *tag = new detail::TimerTag{this, u.id, false};
     uint64_t timeout_ns =
         static_cast<uint64_t>(u.file.spec.start_timeout_sec) * k_ns_per_sec;
+    uint64_t deadline = faro_now_ns() + timeout_ns;
 
-    u.start_timer = faro_loop_add_timer(loop_, faro_now_ns() + timeout_ns,
-                                        detail::start_timer_cb, tag);
+    u.start_deadline_ns = deadline;
+    u.start_timer = faro_loop_add_timer(loop_, deadline, detail::start_timer_cb, tag);
     if (u.start_timer < 0) {
         delete tag;
+        note("ERR", "unit " + std::string(u.svc.name) +
+                         ": no timer slot for start timeout; "
+                         "manager tick will enforce the deadline");
     }
 }
 
@@ -103,6 +107,7 @@ void Manager::cancel_start_timer(int idx)
 {
     Unit &u = units_[idx];
 
+    u.start_deadline_ns = 0;
     if (u.start_timer < 0) {
         return;
     }
@@ -121,6 +126,7 @@ void Manager::handle_start_timer(int idx)
     Unit &u = units_[idx];
 
     u.start_timer = -1;
+    u.start_deadline_ns = 0;
     if (u.svc.state != FARO_STARTING && !(u.svc.state == FARO_STARTED && u.stage == Stage::Post)) {
         return;
     }

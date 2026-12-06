@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -22,6 +23,23 @@
 } while (0)
 
 namespace {
+
+/* Test-only interposition for the mount helper. The flag is inherited across
+ * fork, so the helper blocks before entering mount(2) while the timeout path
+ * under test runs in the manager. */
+static volatile int g_block_mount = 0;
+
+extern "C" int mount(const char *source, const char *target,
+                     const char *filesystemtype, unsigned long mountflags,
+                     const void *data)
+{
+    if (g_block_mount) {
+        for (;;) {
+            pause();
+        }
+    }
+    return (int)syscall(SYS_mount, source, target, filesystemtype, mountflags, data);
+}
 
 struct TempTree {
     std::string path;
@@ -521,6 +539,133 @@ int test_stop_timeout_survives_timer_exhaustion()
     return 0;
 }
 
+int test_start_timeout_survives_timer_exhaustion()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = scripted\n"
+                          "command = /bin/sh -c 'trap \"\" TERM; exec /bin/sleep 60'\n"
+                          "start-timeout = 1\n"
+                          "restart = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    /* Exhaust the table before start arms its timeout. */
+    TimerFlag long_lived;
+    for (int i = 0; i < FARO_MAX_TIMERS; i++) {
+        CHECK(faro_loop_add_timer(&loop.loop,
+                                  faro_now_ns() + 3600ull * 1000000000ull,
+                                  mark_timer_fired, &long_lived) >= 0);
+    }
+
+    CHECK(manager.start("worker.service", err) == 0);
+    int index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    const faro::Unit &unit = manager.units()[static_cast<size_t>(index)];
+    pid_t pid = unit.main_pid > 0 ? unit.main_pid : unit.svc.pid;
+    CHECK(pid > 1);
+    ChildGuard child{pid, false};
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STARTING);
+    CHECK(manager.units()[static_cast<size_t>(index)].start_timer < 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].start_deadline_ns != 0);
+
+    int status = 0;
+    pid_t reaped = 0;
+    for (int attempt = 0; attempt < 40 && reaped == 0; attempt++) {
+        manager.advance();
+        pid_t result;
+        do {
+            result = waitpid(pid, &status, WNOHANG);
+        } while (result < 0 && errno == EINTR);
+        if (result == pid) {
+            reaped = pid;
+        } else {
+            usleep(100000);
+        }
+    }
+    CHECK(reaped == pid);
+    child.reaped = true;
+    manager.handle_child(pid, status);
+    manager.advance();
+
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPED);
+    return 0;
+}
+
+int test_mount_timeout_survives_timer_exhaustion()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string where = tree.path + "/mountpoint";
+    CHECK(tree.write_unit("data.mount",
+                          "type = mount\n"
+                          "what = none\n"
+                          "where = " + where + "\n"
+                          "fstype = tmpfs\n"
+                          "faro-mount-timeout = 1\n"
+                          "faro-mount-failure = continue\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    TimerFlag long_lived;
+    for (int i = 0; i < FARO_MAX_TIMERS; i++) {
+        CHECK(faro_loop_add_timer(&loop.loop,
+                                  faro_now_ns() + 3600ull * 1000000000ull,
+                                  mark_timer_fired, &long_lived) >= 0);
+    }
+
+    g_block_mount = 1;
+    CHECK(manager.start("data.mount", err) == 0);
+    g_block_mount = 0;
+    int index = manager.index_of("data.mount");
+    CHECK(index >= 0);
+    pid_t pid = manager.units()[static_cast<size_t>(index)].mount_pid;
+    CHECK(pid > 1);
+    ChildGuard child{pid, false};
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STARTING);
+    CHECK(manager.units()[static_cast<size_t>(index)].mount_timer < 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].mount_deadline_ns != 0);
+
+    int status = 0;
+    pid_t reaped = 0;
+    for (int attempt = 0; attempt < 40 && reaped == 0; attempt++) {
+        manager.advance();
+        pid_t result;
+        do {
+            result = waitpid(pid, &status, WNOHANG);
+        } while (result < 0 && errno == EINTR);
+        if (result == pid) {
+            reaped = pid;
+        } else {
+            usleep(100000);
+        }
+    }
+    CHECK(reaped == pid);
+    child.reaped = true;
+    manager.handle_child(pid, status);
+    manager.advance();
+
+    index = manager.index_of("data.mount");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(index)].mount_pid == 0);
+    CHECK(!manager.units()[static_cast<size_t>(index)].mount_orphan);
+    return 0;
+}
+
 int test_manual_start_cancels_pending_automatic_restart()
 {
     TempTree tree;
@@ -604,6 +749,8 @@ int main()
         test_reload_preserves_stop_timeout_escalation() != 0 ||
         test_reload_preserves_pending_restart() != 0 ||
         test_stop_timeout_survives_timer_exhaustion() != 0 ||
+        test_start_timeout_survives_timer_exhaustion() != 0 ||
+        test_mount_timeout_survives_timer_exhaustion() != 0 ||
         test_manual_start_cancels_pending_automatic_restart() != 0) {
         return 1;
     }

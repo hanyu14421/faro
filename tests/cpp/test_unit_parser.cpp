@@ -1,0 +1,182 @@
+// Faro test suite — flat unit parser tests.
+// SPDX-License-Identifier: MIT
+#include "unit/unit.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <unistd.h>
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        std::fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #expr); \
+        failures++; \
+    } \
+} while (0)
+
+class TempDir {
+public:
+    TempDir()
+    {
+        char pattern[] = "/tmp/faro-test-XXXXXX";
+        char *created = mkdtemp(pattern);
+        if (created != nullptr) {
+            path_ = created;
+        }
+    }
+
+    ~TempDir()
+    {
+        if (!path_.empty()) {
+            std::string command = "rm -rf -- '" + path_ + "'";
+            (void)std::system(command.c_str());
+        }
+    }
+
+    std::string file(const std::string &name, const std::string &contents) const
+    {
+        std::string path = path_ + "/" + name;
+        std::ofstream out(path);
+        out << contents;
+        out.close();
+        return out ? path : std::string();
+    }
+
+    bool valid() const { return !path_.empty(); }
+
+private:
+    std::string path_;
+};
+
+void test_flat_service()
+{
+    TempDir dir;
+    CHECK(dir.valid());
+    if (!dir.valid()) {
+        return;
+    }
+
+    const std::string path = dir.file(
+        "worker.service",
+        "# flat syntax\n"
+        "command = /bin/echo hello\n"
+        "depends-on = network.service storage\n"
+        "waits-for = logger.service\n"
+        "depends-ms = base.target\n"
+        "after = alpha.service\n"
+        "before = beta.service\n"
+        "restart = on-failure\n"
+        "restart-delay = 3\n"
+        "faro-description = \"worker process\"\n"
+        "faro-notify-access = all\n");
+    CHECK(!path.empty());
+
+    faro::UnitFile unit = faro::parse_unit_file(path);
+    CHECK(unit.ok());
+    CHECK(unit.kind == faro::UnitKind::Service);
+    CHECK(unit.name == "worker");
+    CHECK(unit.spec.exec_start.size() == 2u);
+    CHECK(unit.spec.exec_start[0] == "/bin/echo");
+    CHECK(unit.spec.exec_start[1] == "hello");
+    CHECK(unit.spec.requires_names.size() == 2u);
+    CHECK(unit.spec.requires_names[0] == "network");
+    CHECK(unit.spec.requires_names[1] == "storage");
+    CHECK(unit.spec.wants_names.size() == 1u);
+    CHECK(unit.spec.wants_names[0] == "logger");
+    CHECK(unit.spec.milestones_names.size() == 1u);
+    CHECK(unit.spec.milestones_names[0] == "base");
+    CHECK(unit.spec.after_names.size() == 1u);
+    CHECK(unit.spec.after_names[0] == "alpha");
+    CHECK(unit.spec.before_names.size() == 1u);
+    CHECK(unit.spec.before_names[0] == "beta");
+    CHECK(unit.spec.restart == faro::RestartPolicy::OnFailure);
+    CHECK(unit.spec.restart_sec == 3);
+    CHECK(unit.spec.description == "worker process");
+    CHECK(unit.spec.notify_access == faro::NotifyAccess::All);
+}
+
+void test_mount_policy_precedence()
+{
+    TempDir dir;
+    CHECK(dir.valid());
+    if (!dir.valid()) {
+        return;
+    }
+
+    const std::string path = dir.file(
+        "data.mount",
+        "what = /dev/test\n"
+        "where = /data\n"
+        "fstype = ext4\n"
+        "faro-mount-critical = yes\n"
+        "faro-mount-failure = continue\n");
+    faro::UnitFile unit = faro::parse_unit_file(path);
+
+    CHECK(unit.ok());
+    CHECK(unit.kind == faro::UnitKind::Mount);
+    CHECK(unit.mount.what == "/dev/test");
+    CHECK(unit.mount.where == "/data");
+    CHECK(unit.mount.fstype == "ext4");
+    CHECK(unit.mount.critical);
+    CHECK(unit.mount.failure_action == faro::MountFailureAction::Continue);
+    CHECK(!faro::mount_is_emergency(unit.mount));
+}
+
+void test_invalid_extension_and_syntax()
+{
+    TempDir dir;
+    CHECK(dir.valid());
+    if (!dir.valid()) {
+        return;
+    }
+
+    const std::string path = dir.file(
+        "broken.service",
+        "command = /bin/true\n"
+        "faro-not-a-real-key = yes\n"
+        "this line has no equals\n");
+    faro::UnitFile unit = faro::parse_unit_file(path);
+
+    CHECK(!unit.ok());
+    bool saw_extension_error = false;
+    bool saw_syntax_error = false;
+    for (const faro::Diag &diag : unit.diags) {
+        if (diag.code == "FARO.E.UNIT.EXT") {
+            saw_extension_error = true;
+        }
+        if (diag.code == "FARO.E.UNIT.SYNTAX") {
+            saw_syntax_error = true;
+        }
+    }
+    CHECK(saw_extension_error);
+    CHECK(saw_syntax_error);
+}
+
+void test_missing_file_diagnostic()
+{
+    faro::UnitFile unit = faro::parse_unit_file("/tmp/faro-no-such-unit-should-exist.service");
+    CHECK(!unit.ok());
+    CHECK(!unit.diags.empty());
+    CHECK(unit.diags[0].code == "FARO.E.UNIT.OPEN");
+}
+
+}  // namespace
+
+int main()
+{
+    test_flat_service();
+    test_mount_policy_precedence();
+    test_invalid_extension_and_syntax();
+    test_missing_file_diagnostic();
+    if (failures != 0) {
+        std::fprintf(stderr, "unit parser tests: %d failure(s)\n", failures);
+        return 1;
+    }
+    std::puts("unit parser tests: PASS");
+    return 0;
+}

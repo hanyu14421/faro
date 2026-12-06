@@ -666,6 +666,165 @@ int test_mount_timeout_survives_timer_exhaustion()
     return 0;
 }
 
+int test_start_timeout_covers_exec_start_post()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = process\n"
+                          "command = /bin/sh -c 'trap \"\" TERM; exec /bin/sleep 60'\n"
+                          "faro-exec-start-post = /bin/sh -c 'trap \"\" TERM; exec /bin/sleep 60'\n"
+                          "start-timeout = 1\n"
+                          "restart = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    TimerFlag long_lived;
+    for (int i = 0; i < FARO_MAX_TIMERS; i++) {
+        CHECK(faro_loop_add_timer(&loop.loop,
+                                  faro_now_ns() + 3600ull * 1000000000ull,
+                                  mark_timer_fired, &long_lived) >= 0);
+    }
+
+    CHECK(manager.start("worker.service", err) == 0);
+    int index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    const faro::Unit &unit = manager.units()[static_cast<size_t>(index)];
+    pid_t main_pid = unit.main_pid;
+    pid_t aux_pid = unit.aux_pid;
+    CHECK(main_pid > 1);
+    CHECK(aux_pid > 1);
+    ChildGuard main_child{main_pid, false};
+    ChildGuard aux_child{aux_pid, false};
+    CHECK(unit.svc.state == FARO_STARTED);
+    CHECK(unit.stage == faro::Stage::Post);
+    CHECK(unit.start_timer < 0);
+    CHECK(unit.start_deadline_ns != 0);
+
+    int main_reaped = 0;
+    int aux_reaped = 0;
+    int main_status = 0;
+    int aux_status = 0;
+    for (int attempt = 0; attempt < 40 && (!main_reaped || !aux_reaped); attempt++) {
+        manager.advance();
+        if (!main_reaped) {
+            pid_t r = waitpid(main_pid, &main_status, WNOHANG);
+            if (r == main_pid) {
+                main_reaped = 1;
+            }
+        }
+        if (!aux_reaped) {
+            pid_t r = waitpid(aux_pid, &aux_status, WNOHANG);
+            if (r == aux_pid) {
+                aux_reaped = 1;
+            }
+        }
+        if (!main_reaped || !aux_reaped) {
+            usleep(100000);
+        }
+    }
+    CHECK(main_reaped && aux_reaped);
+    main_child.reaped = true;
+    aux_child.reaped = true;
+    manager.handle_child(main_pid, main_status);
+    manager.handle_child(aux_pid, aux_status);
+    manager.advance();
+
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPED);
+    return 0;
+}
+
+int test_restart_timer_survives_timer_exhaustion()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string marker = tree.path + "/first-attempt";
+    CHECK(tree.write_unit("worker.service",
+                          "type = process\n"
+                          "command = /bin/sh -c 'if [ ! -e " + marker +
+                          " ]; then : > " + marker + "; exit 1; fi; exec /bin/sleep 60'\n"
+                          "restart = on-failure\n"
+                          "restart-delay = 1\n"
+                          "restart-limit-count = 2\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    TimerFlag long_lived;
+    for (int i = 0; i < FARO_MAX_TIMERS; i++) {
+        CHECK(faro_loop_add_timer(&loop.loop,
+                                  faro_now_ns() + 3600ull * 1000000000ull,
+                                  mark_timer_fired, &long_lived) >= 0);
+    }
+
+    CHECK(manager.start("worker.service", err) == 0);
+    int index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    pid_t first_pid = manager.units()[static_cast<size_t>(index)].svc.pid;
+    CHECK(first_pid > 1);
+    ChildGuard first_child{first_pid, false};
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(first_pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    CHECK(waited == first_pid);
+    first_child.reaped = true;
+    manager.handle_child(first_pid, status);
+
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    const faro::Unit &u = manager.units()[static_cast<size_t>(index)];
+    CHECK(u.restart_pending);
+    CHECK(u.restart_timer < 0);
+    CHECK(u.restart_deadline_ns != 0);
+
+    auto old_generation = u.svc.generation;
+    pid_t second_pid = 0;
+    for (int attempt = 0; attempt < 30 && second_pid == 0; attempt++) {
+        manager.advance();
+        index = manager.index_of("worker.service");
+        CHECK(index >= 0);
+        const faro::Unit &now_unit = manager.units()[static_cast<size_t>(index)];
+        if (now_unit.svc.generation > old_generation && now_unit.svc.pid > 1) {
+            second_pid = now_unit.svc.pid;
+            break;
+        }
+        usleep(100000);
+    }
+    CHECK(second_pid > 1);
+    ChildGuard second_child{second_pid, false};
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.generation > old_generation);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STARTED);
+
+    CHECK(manager.stop("worker.service", err) == 0);
+    pid_t reaped;
+    do {
+        reaped = waitpid(second_pid, &status, 0);
+    } while (reaped < 0 && errno == EINTR);
+    CHECK(reaped == second_pid);
+    second_child.reaped = true;
+    manager.handle_child(second_pid, status);
+    manager.advance();
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPED);
+    return 0;
+}
+
 int test_manual_start_cancels_pending_automatic_restart()
 {
     TempTree tree;
@@ -751,6 +910,8 @@ int main()
         test_stop_timeout_survives_timer_exhaustion() != 0 ||
         test_start_timeout_survives_timer_exhaustion() != 0 ||
         test_mount_timeout_survives_timer_exhaustion() != 0 ||
+        test_start_timeout_covers_exec_start_post() != 0 ||
+        test_restart_timer_survives_timer_exhaustion() != 0 ||
         test_manual_start_cancels_pending_automatic_restart() != 0) {
         return 1;
     }

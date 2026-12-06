@@ -82,8 +82,11 @@ failed to start and never aborts the stop path.
 Lifecycle timers are one-shot event-loop slots. Stop, start and mount timeouts
 save an absolute deadline before arming their timer. If the timer table is
 full, faro logs an error and does not depend on the missing timer: the manager
-tick still observes the saved deadline and escalates then. Timer exhaustion
-therefore cannot leave a unit `STOPPING` or `STARTING` forever.
+tick still observes the saved deadline and escalates then. This applies while
+`ExecStartPost` is running as well as during the main start phase. A pending
+automatic restart keeps its deadline and is started by the tick if its timer
+could not be armed. Timer exhaustion therefore cannot leave a unit `STOPPING`
+or `STARTING` forever, nor silently drop a scheduled restart.
 
 `ExecStop` and `ExecStopPost` are sequential. `ExecStopPost` gets its own
 bounded timer: the same `stop-timeout` is restarted when the hook is spawned,

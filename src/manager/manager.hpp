@@ -69,7 +69,7 @@ struct Unit {
     int restart_count = 0;
     std::vector<uint64_t> start_times;
     bool restart_after_stop = false;
-    bool restart_pending = false;      // a restart timer is armed and final failure is not decided
+    bool restart_pending = false;      // a restart is scheduled and final failure is not decided
     bool failure_propagated = false;   // failed dependents have already been notified
     bool stop_propagated = false;      // dependents have already been stopped
     bool keep_failed_after_stop = false;  // failed=1 must survive the stop path

@@ -75,7 +75,10 @@ int Manager::start_unit(int idx)
     u.step = 0;
     arm_start_timer(idx);
     spawn_next(idx);
-    if (u.svc.state == FARO_STARTED) {
+    /* ExecStartPost is still part of the start attempt.  Keep the start
+     * timeout armed until the hook has completed (spawn_post cancels it when
+     * there is no hook, and the Post exit path cancels it on completion). */
+    if (u.svc.state == FARO_STARTED && u.stage != Stage::Post) {
         cancel_start_timer(idx);
     }
     return (u.svc.state == FARO_STOPPED) ? -1 : 0;
@@ -375,10 +378,12 @@ void Manager::arm_restart_at(int idx, uint64_t deadline_ns)
     u.restart_timer = faro_loop_add_timer(loop_, deadline_ns, detail::restart_timer_cb, tag);
     if (u.restart_timer < 0) {
         delete tag;
-    } else {
-        u.restart_pending = true;
-        u.restart_deadline_ns = deadline_ns;
+        note("ERR", "unit " + std::string(u.svc.name) +
+                         ": no timer slot for restart; "
+                         "manager tick will enforce the deadline");
     }
+    u.restart_pending = true;
+    u.restart_deadline_ns = deadline_ns;
 }
 
 int Manager::reload_unit(const std::string &name, std::string &err)

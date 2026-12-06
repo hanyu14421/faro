@@ -280,9 +280,15 @@ void Manager::sweep_lifecycle_deadlines()
             handle_stop_timer(idx);
             continue;
         }
-        if (u.svc.state == FARO_STARTING && u.start_timer < 0 &&
-            u.start_deadline_ns != 0 && now >= u.start_deadline_ns) {
+        if ((u.svc.state == FARO_STARTING ||
+             (u.svc.state == FARO_STARTED && u.stage == Stage::Post)) &&
+            u.start_timer < 0 && u.start_deadline_ns != 0 &&
+            now >= u.start_deadline_ns) {
             handle_start_timer(idx);
+        }
+        if (u.restart_pending && u.restart_timer < 0 &&
+            u.restart_deadline_ns != 0 && now >= u.restart_deadline_ns) {
+            handle_restart_timer(idx);
         }
         if (u.file.kind == UnitKind::Mount && u.svc.state == FARO_STARTING &&
             u.mount_pid > 0 && u.mount_timer < 0 && u.mount_deadline_ns != 0 &&

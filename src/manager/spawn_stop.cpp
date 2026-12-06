@@ -357,7 +357,7 @@ void Manager::handle_child(pid_t pid, int status)
     }
     // A process that simply finished is not meant to run again; leaving the
     // target at STARTED would make advance() respawn it on every tick.
-    if (u.restart_timer < 0) {
+    if (u.restart_timer < 0 && !u.restart_pending) {
         if ((ok || u.file.spec.always_chain) && u.svc.target == FARO_STARTED) {
             chain_after_exit(idx);
         }

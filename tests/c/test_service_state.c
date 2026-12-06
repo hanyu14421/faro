@@ -19,6 +19,10 @@ static int test_process_lifecycle(void)
 {
     struct faro_service svc;
 
+    CHECK(faro_service_request_start(NULL) == -EINVAL);
+    CHECK(faro_service_request_stop(NULL) == -EINVAL);
+    CHECK(faro_service_is_active(NULL) == 0);
+
     faro_service_init(&svc, "web", FARO_TYPE_PROCESS);
     CHECK(strcmp(svc.name, "web") == 0);
     CHECK(svc.state == FARO_STOPPED);

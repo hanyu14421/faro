@@ -10,7 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <linux/capability.h>
-#include <linux/prctl.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -26,6 +25,17 @@ extern char **environ;
 /* Resolve argv[0] using the service's own PATH, not the manager's environ.
  * execvpe(3) consults the calling process environment, which is wrong when a
  * unit overrides PATH. */
+#if defined(__GNUC__) && !defined(__clang__)
+/* GCC -fanalyzer reports the intentional dup2() targets (and the source fd
+ * closed immediately afterwards) as leaked descriptors.  Those fds become
+ * the child's stdin/stdout/stderr and must stay open across exec.  GCC 13
+ * renamed the warning from analyzer-file-leak to analyzer-fd-leak. */
+#pragma GCC diagnostic ignored "-Wanalyzer-file-leak"
+#if __GNUC__ >= 13
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
+#endif
+
 static int exec_with_path(char *const *argv, char *const *envp)
 {
     const char *path = FARO_DEFAULT_PATH;

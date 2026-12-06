@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "manager/manager.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>

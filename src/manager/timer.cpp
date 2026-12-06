@@ -396,12 +396,12 @@ void Manager::handle_timer_unit(int idx)
 
     if (!err.empty()) {
         note("ERR", "timer " + u.file.name + ": " + err);
+        u.svc.failed = 1;
+        stop_timer(idx);
         return;
     }
     if (!nf.has && !u.file.timer.remain_after_elapse) {
-        u.svc.state = FARO_STOPPED;
-        u.svc.target = FARO_STOPPED;
-        u.svc.pid = 0;
+        stop_timer(idx);
         return;
     }
     arm_timer(idx);
@@ -432,11 +432,16 @@ void Manager::arm_timer(int idx)
 
     if (!err.empty()) {
         note("ERR", "timer " + u.file.name + ": " + err);
+        u.svc.failed = 1;
+        stop_timer(idx);
         return;
     }
     if (!nf.has) {
         u.timer_next_ns = 0;
         u.timer_next_wall = 0;
+        if (!u.file.timer.remain_after_elapse) {
+            stop_timer(idx);
+        }
         return;
     }
     uint64_t now = faro_now_ns();

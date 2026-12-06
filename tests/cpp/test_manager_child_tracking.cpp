@@ -8,11 +8,14 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "faro/loop.h"
+#include "manager/control.hpp"
 #include "manager/manager.hpp"
 
 #define CHECK(expr) do { \
@@ -317,6 +320,17 @@ struct TimerFlag {
 void mark_timer_fired(void *user)
 {
     static_cast<TimerFlag *>(user)->fired = true;
+}
+
+int count_open_fds()
+{
+    int count = 0;
+
+    for (const auto &entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+        (void)entry;
+        count++;
+    }
+    return count;
 }
 
 bool run_loop_for(faro_loop *loop, uint64_t delay_ns)
@@ -1074,6 +1088,97 @@ int test_mount_result_releases_fd_tag_once()
 }
 
 
+int test_timer_natural_end_releases_dependencies()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("dep.service", kSleeper));
+    CHECK(tree.write_unit("once.timer",
+                          "type = timer\n"
+                          "depends-on = dep.service\n"
+                          "faro-unit = dep.service\n"
+                          "faro-on-active = 0.01\n"
+                          "faro-accuracy-sec = 0\n"
+                          "faro-remain-after-elapse = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("once.timer", err) == 0);
+
+    int dep_index = manager.index_of("dep.service");
+    CHECK(dep_index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(dep_index)].svc.state == FARO_STARTED);
+    ChildGuard dep_child{manager.units()[static_cast<size_t>(dep_index)].svc.pid, false};
+    CHECK(dep_child.pid > 1);
+
+    int timer_index = manager.index_of("once.timer");
+    CHECK(timer_index >= 0);
+    CHECK(run_loop_for(&loop.loop, 300ull * 1000000ull));
+    CHECK(timer_index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(timer_index)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(dep_index)].svc.target == FARO_STOPPED);
+
+    int status = 0;
+    pid_t reaped = 0;
+    for (int attempt = 0; attempt < 20 && reaped == 0; attempt++) {
+        pid_t result;
+
+        do {
+            result = waitpid(dep_child.pid, &status, WNOHANG);
+        } while (result < 0 && errno == EINTR);
+        if (result == dep_child.pid) {
+            reaped = result;
+        } else {
+            usleep(100000);
+        }
+    }
+    CHECK(reaped == dep_child.pid);
+    dep_child.reaped = true;
+    manager.handle_child(reaped, status);
+    manager.advance();
+    return 0;
+}
+
+int test_control_reply_error_closes_connection()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    const std::string path = tree.path + "/control.sock";
+    faro::Control control(&loop.loop, manager, path);
+    CHECK(control.listen(err));
+
+    int baseline = count_open_fds();
+    int client = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    CHECK(client >= 0);
+    struct sockaddr_un addr {};
+    addr.sun_family = AF_UNIX;
+    std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path.c_str());
+    CHECK(connect(client, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) == 0);
+    CHECK(run_loop_for(&loop.loop, 20ull * 1000000ull));
+
+    const char command[] = "{\"req\":\"1\",\"cmd\":\"ping\"}\n";
+    CHECK(write(client, command, sizeof(command) - 1) ==
+          static_cast<ssize_t>(sizeof(command) - 1));
+    (void)shutdown(client, SHUT_RDWR);
+    (void)close(client);
+
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    CHECK(count_open_fds() == baseline);
+    return 0;
+}
+
 }  // namespace
 
 int main()
@@ -1091,6 +1196,8 @@ int main()
         test_start_timeout_covers_exec_start_post() != 0 ||
         test_restart_timer_survives_timer_exhaustion() != 0 ||
         test_timer_unit_rearms_after_slot_exhaustion() != 0 ||
+        test_timer_natural_end_releases_dependencies() != 0 ||
+        test_control_reply_error_closes_connection() != 0 ||
         test_manual_start_cancels_pending_automatic_restart() != 0) {
         return 1;
     }

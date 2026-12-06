@@ -43,7 +43,6 @@ int signal_from_text(const std::string &text)
     return std::atoi(text.c_str());
 }
 
-
 ShutdownAction action_from(const Fields &f, const std::string &cmd)
 {
     std::string a = f.count("action") != 0 ? f.at("action") : cmd;
@@ -66,7 +65,6 @@ bool is_read_only(const std::string &cmd)
 }
 
 }  // namespace
-
 Control::Control(faro_loop *loop, Manager &mgr, std::string socket_path)
     : loop_(loop), mgr_(mgr), path_(std::move(socket_path))
 {
@@ -76,7 +74,6 @@ Control::~Control()
 {
     close_listener();
 }
-
 void Control::close_listener()
 {
     if (listen_fd_ >= 0) {
@@ -140,7 +137,6 @@ bool Control::listen(std::string &err)
     }
     return true;
 }
-
 void Control::on_accept(int fd, unsigned events, void *user)
 {
     (void)events;
@@ -365,7 +361,10 @@ void Control::reply(int fd, const std::string &body)
                 if (errno == EAGAIN || errno == EWOULDBLOCK) {
                     break;
                 }
+                int dead = c.fd;
                 c.fd = -1;
+                (void)faro_loop_del_fd(loop_, dead);
+                (void)close(dead);
                 return;
             }
             sent += static_cast<size_t>(n);

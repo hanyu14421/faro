@@ -361,7 +361,20 @@ bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backu
      * already made back and say so in the log instead of pretending the old
      * backup set was untouched. */
     std::vector<std::pair<std::string, std::string>> shifted;
-    bool overwrote_oldest = false;
+    bool oldest_replaced = false;
+    bool oldest_unknown = false;
+    std::string oldest_unknown_reason;
+
+    auto oldest_note = [&]() -> std::string {
+        if (oldest_replaced) {
+            return "; oldest generation may have been replaced";
+        }
+        if (oldest_unknown) {
+            return "; cannot determine whether oldest generation was replaced: " +
+                   oldest_unknown_reason;
+        }
+        return std::string();
+    };
 
     auto rollback = [&]() -> std::string {
         std::string failure;
@@ -382,8 +395,17 @@ bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backu
         std::string from = path + "." + std::to_string(i - 1);
         std::string to = path + "." + std::to_string(i);
 
-        if (i == backups && access(to.c_str(), F_OK) == 0) {
-            overwrote_oldest = true;
+        bool oldest_existed = false;
+
+        if (i == backups) {
+            struct stat oldest_st;
+
+            if (stat(to.c_str(), &oldest_st) == 0) {
+                oldest_existed = true;
+            } else if (errno != ENOENT) {
+                oldest_unknown = true;
+                oldest_unknown_reason = std::strerror(errno);
+            }
         }
         if (std::rename(from.c_str(), to.c_str()) != 0) {
             if (errno == ENOENT) {
@@ -401,14 +423,19 @@ bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backu
                     err += "; rollback incomplete: " + rb;
                 }
             }
-            if (overwrote_oldest) {
-                err += "; oldest generation may have been replaced";
+            if (!shifted.empty()) {
+                err += oldest_note();
             }
             (void)unlink(tmp.c_str());
             (void)close(in);
             return false;
         }
         shifted.emplace_back(from, to);
+        if (i == backups) {
+            if (oldest_existed) {
+                oldest_replaced = true;
+            }
+        }
     }
     std::string dst = path + ".1";
 
@@ -425,6 +452,9 @@ bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backu
                 err += "; rollback incomplete: " + rb;
             }
         }
+        if (!shifted.empty()) {
+            err += oldest_note();
+        }
         (void)unlink(tmp.c_str());
         (void)close(in);
         return false;
@@ -434,14 +464,16 @@ bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backu
     if (live < 0) {
         err = "log backup installed but live log cannot be reopened; " +
               std::to_string(shifted.size()) +
-              " old backup(s) were already shifted: " + std::strerror(errno);
+              " old backup(s) were already shifted: " + std::strerror(errno) +
+              oldest_note();
         (void)close(in);
         return false;
     }
     if (ftruncate(live, 0) != 0) {
         err = "log backup installed but truncation failed; " +
               std::to_string(shifted.size()) +
-              " old backup(s) were already shifted: " + std::strerror(errno);
+              " old backup(s) were already shifted: " + std::strerror(errno) +
+              oldest_note();
         (void)close(live);
         (void)close(in);
         return false;

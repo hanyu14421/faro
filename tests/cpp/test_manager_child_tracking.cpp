@@ -1,0 +1,232 @@
+/* Faro test suite — manager child identity across reload.
+ * SPDX-License-Identifier: MIT
+ */
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "faro/loop.h"
+#include "manager/manager.hpp"
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        std::fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #expr); \
+        return 1; \
+    } \
+} while (0)
+
+namespace {
+
+struct TempTree {
+    std::string path;
+
+    TempTree()
+    {
+        char pattern[] = "/tmp/faro-child-tracking-XXXXXX";
+        char *created = mkdtemp(pattern);
+        if (created != nullptr) {
+            path = created;
+            std::filesystem::create_directories(path + "/units");
+            std::filesystem::create_directories(path + "/logs");
+            std::filesystem::create_directories(path + "/state");
+        }
+    }
+
+    ~TempTree()
+    {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+
+    bool write_unit(const std::string &name, const std::string &contents)
+    {
+        std::ofstream out(path + "/units/" + name);
+        out << contents;
+        return out.good();
+    }
+
+    std::string units() const { return path + "/units"; }
+    std::string logs() const { return path + "/logs"; }
+    std::string state() const { return path + "/state"; }
+};
+
+struct LoopGuard {
+    faro_loop loop{};
+    bool initialized = false;
+
+    LoopGuard()
+    {
+        initialized = faro_loop_init(&loop, nullptr, nullptr) == 0;
+    }
+
+    ~LoopGuard()
+    {
+        if (initialized) {
+            faro_loop_fini(&loop);
+        }
+    }
+};
+
+struct ChildGuard {
+    pid_t pid = 0;
+    bool reaped = false;
+
+    ~ChildGuard()
+    {
+        if (pid <= 0 || reaped) {
+            return;
+        }
+        (void)kill(pid, SIGKILL);
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
+    }
+
+    bool terminate_and_reap(int signo, int &status)
+    {
+        if (pid <= 0 || reaped) {
+            return false;
+        }
+        (void)kill(pid, signo);
+        pid_t result;
+        do {
+            result = waitpid(pid, &status, 0);
+        } while (result < 0 && errno == EINTR);
+        if (result == pid) {
+            reaped = true;
+            return true;
+        }
+        return false;
+    }
+};
+
+const char *kSleeper =
+    "type = process\n"
+    "command = /bin/sleep 60\n"
+    "restart = no\n";
+
+int test_live_child_survives_index_reordering()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("zeta.service", kSleeper));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    int old_index = manager.index_of("zeta.service");
+    CHECK(old_index >= 0);
+    uint64_t old_id = manager.units()[static_cast<size_t>(old_index)].id;
+
+    CHECK(manager.start("zeta.service", err) == 0);
+    const faro::Unit &started = manager.units()[static_cast<size_t>(manager.index_of("zeta.service"))];
+    ChildGuard child{started.svc.pid, false};
+
+    CHECK(child.pid > 1);
+    CHECK(started.svc.state == FARO_STARTED);
+
+    CHECK(tree.write_unit("alpha.service",
+                          "type = process\n"
+                          "command = /bin/true\n"
+                          "restart = no\n"));
+    CHECK(manager.reload(err));
+
+    int new_index = manager.index_of("zeta.service");
+    CHECK(new_index >= 0);
+    CHECK(new_index != old_index);
+    CHECK(manager.units()[static_cast<size_t>(new_index)].id == old_id);
+    CHECK(manager.units()[static_cast<size_t>(new_index)].svc.pid == child.pid);
+    CHECK(manager.units()[static_cast<size_t>(new_index)].svc.state == FARO_STARTED);
+
+    int status = 0;
+    CHECK(child.terminate_and_reap(SIGTERM, status));
+    manager.handle_child(child.pid, status);
+
+    const faro::Unit &finished = manager.units()[static_cast<size_t>(new_index)];
+    CHECK(finished.id == old_id);
+    CHECK(finished.svc.pid == 0);
+    CHECK(finished.svc.state == FARO_STOPPED);
+    CHECK(finished.svc.failed == 0);
+    return 0;
+}
+
+int test_removed_live_service_is_not_replaced_by_same_name_target()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service", kSleeper));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    int old_index = manager.index_of("worker.service");
+    CHECK(old_index >= 0);
+    uint64_t old_id = manager.units()[static_cast<size_t>(old_index)].id;
+
+    CHECK(manager.start("worker.service", err) == 0);
+    const faro::Unit &started = manager.units()[static_cast<size_t>(manager.index_of("worker.service"))];
+    ChildGuard child{started.svc.pid, false};
+
+    CHECK(child.pid > 1);
+    CHECK(started.svc.state == FARO_STARTED);
+
+    std::filesystem::remove(tree.path + "/units/worker.service");
+    /* Unit identity includes the suffix: worker.target is not worker.service.
+     * The active service must remain tracked until its child is collected. */
+    CHECK(tree.write_unit("worker.target", ""));
+    CHECK(manager.reload(err));
+
+    bool retained_service = false;
+    bool loaded_target = false;
+    for (const faro::Unit &unit : manager.units()) {
+        if (unit.key == "worker.service" && unit.id == old_id &&
+            unit.svc.pid == child.pid) {
+            retained_service = true;
+        }
+        if (unit.key == "worker.target") {
+            loaded_target = true;
+        }
+    }
+    CHECK(loaded_target);
+    CHECK(retained_service);
+
+    int status = 0;
+    CHECK(child.terminate_and_reap(SIGTERM, status));
+    manager.handle_child(child.pid, status);
+
+    int retained_index = manager.index_of("worker.service");
+    CHECK(retained_index >= 0);
+    const faro::Unit &finished = manager.units()[static_cast<size_t>(retained_index)];
+    CHECK(finished.id == old_id);
+    CHECK(finished.svc.pid == 0);
+    CHECK(finished.svc.state == FARO_STOPPED);
+    return 0;
+}
+
+}  // namespace
+
+int main()
+{
+    if (test_live_child_survives_index_reordering() != 0 ||
+        test_removed_live_service_is_not_replaced_by_same_name_target() != 0) {
+        return 1;
+    }
+    std::puts("manager child tracking tests: PASS");
+    return 0;
+}

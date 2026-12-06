@@ -37,3 +37,39 @@ test_event_loop = executable(
   install: false,
 )
 test('event-loop', test_event_loop)
+
+test_spawn_lifecycle = executable(
+  'test-spawn-lifecycle',
+  ['c/test_spawn_lifecycle.c', '../src/core/spawn.c', '../src/core/service.c',
+   '../src/event/loop.c', '../src/event/reap.c'],
+  include_directories: include_directories('../include'),
+  install: false,
+)
+test('spawn-lifecycle', test_spawn_lifecycle)
+
+manager_test_sources = files(
+  '../src/manager/manager.cpp',
+  '../src/manager/manager_commands.cpp',
+  '../src/manager/report.cpp',
+  '../src/manager/spawn_host.cpp',
+  '../src/manager/spawn_start.cpp',
+  '../src/manager/spawn_restart.cpp',
+  '../src/manager/spawn_stop.cpp',
+  '../src/manager/manager_util.cpp',
+  '../src/manager/enable.cpp',
+  '../src/manager/device.cpp',
+  '../src/manager/mount_common.cpp',
+  '../src/manager/mount.cpp',
+  '../src/manager/mount_fstab.cpp',
+  '../src/manager/swap.cpp',
+  '../src/env/detect.cpp',
+  '../src/manager/control.cpp',
+)
+
+test_manager_child_tracking = executable(
+  'test-manager-child-tracking',
+  ['cpp/test_manager_child_tracking.cpp'] + manager_test_sources,
+  dependencies: [core_dep],
+  install: false,
+)
+test('manager-child-tracking', test_manager_child_tracking)

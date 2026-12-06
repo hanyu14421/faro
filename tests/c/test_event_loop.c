@@ -207,6 +207,159 @@ static int test_deferred_work(void)
     return 0;
 }
 
+
+struct fd_reuse_result {
+    struct faro_loop *loop;
+    int fd_a;
+    int fd_b;
+    int replacement_fd;
+    int slot_a;
+    int slot_b;
+    int replacement_slot;
+    int changed;
+    int old_calls;
+    int replacement_calls;
+    int error;
+};
+
+static void replacement_ready(int fd, unsigned events, void *user)
+{
+    struct fd_reuse_result *result = user;
+    char byte;
+
+    (void)events;
+    result->replacement_calls++;
+    if (read(fd, &byte, 1) != 1 || byte != 'r') {
+        result->error = 1;
+    }
+}
+
+static void mutate_fd_set(int fd, unsigned events, void *user)
+{
+    struct fd_reuse_result *result = user;
+    int peer;
+    char byte;
+
+    (void)events;
+    result->old_calls++;
+    (void)read(fd, &byte, 1);
+    if (result->changed) {
+        return;
+    }
+
+    result->changed = 1;
+    peer = (fd == result->fd_a) ? result->fd_b : result->fd_a;
+    if (faro_loop_del_fd(result->loop, peer) != 0) {
+        result->error = 1;
+        return;
+    }
+    result->replacement_slot = faro_loop_add_fd(
+        result->loop, result->replacement_fd, FARO_EV_READ,
+        replacement_ready, result);
+    if (result->replacement_slot < 0) {
+        result->error = 1;
+        return;
+    }
+    if (result->replacement_slot !=
+        ((peer == result->fd_a) ? result->slot_a : result->slot_b)) {
+        result->error = 1;
+    }
+}
+
+static int test_fd_slot_reuse_during_dispatch(void)
+{
+    struct faro_loop loop;
+    struct fd_reuse_result result;
+    int a[2];
+    int b[2];
+    int replacement[2];
+
+    memset(&result, 0, sizeof(result));
+    CHECK(faro_loop_init(&loop, NULL, NULL) == 0);
+    result.loop = &loop;
+    CHECK(pipe2(a, O_CLOEXEC | O_NONBLOCK) == 0);
+    CHECK(pipe2(b, O_CLOEXEC | O_NONBLOCK) == 0);
+    CHECK(pipe2(replacement, O_CLOEXEC | O_NONBLOCK) == 0);
+    result.fd_a = a[0];
+    result.fd_b = b[0];
+    result.replacement_fd = replacement[0];
+    result.slot_a = faro_loop_add_fd(&loop, a[0], FARO_EV_READ,
+                                     mutate_fd_set, &result);
+    result.slot_b = faro_loop_add_fd(&loop, b[0], FARO_EV_READ,
+                                     mutate_fd_set, &result);
+    CHECK(result.slot_a >= 0);
+    CHECK(result.slot_b >= 0);
+    CHECK(write(a[1], "a", 1) == 1);
+    CHECK(write(b[1], "b", 1) == 1);
+
+    CHECK(faro_loop_run_once(&loop, 64) >= 2);
+    CHECK(result.changed == 1);
+    CHECK(result.error == 0);
+    CHECK(result.old_calls == 1);
+    /* The second epoll event belongs to the deleted FD. Reusing its slot
+     * must not dispatch that stale event to the newly registered FD. */
+    CHECK(result.replacement_calls == 0);
+
+    CHECK(write(replacement[1], "r", 1) == 1);
+    CHECK(faro_loop_run_once(&loop, 64) >= 1);
+    CHECK(result.replacement_calls == 1);
+    CHECK(result.error == 0);
+
+    (void)faro_loop_del_fd(&loop, a[0]);
+    (void)faro_loop_del_fd(&loop, b[0]);
+    (void)faro_loop_del_fd(&loop, replacement[0]);
+    (void)close(a[0]);
+    (void)close(a[1]);
+    (void)close(b[0]);
+    (void)close(b[1]);
+    (void)close(replacement[0]);
+    (void)close(replacement[1]);
+    faro_loop_fini(&loop);
+    return 0;
+}
+
+struct rearm_timer_result {
+    struct faro_loop *loop;
+    int original_slot;
+    int rearmed_slot;
+    int calls;
+};
+
+static void rearm_timer(void *user)
+{
+    struct rearm_timer_result *result = user;
+
+    result->calls++;
+    if (result->calls == 1) {
+        result->rearmed_slot = faro_loop_add_timer(
+            result->loop, faro_now_ns(), rearm_timer, result);
+    }
+}
+
+static int test_timer_rearm_from_callback(void)
+{
+    struct faro_loop loop;
+    struct rearm_timer_result result;
+    int slot;
+
+    memset(&result, 0, sizeof(result));
+    result.loop = &loop;
+    result.rearmed_slot = -2;
+    CHECK(faro_loop_init(&loop, NULL, NULL) == 0);
+    slot = faro_loop_add_timer(&loop, faro_now_ns() + 1000000ull,
+                               rearm_timer, &result);
+    CHECK(slot >= 0);
+    result.original_slot = slot;
+
+    for (int i = 0; i < 4 && result.calls < 2; i++) {
+        CHECK(faro_loop_run_once(&loop, 8) >= 0);
+    }
+    CHECK(result.calls == 2);
+    CHECK(result.rearmed_slot == result.original_slot);
+    faro_loop_fini(&loop);
+    return 0;
+}
+
 static int test_child_reaping(void)
 {
     struct child_result result = {0, 0, 0};
@@ -235,6 +388,8 @@ int main(void)
     if (test_fd_dispatch() != 0 ||
         test_timers() != 0 ||
         test_timer_capacity() != 0 ||
+        test_fd_slot_reuse_during_dispatch() != 0 ||
+        test_timer_rearm_from_callback() != 0 ||
         test_deferred_work() != 0 ||
         test_child_reaping() != 0) {
         return 1;

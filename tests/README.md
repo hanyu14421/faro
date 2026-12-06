@@ -12,8 +12,7 @@ Tests are split by the production language boundary:
 
 - `tests/c/`: C18 tests for the C kernel modules. These targets compile as C;
   they must not pull C++ runtime code into the C core.
-- `tests/cpp/`: C++17 tests for the unit model, parsers and manager-side
-  helpers. They use the production implementation through `faro_core`.
+- `tests/cpp/`: C++17 tests for the unit model, manager and parser code.
 
 Current coverage:
 
@@ -23,14 +22,15 @@ Current coverage:
 | `unit-parser` | flat syntax, command append (`+=`), dependency suffix normalization, restart/notify fields, mount failure-policy precedence and parser diagnostics |
 | `json` | string escaping/round-trip, scalar values, whitespace and malformed objects |
 | `timer-calendar` | supported aliases/expressions, invalid ranges and strictly-future next occurrence |
-| `event-loop` | fd readiness dispatch, one-shot timer ordering/cancellation/capacity, deferred-work FIFO/budget/capacity and nonblocking child reaping |
+| `event-loop` | fd readiness dispatch, callback-time FD deletion and slot reuse, timer callback rearming, one-shot timer ordering/cancellation/capacity, deferred-work FIFO/budget/capacity and nonblocking child reaping |
+| `spawn-lifecycle` | spawn argument validation, exec/setup failures, exit status, signal-mask reset, SIGCHLD/signalfd reaping and exactly-once collection |
+| `manager-child-tracking` | live child tracking across unit-table reordering and same-name/different-kind reloads |
 
 This remains an early verification layer, not the complete suite. Next add
-spawn-boundary tests with real child processes, then black-box tests for the
-manager/control protocol, dependency scheduling, reload, notify/socket
-activation, mount/fstab/swap failure handling and recovery. Privileged
-early-boot and mount behaviour belongs in isolated QEMU scenarios rather than
-ordinary unprivileged unit tests.
+black-box tests for the manager/control protocol, dependency scheduling,
+restart policy, notify/socket activation, mount/fstab/swap failure handling
+and recovery. Privileged early-boot and mount behaviour belongs in isolated
+QEMU scenarios rather than ordinary unprivileged tests.
 
 Tests should lock down documented semantics and safety invariants. Do not turn
 temporary implementation details into permanent compatibility promises.

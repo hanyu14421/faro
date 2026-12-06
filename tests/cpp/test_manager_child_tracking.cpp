@@ -238,6 +238,7 @@ int test_restart_waits_for_old_child_before_new_instance()
     CHECK(index >= 0);
     pid_t old_pid = manager.units()[static_cast<size_t>(index)].svc.pid;
     uint64_t unit_id = manager.units()[static_cast<size_t>(index)].id;
+    uint64_t old_generation = manager.units()[static_cast<size_t>(index)].svc.generation;
     CHECK(old_pid > 1);
     CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STARTED);
 
@@ -265,7 +266,7 @@ int test_restart_waits_for_old_child_before_new_instance()
     CHECK(restarted.svc.state == FARO_STARTED);
     CHECK(restarted.svc.target == FARO_STARTED);
     CHECK(restarted.svc.pid > 1);
-    CHECK(restarted.svc.pid != old_pid || restarted.svc.state == FARO_STARTED);
+    CHECK(restarted.svc.generation != old_generation);
 
     ChildGuard new_child{restarted.svc.pid, false};
     CHECK(new_child.terminate_and_reap(SIGTERM, old_status));

@@ -89,6 +89,11 @@ See `docs/SPEC.md` for the full behaviour contract.
 ```sh
 meson setup build
 ninja -C build
+
+# Optional in-tree tests (C18 / C++17)
+meson setup build-tests -Dtests=true
+ninja -C build-tests
+meson test -C build-tests --print-errorlogs
 ```
 
 Requirements: Linux, a C18/C++17 toolchain (GCC 11+ or Clang 18+), Meson ≥ 1.1, Ninja. No third-party
@@ -156,6 +161,7 @@ src/env/           host/container/cgroup detection
 cli/faro-ctl/      control client
 cli/faro-check/    unit linter
 data/examples/     example units
+tests/             C18 / C++17 unit tests
 docs/              specification and compatibility notes
 ```
 

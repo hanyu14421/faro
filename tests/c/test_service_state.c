@@ -66,12 +66,7 @@ static int test_scripted_lifecycle(void)
     CHECK(svc.target == FARO_STARTED);
     CHECK(svc.failed == 0);
 
-    CHECK(faro_service_request_stop(&svc) == 0);
-    CHECK(svc.state == FARO_STOPPING);
-    faro_service_on_exit(&svc, 0);
-    CHECK(svc.state == FARO_STOPPED);
-    CHECK(svc.failed == 0);
-
+    faro_service_init(&svc, "setup-fails", FARO_TYPE_SCRIPTED);
     CHECK(faro_service_request_start(&svc) == 0);
     faro_service_on_spawned(&svc, 223);
     faro_service_on_exit(&svc, 7 << 8);

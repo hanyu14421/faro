@@ -75,11 +75,15 @@ process runs `stop-command` instead of signalling. Hook failure or a hook
 that cannot be spawned is a warning; it never marks a running service as
 failed to start and never aborts the stop path.
 
-`ExecStop` and `ExecStopPost` are sequential. If a hook is still running when
-the final grace expires, faro logs that it is not waiting for it, skips
-starting another hook, and finishes the stop instead of hanging in `STOPPING`.
-`faro-exec-reload` is refused while any lifecycle hook is running, so a reload
-cannot overwrite the auxiliary pid of an in-flight start/stop hook.
+`ExecStop` and `ExecStopPost` are sequential. `ExecStopPost` gets its own
+bounded timer: the same `stop-timeout` is restarted when the hook is spawned,
+with a one-second floor so `stop-timeout = 0` does not kill a normal post hook
+immediately. A post hook that never exits therefore cannot leave the unit in
+`STOPPING` forever. If a hook is still running when the final grace expires,
+faro logs that it is not waiting for it, skips starting another hook, and
+finishes the stop instead of hanging in `STOPPING`. `faro-exec-reload` is
+refused while any lifecycle hook is running, so a reload cannot overwrite the
+auxiliary pid of an in-flight start/stop hook.
 Signal names (`faro-kill-signal`, `faro-final-kill-signal`, `term-signal`,
 exit-status lists) are case-insensitive.
 
@@ -518,11 +522,19 @@ restart. At that point faro writes a complete temporary copy of the current
 file, shifts older backups according to `faro-log-rotate`, atomically installs
 the new `<path>.1`, and then truncates the live file in place so running
 writers keep the same inode. A failed copy, backup shift, install or truncate
-does not fail the service start: the temporary file is removed, completed
-backups are not deleted, and the manager records a warning. Copy-truncate can
-still lose lines appended during the copy window; that is the cost of not
-reopening every running service's log fd. `faro-log-rotate = 0` means the old
-content is discarded when the threshold is reached.
+does not fail the service start and is recorded as a warning.
+
+Backup shifting is not a multi-file transaction: each older generation is a
+separate `rename()`. If a later shift fails, faro rolls back the shifts it
+already completed where possible and records the rollback result. The oldest
+generation may already have been replaced before the failure; the warning says
+so instead of claiming that all old backups were untouched. If the new `.1`
+was installed but truncating the live file failed, the warning is explicitly
+partial: the backup set advanced, but the live file still contains the old
+content. Copy-truncate can still lose lines appended during the copy window;
+that is the cost of not reopening every running service's log fd.
+`faro-log-rotate = 0` means the old content is discarded when the threshold is
+reached.
 
 Rate limiting with a dropped-line counter is not implemented: services write
 directly to the log file, and dropping lines would require routing stdout
@@ -553,8 +565,9 @@ Placement only, implemented:
   empty; after `stop-timeout` it sends the final signal (using atomic
   `cgroup.kill` for SIGKILL) and allows a short reaping grace before `STOPPED`.
   A cgroup that has been removed counts as empty. If `cgroup.procs` cannot be
-  read, faro treats cleanup as unverified, still applies the timeout policy,
-  and logs the reason instead of silently assuming the cgroup is empty. Faro
+  opened, or a read error occurs while scanning it (`ferror`), faro treats
+  cleanup as unverified, still applies the timeout policy, and logs the reason
+  instead of silently assuming the cgroup is empty. Faro
   never deletes the cgroup directory and never moves unrelated processes out
   of it. Without `run-in-cgroup`, only the service process group is signalled.
   Therefore `options = kill-all-on-stop` covers arbitrary `setsid`/double-fork

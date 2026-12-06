@@ -75,12 +75,12 @@ M0 — the kernel of the supervisor is in place:
   never create or limit; `control-group` stop waits for an empty cgroup and
   uses `cgroup.kill` for the final SIGKILL
 - stop lifecycle: idempotent `stop`, timeout, final signal with bounded reaping
-  grace, one `ExecStopPost`, hook failures are warnings and never fail a
-  running service
+  grace, a separately bounded `ExecStopPost`, hook failures are warnings and
+  never fail a running service
 - host/container/cgroup probe, `faro-ctl environment`
 - unit linter with stable diagnostic codes (`faro-check`)
 - self-written event loop: epoll + signalfd + monotonic timers + defer queue
-- text logs only, one file per unit; `faro-log-max-bytes` / `faro-log-rotate` rotate logs at main-process start, and `faro-ctl catlog UNIT [LINES]` prints a bounded tail
+- text logs only, one file per unit; `faro-log-max-bytes` / `faro-log-rotate` rotate logs at main-process start, with rollback and explicit partial-failure warnings, and `faro-ctl catlog UNIT [LINES]` prints a bounded tail
 
 See `docs/SPEC.md` for the full behaviour contract.
 

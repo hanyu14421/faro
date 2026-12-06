@@ -519,8 +519,12 @@ int faro_signal_cgroup(const char *cgroup_path, int signo)
             last_error = errno;
         }
     }
-    (void)fclose(f);
+    int read_error = ferror(f) ? -EIO : 0;
 
+    (void)fclose(f);
+    if (read_error != 0) {
+        return read_error;
+    }
     if (sent > 0) {
         return 0;
     }
@@ -552,6 +556,11 @@ int faro_cgroup_has_procs(const char *cgroup_path)
             (void)fclose(f);
             return 1;
         }
+    }
+    if (ferror(f)) {
+        /* A read error is not proof that the cgroup is empty. */
+        (void)fclose(f);
+        return -EIO;
     }
     (void)fclose(f);
     return 0;

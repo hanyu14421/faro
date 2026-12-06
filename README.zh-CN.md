@@ -19,7 +19,7 @@ M0 已完整落地，后续功能继续按同一模型扩展：
 - `prepared-by` 预备服务与 `ready-notification = pipefd:N|pipevar:NAME`
 - dinit 依赖目录（`waits-for.d`、`depends-on.d`、`depends-ms.d`）
 - 纯文本服务日志，支持 `logfile`、`logfile-uid`、`logfile-gid`、`logfile-permissions`；`log-type = none|file`；`faro-log-to` 共享目标日志；`faro-log-max-bytes` / `faro-log-rotate` 在主进程启动时按阈值轮转，`faro-ctl catlog UNIT [LINES]` 输出有界尾部
-- 停止生命周期：重复 `stop` 不重置超时、不重复发信号；超时后发最终信号并等待有界回收宽限，`ExecStopPost` 只运行一次；Hook 启动失败只告警，不会把运行中的服务判为启动失败
+- 停止生命周期：重复 `stop` 不重置超时、不重复发信号；超时后发最终信号并等待有界回收宽限，`ExecStopPost` 只运行一次且有自己的超时；Hook 启动失败只告警，不会把运行中的服务判为启动失败
 - `control-group` 停止等待 cgroup 清空，最终 SIGKILL 使用 `cgroup.kill`；不删除 cgroup 目录
 - Linux I/O 优先级：`ioprio = none|idle|best-effort:0..7`
 - Unix socket 控制协议（逐行 JSON）与 `faro-ctl`；支持 SIGHUP 或命令触发的在线 `reload`

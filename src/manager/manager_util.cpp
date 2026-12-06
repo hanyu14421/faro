@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 
 #include "faro/reap.h"
 
@@ -355,23 +356,75 @@ bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backu
     }
 
     /* The new backup is complete on disk.  Only now move the old backups,
-     * so a failed copy cannot destroy the previous generation. */
+     * so a failed copy cannot destroy the previous generation.  A multi-file
+     * rename cannot be truly atomic; if a later shift fails, roll the moves
+     * already made back and say so in the log instead of pretending the old
+     * backup set was untouched. */
+    std::vector<std::pair<std::string, std::string>> shifted;
+    bool overwrote_oldest = false;
+
+    auto rollback = [&]() -> std::string {
+        std::string failure;
+
+        for (auto it = shifted.rbegin(); it != shifted.rend(); ++it) {
+            if (std::rename(it->second.c_str(), it->first.c_str()) != 0) {
+                if (!failure.empty()) {
+                    failure += "; ";
+                }
+                failure += it->second + " -> " + it->first + ": " +
+                           std::strerror(errno);
+            }
+        }
+        return failure;
+    };
+
     for (int i = backups; i > 1; i--) {
         std::string from = path + "." + std::to_string(i - 1);
         std::string to = path + "." + std::to_string(i);
 
-        if (std::rename(from.c_str(), to.c_str()) != 0 && errno != ENOENT) {
-            err = "cannot shift log backup " + from + ": " +
-                  std::string(std::strerror(errno));
+        if (i == backups && access(to.c_str(), F_OK) == 0) {
+            overwrote_oldest = true;
+        }
+        if (std::rename(from.c_str(), to.c_str()) != 0) {
+            if (errno == ENOENT) {
+                continue;
+            }
+            std::string why = std::strerror(errno);
+            std::string rb = rollback();
+
+            err = "cannot shift log backup " + from + ": " + why;
+            if (!shifted.empty()) {
+                if (rb.empty()) {
+                    err += "; rolled back " + std::to_string(shifted.size()) +
+                           " completed shift(s)";
+                } else {
+                    err += "; rollback incomplete: " + rb;
+                }
+            }
+            if (overwrote_oldest) {
+                err += "; oldest generation may have been replaced";
+            }
             (void)unlink(tmp.c_str());
             (void)close(in);
             return false;
         }
+        shifted.emplace_back(from, to);
     }
     std::string dst = path + ".1";
 
     if (std::rename(tmp.c_str(), dst.c_str()) != 0) {
-        err = "cannot install log backup: " + std::string(std::strerror(errno));
+        std::string why = std::strerror(errno);
+        std::string rb = rollback();
+
+        err = "cannot install log backup: " + why;
+        if (!shifted.empty()) {
+            if (rb.empty()) {
+                err += "; rolled back " + std::to_string(shifted.size()) +
+                       " completed shift(s)";
+            } else {
+                err += "; rollback incomplete: " + rb;
+            }
+        }
         (void)unlink(tmp.c_str());
         (void)close(in);
         return false;
@@ -379,14 +432,16 @@ bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backu
     int live = open(path.c_str(), O_WRONLY | O_CLOEXEC);
 
     if (live < 0) {
-        err = "log backup created but live log cannot be reopened: " +
-              std::string(std::strerror(errno));
+        err = "log backup installed but live log cannot be reopened; " +
+              std::to_string(shifted.size()) +
+              " old backup(s) were already shifted: " + std::strerror(errno);
         (void)close(in);
         return false;
     }
     if (ftruncate(live, 0) != 0) {
-        err = "log backup created but truncation failed: " +
-              std::string(std::strerror(errno));
+        err = "log backup installed but truncation failed; " +
+              std::to_string(shifted.size()) +
+              " old backup(s) were already shifted: " + std::strerror(errno);
         (void)close(live);
         (void)close(in);
         return false;

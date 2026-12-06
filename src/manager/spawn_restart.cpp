@@ -169,7 +169,18 @@ void Manager::stop_post(int idx)
         /* spawn_command logged the hook failure; the stop still completes. */
         u.stage = Stage::None;
         release_stopped(idx, u.main_status);
+        return;
     }
+    /* ExecStopPost is itself bounded: otherwise a hook that never exits
+     * leaves the unit in STOPPING forever.  Reuse stop-timeout per hook
+     * phase, with a one-second floor so TimeoutStopSec=0 does not kill a
+     * normal post hook immediately. */
+    int hook_sec = std::max(1, u.file.spec.stop_timeout_sec);
+    uint64_t hook_ns = static_cast<uint64_t>(hook_sec) * k_ns_per_sec;
+
+    u.stop_final_sent = false;
+    u.stop_deadline_ns = faro_now_ns() + hook_ns;
+    arm_stop_timer(idx, hook_ns);
 }
 
 void Manager::release_stopped(int idx, int status)

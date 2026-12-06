@@ -360,12 +360,26 @@ void Manager::sweep_failures()
                     continue;
                 }
                 Unit &other = units_[j];
+                /* depends-ms is a start gate, not a permanent hard edge:
+                 * once the dependent has reached STARTED, a milestone that
+                 * fails later must not stop it.  A dependent still in its
+                 * own start phase is cancelled, matching dinit. */
                 bool hard = std::find(other.reqs.begin(), other.reqs.end(),
-                                      static_cast<int>(i)) != other.reqs.end() ||
-                            std::find(other.milestones.begin(), other.milestones.end(),
-                                      static_cast<int>(i)) != other.milestones.end();
+                                      static_cast<int>(i)) != other.reqs.end();
+                bool milestone =
+                    std::find(other.milestones.begin(), other.milestones.end(),
+                              static_cast<int>(i)) != other.milestones.end();
 
+                if (!hard && !milestone) {
+                    continue;
+                }
                 if (!hard) {
+                    if (other.svc.state == FARO_STARTING && !other.smooth_restarting) {
+                        note("ERR", "unit " + std::string(other.svc.name) +
+                                         ": milestone dependency " +
+                                         std::string(u.svc.name) + " failed during start");
+                        fail_start(static_cast<int>(j), "milestone dependency failed", false);
+                    }
                     continue;
                 }
                 if (other.svc.failed && other.svc.state == FARO_STOPPED &&

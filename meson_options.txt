@@ -10,3 +10,5 @@ option('default_socket', type: 'string', value: '/run/faro/control.sock',
        description: 'Default control socket path baked into the build')
 option('c23', type: 'boolean', value: true,
        description: 'Build C with -std=c23/-std=c2x when the compiler has it')
+option('cpp23', type: 'boolean', value: true,
+       description: 'Build C++ with -std=c++23/-std=c++2b when the compiler has it')

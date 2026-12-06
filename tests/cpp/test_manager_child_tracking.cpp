@@ -45,7 +45,7 @@ extern "C" int mount(const char *source, const char *target,
     if (g_mount_fake_rc != -999) {
         return g_mount_fake_rc;
     }
-    return (int)syscall(SYS_mount, source, target, filesystemtype, mountflags, data);
+    return static_cast<int>(syscall(SYS_mount, source, target, filesystemtype, mountflags, data));
 }
 
 struct TempTree {

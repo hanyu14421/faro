@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include <map>
 #include <string>
+#include <utility>
 
 #include "faro/service.h"
 #include "ipc/json.hpp"
@@ -10,10 +11,21 @@
 namespace faro {
 namespace {
 
+#if defined(__cpp_lib_to_underlying) && __cpp_lib_to_underlying >= 202110L
+std::string state_number(enum faro_state state)
+{
+    return std::to_string(std::to_underlying(state));
+}
+#else
+std::string state_number(enum faro_state state)
+{
+    return std::to_string(static_cast<int>(state));
+}
+#endif
+
 std::string snapshot_of(const Unit &u)
 {
-    return std::to_string(static_cast<int>(u.svc.state)) + "/" +
-           std::to_string(static_cast<int>(u.svc.target)) + "/" +
+    return state_number(u.svc.state) + "/" + state_number(u.svc.target) + "/" +
            std::to_string(u.svc.failed) + "/" + std::to_string(u.svc.generation) + "/" +
            std::to_string(u.svc.pid);
 }

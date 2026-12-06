@@ -128,8 +128,12 @@ int probe_cgroup_version(std::string &evidence)
 
 bool looks_like_wsl(const std::string &osrelease)
 {
+#if defined(__cpp_lib_string_contains) && __cpp_lib_string_contains >= 202110L
+    return osrelease.contains("Microsoft") || osrelease.contains("WSL");
+#else
     return osrelease.find("Microsoft") != std::string::npos ||
            osrelease.find("WSL") != std::string::npos;
+#endif
 }
 
 EnvProbe probe_environment()

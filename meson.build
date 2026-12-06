@@ -28,6 +28,20 @@ if c_std_flag != ''
   add_project_arguments(c_std_flag, language: 'c')
 endif
 
+# Same rule for C++: C++23 where the compiler names it, c++2b where that is
+# the spelling (Clang 15), C++17 otherwise.
+cpp_std_flag = ''
+if get_option('cpp23')
+  if cxx.has_argument('-std=c++23')
+    cpp_std_flag = '-std=c++23'
+  elif cxx.has_argument('-std=c++2b')
+    cpp_std_flag = '-std=c++2b'
+  endif
+endif
+if cpp_std_flag != ''
+  add_project_arguments(cpp_std_flag, language: 'cpp')
+endif
+
 # Feature-test the standard attributes instead of trusting __STDC_VERSION__:
 # GCC 11 reports C2x but ignores [[noreturn]]. Compilers without them get the
 # empty fallbacks from attrs.h.

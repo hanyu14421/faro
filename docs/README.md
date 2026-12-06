@@ -43,5 +43,6 @@ unless the spec is being changed in the same commit.
   "planned" table after it ships.
 - Keep examples runnable and use the faro syntax, not INI sections.
 - Prefer links to a single canonical section over repeating long explanations.
-- No tests or CI files live in this repository; verification instructions and
-  test harnesses are maintained outside it.
+- The in-tree test suite lives in `tests/` and is enabled with
+  `-Dtests=true`. Keep tests aligned with the language and semantic policies in
+  `STYLE.md`; CI workflows are maintained separately from the test sources.

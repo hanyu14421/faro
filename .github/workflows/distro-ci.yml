@@ -90,8 +90,8 @@ jobs:
                   export DEBIAN_FRONTEND=noninteractive
                   apt-get update
                   apt-get install -y --no-install-recommends \
-                    gcc-13 g++-13 clang-18 lld-18 llvm-18 \
-                    meson ninja-build pkg-config python3 ca-certificates
+                    gcc-13 g++-13 clang lld llvm meson ninja-build \
+                    pkg-config python3 ca-certificates
                   ;;
                 alpine)
                   apk update

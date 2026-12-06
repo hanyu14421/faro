@@ -51,7 +51,8 @@ void stop_timer_cb(void *user);
 void timer_unit_cb(void *user);
 void socket_cb(int fd, unsigned revents, void *user);
 void child_cb(pid_t pid, int status, void *user);
-void rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backups);
+bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backups,
+                           std::string &err);
 std::string read_log_tail(const std::string &path, int lines);
 void notify_cb(int fd, unsigned revents, void *user);
 void ready_cb(int fd, unsigned revents, void *user);

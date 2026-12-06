@@ -180,7 +180,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `oom-score-adj =` | supported (`-1000..1000`) |
 | `ioprio = none\|idle\|best-effort:0..7` | supported; `none` explicitly resets the inherited I/O priority; `realtime:` is rejected because it can starve other processes |
 | `log-type = none\|file`, `logfile =`, `logfile-uid =`, `logfile-gid =`, `logfile-permissions =` | supported; explicit `fchmod`/`fchown` failures fail the start; default `<log-dir>/<unit>.log`, mode 0640 |
-| `faro-log-max-bytes =`, `faro-log-rotate =` | size cap and backup count; `0` bytes disables the cap, rotate is `0..20` (default 3) |
+| `faro-log-max-bytes =`, `faro-log-rotate =` | main-start rotation threshold and backup count; `0` bytes disables rotation, rotate is `0..20` (default 3). This is not a live hard quota |
 | `consumer-of =` | mapped to `faro-log-to`; the unit appends to the target unit's log file |
 
 ### Faro extension keys
@@ -483,12 +483,18 @@ redirected there. The manager never parses the stream to decide state.
 `LINES` it returns the `log` path. This is an on-demand tail, not a resident
 ring buffer.
 
-`faro-log-max-bytes` enables a size cap. When the main process is spawned and the
-file has reached the cap, faro copies it to `<path>.1`, shifts older backups
-according to `faro-log-rotate`, and truncates the live file in place so running
-writers keep the same inode. Copy-truncate can lose lines appended during the
-copy window; that is the cost of not reopening every running service's log fd.
-`faro-log-rotate = 0` means the old content is discarded on rotation.
+`faro-log-max-bytes` is a **main-start rotation threshold**, not a live hard
+limit. It is checked only when the main process is spawned; a long-running
+process can grow the file beyond the threshold until its next start or
+restart. At that point faro writes a complete temporary copy of the current
+file, shifts older backups according to `faro-log-rotate`, atomically installs
+the new `<path>.1`, and then truncates the live file in place so running
+writers keep the same inode. A failed copy, backup shift, install or truncate
+does not fail the service start: the temporary file is removed, completed
+backups are not deleted, and the manager records a warning. Copy-truncate can
+still lose lines appended during the copy window; that is the cost of not
+reopening every running service's log fd. `faro-log-rotate = 0` means the old
+content is discarded when the threshold is reached.
 
 Rate limiting with a dropped-line counter is not implemented: services write
 directly to the log file, and dropping lines would require routing stdout

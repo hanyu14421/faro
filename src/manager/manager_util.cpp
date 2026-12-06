@@ -245,48 +245,76 @@ std::string read_log_tail(const std::string &path, int lines)
     return out;
 }
 
-void rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backups)
+bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backups,
+                           std::string &err)
 {
+    err.clear();
     if (path.empty() || max_bytes == 0) {
-        return;
+        return true;
     }
-    int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
+    int in = open(path.c_str(), O_RDONLY | O_CLOEXEC);
 
-    if (fd < 0) {
-        return;   /* nothing to rotate yet */
+    if (in < 0) {
+        if (errno == ENOENT) {
+            return true;
+        }
+        err = "cannot open log for rotation: " + std::string(std::strerror(errno));
+        return false;
     }
     struct stat st;
 
-    if (fstat(fd, &st) != 0 || static_cast<uint64_t>(st.st_size) < max_bytes) {
-        (void)close(fd);
-        return;
+    if (fstat(in, &st) != 0) {
+        err = "cannot stat log for rotation: " + std::string(std::strerror(errno));
+        (void)close(in);
+        return false;
+    }
+    if (static_cast<uint64_t>(st.st_size) < max_bytes) {
+        (void)close(in);
+        return true;
     }
     if (backups <= 0) {
-        (void)ftruncate(fd, 0);
-        (void)close(fd);
-        return;
-    }
-    for (int i = backups; i > 1; i--) {
-        std::string from = path + "." + std::to_string(i - 1);
-        std::string to = path + "." + std::to_string(i);
+        int live = open(path.c_str(), O_WRONLY | O_CLOEXEC);
 
-        (void)std::rename(from.c_str(), to.c_str());
+        if (live < 0 || ftruncate(live, 0) != 0) {
+            err = "cannot truncate log: " + std::string(std::strerror(errno));
+            if (live >= 0) {
+                (void)close(live);
+            }
+            (void)close(in);
+            return false;
+        }
+        (void)close(live);
+        (void)close(in);
+        return true;
     }
-    std::string dst = path + ".1";
-    int out = open(dst.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0640);
+
+    std::string tmpl = path + ".1.tmp.XXXXXX";
+    std::vector<char> tmpname(tmpl.begin(), tmpl.end());
+
+    tmpname.push_back('\0');
+    int out = mkstemp(tmpname.data());
 
     if (out < 0) {
-        (void)close(fd);
-        return;
+        err = "cannot create temporary log backup: " + std::string(std::strerror(errno));
+        (void)close(in);
+        return false;
     }
+    std::string tmp(tmpname.data());
     bool ok = true;
+
+    if (fchmod(out, 0640) != 0) {
+        err = "cannot set temporary log backup mode: " +
+              std::string(std::strerror(errno));
+        ok = false;
+    }
     off_t copied = 0;
 
-    while (copied < st.st_size) {
+    while (ok && copied < st.st_size) {
         char buf[64 * 1024];
-        ssize_t n = pread(fd, buf, sizeof(buf), copied);
+        ssize_t n = pread(in, buf, sizeof(buf), copied);
 
         if (n <= 0) {
+            err = "cannot read log during rotation: " + std::string(std::strerror(errno));
             ok = false;
             break;
         }
@@ -295,24 +323,72 @@ void rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backu
         while (written < n) {
             ssize_t w = write(out, buf + written, static_cast<size_t>(n - written));
 
+            if (w < 0 && errno == EINTR) {
+                continue;
+            }
             if (w <= 0) {
+                err = "cannot write log backup: " + std::string(std::strerror(errno));
                 ok = false;
                 break;
             }
             written += w;
         }
-        if (!ok) {
-            break;
-        }
         copied += n;
     }
-    (void)close(out);
-    if (ok) {
-        (void)ftruncate(fd, 0);
-    } else {
-        (void)unlink(dst.c_str());
+    if (ok && fsync(out) != 0) {
+        err = "cannot flush log backup: " + std::string(std::strerror(errno));
+        ok = false;
     }
-    (void)close(fd);
+    if (close(out) != 0 && ok) {
+        err = "cannot close log backup: " + std::string(std::strerror(errno));
+        ok = false;
+    }
+    if (!ok) {
+        (void)unlink(tmp.c_str());
+        (void)close(in);
+        return false;
+    }
+
+    /* The new backup is complete on disk.  Only now move the old backups,
+     * so a failed copy cannot destroy the previous generation. */
+    for (int i = backups; i > 1; i--) {
+        std::string from = path + "." + std::to_string(i - 1);
+        std::string to = path + "." + std::to_string(i);
+
+        if (std::rename(from.c_str(), to.c_str()) != 0 && errno != ENOENT) {
+            err = "cannot shift log backup " + from + ": " +
+                  std::string(std::strerror(errno));
+            (void)unlink(tmp.c_str());
+            (void)close(in);
+            return false;
+        }
+    }
+    std::string dst = path + ".1";
+
+    if (std::rename(tmp.c_str(), dst.c_str()) != 0) {
+        err = "cannot install log backup: " + std::string(std::strerror(errno));
+        (void)unlink(tmp.c_str());
+        (void)close(in);
+        return false;
+    }
+    int live = open(path.c_str(), O_WRONLY | O_CLOEXEC);
+
+    if (live < 0) {
+        err = "log backup created but live log cannot be reopened: " +
+              std::string(std::strerror(errno));
+        (void)close(in);
+        return false;
+    }
+    if (ftruncate(live, 0) != 0) {
+        err = "log backup created but truncation failed: " +
+              std::string(std::strerror(errno));
+        (void)close(live);
+        (void)close(in);
+        return false;
+    }
+    (void)close(live);
+    (void)close(in);
+    return true;
 }
 
 void child_cb(pid_t pid, int status, void *user)

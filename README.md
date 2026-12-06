@@ -76,7 +76,7 @@ M0 — the kernel of the supervisor is in place:
 - host/container/cgroup probe, `faro-ctl environment`
 - unit linter with stable diagnostic codes (`faro-check`)
 - self-written event loop: epoll + signalfd + monotonic timers + defer queue
-- text logs only, one file per unit; `faro-log-max-bytes` / `faro-log-rotate` cap and rotate logs, and `faro-ctl catlog UNIT [LINES]` prints a bounded tail
+- text logs only, one file per unit; `faro-log-max-bytes` / `faro-log-rotate` rotate logs at main-process start, and `faro-ctl catlog UNIT [LINES]` prints a bounded tail
 
 See `docs/SPEC.md` for the full behaviour contract.
 

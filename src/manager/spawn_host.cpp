@@ -393,7 +393,13 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     }
 
     if (stage == Stage::Main && !spec.log_none) {
-        detail::rotate_log_if_needed(u.log_path, spec.log_max_bytes, spec.log_rotate);
+        std::string rotation_err;
+
+        if (!detail::rotate_log_if_needed(u.log_path, spec.log_max_bytes, spec.log_rotate,
+                                          rotation_err)) {
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             ": log rotation failed: " + rotation_err);
+        }
     }
     pid_t prev_pid = u.svc.pid;
     int rc = faro_spawn(&u.svc, &sp, &pid);

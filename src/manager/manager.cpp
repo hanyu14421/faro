@@ -399,18 +399,31 @@ bool Manager::reload(std::string &err)
         }
         it = children_.erase(it);
     }
-    for (auto &u : units_) {
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
         if (u.restart_timer >= 0) {
             detail::TimerTag *tag = static_cast<detail::TimerTag *>(faro_loop_cancel_timer(loop_, u.restart_timer));
 
             delete tag;
             u.restart_timer = -1;
         }
+        bool keep_stop_timer = u.svc.state == FARO_STOPPING;
+        uint64_t stop_deadline = u.stop_deadline_ns;
+
         if (u.stop_timer >= 0) {
             detail::TimerTag *tag = static_cast<detail::TimerTag *>(faro_loop_cancel_timer(loop_, u.stop_timer));
 
             delete tag;
             u.stop_timer = -1;
+        }
+        if (keep_stop_timer) {
+            /* reload rebuilds the unit table but must not remove the only
+             * timeout that can escalate a process ignoring its stop signal. */
+            uint64_t now = faro_now_ns();
+
+            arm_stop_timer(static_cast<int>(i),
+                           stop_deadline > now ? stop_deadline - now : 0);
         }
     }
 

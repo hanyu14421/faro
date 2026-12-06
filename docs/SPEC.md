@@ -66,7 +66,10 @@ still signals the real service.
 
 A stop request is idempotent. Repeating `stop` while the unit is already
 `STOPPING` does not reset the timeout, re-signal a process that is already
-dying, or signal a running `ExecStop`/`ExecStopPost` hook.
+dying, or signal a running `ExecStop`/`ExecStopPost` hook. Reloading a unit
+that is `STOPPING` preserves its remaining stop deadline and rearms the
+timeout, so the final signal can still escalate a process that ignored the
+initial stop signal.
 
 The order is fixed: send the initial stop signal, wait until `stop-timeout`,
 then send the final signal, wait a short reaping grace, run `ExecStopPost`

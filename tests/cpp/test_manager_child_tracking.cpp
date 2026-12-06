@@ -362,6 +362,84 @@ int test_reload_preserves_stop_timeout_escalation()
     return 0;
 }
 
+
+
+int test_reload_preserves_pending_restart()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+
+    const std::string marker = tree.path + "/first-attempt";
+    const std::string command =
+        "type = process\n"
+        "command = /bin/sh -c 'if [ ! -e " + marker +
+        " ]; then : > " + marker + "; exit 1; fi; exec /bin/sleep 60'\n"
+        "restart = on-failure\n"
+        "restart-delay = 1\n"
+        "restart-limit-count = 2\n";
+    CHECK(tree.write_unit("worker.service", command));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+
+    int index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    pid_t first_pid = manager.units()[static_cast<size_t>(index)].svc.pid;
+    uint64_t old_generation = manager.units()[static_cast<size_t>(index)].svc.generation;
+    CHECK(first_pid > 1);
+    ChildGuard first_child{first_pid, false};
+
+    int first_status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(first_pid, &first_status, 0);
+    } while (waited < 0 && errno == EINTR);
+    CHECK(waited == first_pid);
+    first_child.reaped = true;
+    CHECK(WIFEXITED(first_status));
+    CHECK(WEXITSTATUS(first_status) != 0);
+    manager.handle_child(first_pid, first_status);
+
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    const faro::Unit &waiting = manager.units()[static_cast<size_t>(index)];
+    CHECK(waiting.svc.state == FARO_STOPPED);
+    CHECK(waiting.svc.target == FARO_STARTED);
+    CHECK(waiting.restart_pending);
+    CHECK(waiting.restart_timer >= 0);
+
+    /* Reload must preserve the scheduled retry, not merely the desired target. */
+    CHECK(manager.reload(err));
+
+    TimerFlag wake;
+    int wake_timer = faro_loop_add_timer(&loop.loop,
+                                         faro_now_ns() + 2ull * 1000000000ull,
+                                         mark_timer_fired, &wake);
+    CHECK(wake_timer >= 0);
+    while (!wake.fired) {
+        CHECK(faro_loop_run_once(&loop.loop, 16) >= 0);
+    }
+
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    const faro::Unit &restarted = manager.units()[static_cast<size_t>(index)];
+    pid_t restarted_pid = restarted.svc.pid;
+    ChildGuard child{restarted_pid, false};
+    CHECK(restarted.svc.state == FARO_STARTED);
+    CHECK(restarted.svc.target == FARO_STARTED);
+    CHECK(restarted_pid > 1);
+    CHECK(restarted.svc.generation > old_generation);
+    int status = 0;
+    CHECK(child.terminate_and_reap(SIGTERM, status));
+    manager.handle_child(child.pid, status);
+    return 0;
+}
+
 }  // namespace
 
 int main()
@@ -369,7 +447,8 @@ int main()
     if (test_live_child_survives_index_reordering() != 0 ||
         test_removed_live_service_is_not_replaced_by_same_name_target() != 0 ||
         test_restart_waits_for_old_child_before_new_instance() != 0 ||
-        test_reload_preserves_stop_timeout_escalation() != 0) {
+        test_reload_preserves_stop_timeout_escalation() != 0 ||
+        test_reload_preserves_pending_restart() != 0) {
         return 1;
     }
     std::puts("manager child tracking tests: PASS");

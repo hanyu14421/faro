@@ -898,6 +898,53 @@ int test_manual_start_cancels_pending_automatic_restart()
     return 0;
 }
 
+int test_timer_unit_rearms_after_slot_exhaustion()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service", "type = process\ncommand = /bin/true\n"));
+    CHECK(tree.write_unit("tick.timer",
+                          "faro-on-boot = 1\n"
+                          "faro-unit = worker.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    TimerFlag long_lived;
+    int first_slot = -1;
+    for (int i = 0; i < FARO_MAX_TIMERS; i++) {
+        int slot = faro_loop_add_timer(&loop.loop,
+                                       faro_now_ns() + 3600ull * 1000000000ull,
+                                       mark_timer_fired, &long_lived);
+        CHECK(slot >= 0);
+        if (first_slot < 0) {
+            first_slot = slot;
+        }
+    }
+
+    CHECK(manager.start("tick.timer", err) == 0);
+    int index = manager.index_of("tick.timer");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].timer_id < 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].timer_arm_failed);
+
+    /* Freeing one slot must let the next manager tick re-arm the one-shot
+     * OnBoot timer instead of silently skipping it forever. */
+    (void)faro_loop_cancel_timer(&loop.loop, first_slot);
+    manager.advance();
+    index = manager.index_of("tick.timer");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].timer_id >= 0);
+    CHECK(!manager.units()[static_cast<size_t>(index)].timer_arm_failed);
+
+    CHECK(manager.stop("tick.timer", err) == 0);
+    return 0;
+}
+
 }  // namespace
 
 int main()
@@ -912,6 +959,7 @@ int main()
         test_mount_timeout_survives_timer_exhaustion() != 0 ||
         test_start_timeout_covers_exec_start_post() != 0 ||
         test_restart_timer_survives_timer_exhaustion() != 0 ||
+        test_timer_unit_rearms_after_slot_exhaustion() != 0 ||
         test_manual_start_cancels_pending_automatic_restart() != 0) {
         return 1;
     }

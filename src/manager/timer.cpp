@@ -315,14 +315,19 @@ void Manager::advance_timers()
                     arm_timer(static_cast<int>(i));
                 }
             }
-            continue;
-        }
-        u.timer_active_since_ns = 0;
-        if (u.timer_target_was_active && u.timer_inactive_since_ns == 0) {
-            u.timer_inactive_since_ns = faro_now_ns();
-            if (u.file.timer.on_unit_inactive_sec >= 0 && u.timer_id < 0) {
-                arm_timer(static_cast<int>(i));
+        } else {
+            u.timer_active_since_ns = 0;
+            if (u.timer_target_was_active && u.timer_inactive_since_ns == 0) {
+                u.timer_inactive_since_ns = faro_now_ns();
+                if (u.file.timer.on_unit_inactive_sec >= 0 && u.timer_id < 0) {
+                    arm_timer(static_cast<int>(i));
+                }
             }
+        }
+        /* A timer that lost the allocation race must not miss OnBoot/OnStartup
+         * forever; retry on the next tick once a slot is available. */
+        if (u.timer_arm_failed && u.timer_id < 0) {
+            arm_timer(static_cast<int>(i));
         }
     }
 }
@@ -408,6 +413,7 @@ void Manager::arm_timer(int idx)
     if (shutting_down_ || u.svc.target == FARO_STOPPED) {
         return;
     }
+    u.timer_arm_failed = false;
     int t = index_of(u.file.timer.unit);
     bool target_active = false;
     uint64_t inactive_since = 0;
@@ -460,6 +466,7 @@ void Manager::arm_timer(int idx)
                                      detail::timer_unit_cb, tag);
     if (u.timer_id < 0) {
         delete tag;
+        u.timer_arm_failed = true;
         note("ERR", "timer " + u.file.name + ": no free timer slot");
     }
 }

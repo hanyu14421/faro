@@ -161,6 +161,7 @@ int Manager::start_mount(int idx)
         fail_start(idx, "cannot watch mount helper");
         return -1;
     }
+    u.mount_fd_tag = fd_tag;
     if (u.file.mount.timeout_sec > 0) {
         detail::MountTag *timer_tag = new detail::MountTag{this, u.id};
         uint64_t delay = static_cast<uint64_t>(u.file.mount.timeout_sec) * 1000000000ull;
@@ -188,6 +189,8 @@ void Manager::cancel_mount_helper(int idx)
         close(u.mount_fd);
         u.mount_fd = -1;
     }
+    delete static_cast<detail::MountTag *>(u.mount_fd_tag);
+    u.mount_fd_tag = nullptr;
     if (u.mount_timer >= 0) {
         detail::MountTag *tag =
             static_cast<detail::MountTag *>(faro_loop_cancel_timer(loop_, u.mount_timer));
@@ -219,6 +222,8 @@ void Manager::handle_mount_result(uint64_t unit_id, int rc)
         close(u.mount_fd);
         u.mount_fd = -1;
     }
+    delete static_cast<detail::MountTag *>(u.mount_fd_tag);
+    u.mount_fd_tag = nullptr;
     if (u.mount_timer >= 0) {
         detail::MountTag *tag =
             static_cast<detail::MountTag *>(faro_loop_cancel_timer(loop_, u.mount_timer));

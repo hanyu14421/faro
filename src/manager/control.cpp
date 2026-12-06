@@ -193,7 +193,9 @@ void Control::set_interest(Conn &c, unsigned events)
     }
     (void)faro_loop_del_fd(loop_, c.fd);
     if (faro_loop_add_fd(loop_, c.fd, events, on_conn, this) < 0) {
+        int dead = c.fd;
         c.fd = -1;
+        (void)close(dead);
         return;
     }
     c.events = events;
@@ -223,7 +225,10 @@ void Control::flush_conn(Conn &c)
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 break;
             }
-            c.fd = -1;   /* dead peer; read_ready/drop path cleans it up */
+            int dead = c.fd;
+            c.fd = -1;
+            (void)faro_loop_del_fd(loop_, dead);
+            (void)close(dead);
             return;
         }
         c.outbuf.erase(0, static_cast<size_t>(n));
@@ -256,6 +261,13 @@ void Control::publish(const std::string &line)
     for (int fd : dead) {
         if (fd >= 0) {
             drop_fd(fd);
+        }
+    }
+    for (auto it = conns_.begin(); it != conns_.end();) {
+        if (it->fd < 0) {
+            it = conns_.erase(it);
+        } else {
+            ++it;
         }
     }
 }

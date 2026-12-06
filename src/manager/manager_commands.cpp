@@ -295,6 +295,16 @@ void Manager::sweep_lifecycle_deadlines()
             now >= u.mount_deadline_ns) {
             handle_mount_timeout(u.id);
         }
+        if (u.watchdog_timer < 0 && u.watchdog_deadline_ns != 0 &&
+            now >= u.watchdog_deadline_ns) {
+            handle_watchdog(idx);
+        }
+        if (u.svc.type == FARO_TYPE_BGPROCESS && u.svc.state == FARO_STARTED &&
+            u.svc.pid > 0 && u.bg_poll_timer < 0) {
+            /* A background daemon is not our child; losing its poll timer
+             * would hide its exit forever. Retry allocation on every tick. */
+            arm_bg_poll(idx);
+        }
     }
 }
 

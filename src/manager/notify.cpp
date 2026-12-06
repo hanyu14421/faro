@@ -236,12 +236,15 @@ void Manager::arm_watchdog(int idx)
     detail::TimerTag *tag = new detail::TimerTag{this, u.id, false};
     uint64_t delay = static_cast<uint64_t>(u.file.spec.watchdog_sec) * k_ns_per_sec;
 
-    u.watchdog_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay,
+    u.watchdog_deadline_ns = faro_now_ns() + delay;
+    /* The deadline is also enforced by the manager sweep, so a full timer
+     * table delays the kill by at most one tick instead of disabling it. */
+    u.watchdog_timer = faro_loop_add_timer(loop_, u.watchdog_deadline_ns,
                                            detail::watchdog_cb, tag);
     if (u.watchdog_timer < 0) {
         delete tag;
         note("WARN", "unit " + std::string(u.svc.name) +
-                         ": no timer slot for watchdog, watchdog disabled");
+                         ": no timer slot for watchdog; deadline sweep armed");
     }
 }
 
@@ -249,6 +252,9 @@ void Manager::cancel_watchdog(int idx)
 {
     Unit &u = units_[idx];
 
+    /* Clear the deadline even when the timer allocation failed, otherwise a
+     * stale deadline could kill a later instance of the same unit. */
+    u.watchdog_deadline_ns = 0;
     if (u.watchdog_timer < 0) {
         return;
     }
@@ -267,6 +273,7 @@ void Manager::handle_watchdog(int idx)
     Unit &u = units_[idx];
 
     u.watchdog_timer = -1;
+    u.watchdog_deadline_ns = 0;
     if (u.svc.state != FARO_STARTED) {
         return;
     }

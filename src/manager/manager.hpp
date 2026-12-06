@@ -37,6 +37,7 @@ struct Unit {
     bool socket_spawn_pending = false;
     int socket_conn_fd = -1;
     int timer_id = -1;
+    bool timer_arm_failed = false;
     uint64_t timer_last_ns = 0;
     time_t timer_last_wall = 0;      // last nominal onset, wall clock
     time_t timer_next_wall = 0;      // nominal onset of the armed trigger
@@ -53,6 +54,7 @@ struct Unit {
     uint64_t start_deadline_ns = 0;
     int bg_poll_timer = -1;
     int mount_fd = -1;       // status pipe for an in-flight mount helper
+    void *mount_fd_tag = nullptr;  // loop fd registration owned with mount_fd
     pid_t mount_pid = 0;     // helper child performing mount(2)
     bool mount_orphan = false;  // helper was killed; reap and clean up late mount
     int mount_timer = -1;
@@ -62,6 +64,7 @@ struct Unit {
     int ready_fd = -1;       // dinit ready-notification pipe
     void *ready_tag = nullptr;
     int watchdog_timer = -1;
+    uint64_t watchdog_deadline_ns = 0;
     std::string notify_socket;
     std::string notify_status;
     bool notify_reloading = false;

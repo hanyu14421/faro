@@ -68,6 +68,13 @@ void tick_cb(void *user)
     if (g_mgr == nullptr) {
         return;
     }
+    /* Reserve the next tick before advance() can allocate other timers.  The
+     * callback's own slot has already been released, so this must succeed;
+     * otherwise the manager would lose its only periodic safety net. */
+    if (!g_done && faro_loop_add_timer(g_loop, faro_now_ns() + 250000000ull,
+                                      tick_cb, nullptr) < 0) {
+        std::fprintf(stderr, "faro: cannot re-arm manager tick\n");
+    }
     g_mgr->advance();
     if (!g_recovery_entered) {
         std::string reason;
@@ -78,10 +85,6 @@ void tick_cb(void *user)
     }
     if ((g_shutting_down || g_mgr->is_shutting_down()) && g_mgr->finished()) {
         g_done = true;
-        return;
-    }
-    if (faro_loop_add_timer(g_loop, faro_now_ns() + 250000000ull, tick_cb, nullptr) < 0) {
-        std::fprintf(stderr, "faro: tick timer table is full\n");
     }
 }
 

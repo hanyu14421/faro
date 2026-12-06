@@ -313,6 +313,12 @@ void Manager::socket_watch(int idx)
             u.socket_tags.push_back(tag);
         }
     }
+    /* Partial registration is possible when the fd table fills midway.  Keep
+     * socket_watching false so the manager tick retries the missing fds; an
+     * already-watched fd simply reports EEXIST on the second attempt. */
+    if (u.socket_tags.size() != u.socket_fds.size()) {
+        u.socket_watching = false;
+    }
 }
 
 void Manager::socket_unwatch(int idx)
@@ -523,6 +529,12 @@ void Manager::advance_sockets()
         if (u.file.kind != UnitKind::Socket || u.svc.state != FARO_STARTED) {
             continue;
         }
+        /* Retry partial/failed listener registration before the per-accept
+         * state machine below; a running service must not hide a dead
+         * listener. */
+        if (!u.socket_watching && u.socket_pending.size() < 32) {
+            socket_watch(static_cast<int>(i));
+        }
         if (!u.file.socket.accept) {
             continue;
         }
@@ -559,9 +571,7 @@ void Manager::advance_sockets()
             svc.svc.target = FARO_STARTED;
             svc.svc.failed = 0;
         }
-        if (u.socket_pending.size() < 32 && !u.socket_watching) {
-            socket_watch(static_cast<int>(i));
-        }
+
     }
 }
 

@@ -77,8 +77,11 @@ void mount_status_cb(int fd, unsigned revents, void *user)
     if (n == static_cast<ssize_t>(sizeof(value))) {
         rc = value;
     }
-    if (tag != nullptr && tag->mgr != nullptr) {
+    if (tag != nullptr && tag->mgr != nullptr &&
+        tag->mgr->index_of_id(tag->unit_id) >= 0) {
+        /* handle_mount_result owns and frees the fd tag stored in the unit. */
         tag->mgr->handle_mount_result(tag->unit_id, rc);
+        return;
     }
     delete tag;
 }

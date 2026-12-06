@@ -612,6 +612,7 @@ void Manager::handle_bg_poll(uint64_t unit_id)
     }
     chain_after_exit(idx);
     u.svc.target = FARO_STOPPED;
+    release_dependencies(idx);
 }
 
 void Manager::finalize_bgprocess(int idx, int status)
@@ -648,7 +649,11 @@ void Manager::finalize_bgprocess(int idx, int status)
     u.svc.target = FARO_STARTED;
     u.svc.failed = 0;
     u.stage = Stage::None;
-    children_[daemon] = ChildInfo{idx, Stage::Main};
+    /* The daemon is not the launcher we just reaped.  It may be reparented
+     * to PID 1 and reaped by handle_child later, but its lifecycle belongs
+     * to the poll timer (and its exit status is not a launcher status).
+     * Registering it as Stage::Main would make finalize_bgprocess() re-read
+     * the pid file and treat the daemon's own exit as a fresh start. */
     arm_bg_poll(idx);
     spawn_post(idx);
 }

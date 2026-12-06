@@ -61,8 +61,10 @@ int swap_flags(const std::string &options, std::string &error)
             flags |= SWAP_FLAG_DISCARD_PAGES;
         } else if (opt.compare(0, 4, "pri=") == 0) {
             int prio = 0;
+            char trailing = 0;
 
-            if (std::sscanf(opt.c_str() + 4, "%d", &prio) != 1 || prio < -1) {
+            if (std::sscanf(opt.c_str() + 4, "%d%c", &prio, &trailing) != 1 ||
+                prio < -1 || prio > 32767) {
                 error = "invalid swap priority: " + opt;
                 return -1;
             }
@@ -103,6 +105,7 @@ int Manager::start_swap(int idx)
         note("ERR", "swap " + std::string(u.svc.name) + " failed: " + option_error);
         u.svc.target = FARO_STOPPED;
         u.svc.failed = 1;
+        release_dependencies(idx);
         return -1;
     }
     std::string what;
@@ -112,6 +115,7 @@ int Manager::start_swap(int idx)
         note("ERR", "swap " + std::string(u.svc.name) + " failed: " + resolve_error);
         u.svc.target = FARO_STOPPED;
         u.svc.failed = 1;
+        release_dependencies(idx);
         return -1;
     }
     if (!swap_active(what)) {
@@ -121,6 +125,7 @@ int Manager::start_swap(int idx)
             note("ERR", "swap " + std::string(u.svc.name) + " failed: " + std::strerror(rc));
             u.svc.target = FARO_STOPPED;
             u.svc.failed = 1;
+            release_dependencies(idx);
             return -1;
         }
     }

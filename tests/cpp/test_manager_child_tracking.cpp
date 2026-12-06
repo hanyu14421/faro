@@ -28,6 +28,7 @@ namespace {
  * fork, so the helper blocks before entering mount(2) while the timeout path
  * under test runs in the manager. */
 static volatile int g_block_mount = 0;
+static volatile int g_mount_fake_rc = -999;
 
 extern "C" int mount(const char *source, const char *target,
                      const char *filesystemtype, unsigned long mountflags,
@@ -37,6 +38,9 @@ extern "C" int mount(const char *source, const char *target,
         for (;;) {
             pause();
         }
+    }
+    if (g_mount_fake_rc != -999) {
+        return g_mount_fake_rc;
     }
     return (int)syscall(SYS_mount, source, target, filesystemtype, mountflags, data);
 }
@@ -539,6 +543,84 @@ int test_stop_timeout_survives_timer_exhaustion()
     return 0;
 }
 
+int test_repeated_stop_keeps_remaining_timeout()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service", kTermIgnoringService));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+
+    int index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    pid_t pid = manager.units()[static_cast<size_t>(index)].svc.pid;
+    CHECK(pid > 1);
+    ChildGuard child{pid, false};
+    CHECK(wait_for_comm(pid, "sleep"));
+
+    /* Exhaust the table, then free two slots: one for the repeated stop and
+     * one for the loop wakeup used to observe that the child is still alive. */
+    TimerFlag long_lived;
+    int free_slot_a = -1;
+    int free_slot_b = -1;
+    for (int i = 0; i < FARO_MAX_TIMERS; i++) {
+        int slot = faro_loop_add_timer(&loop.loop,
+                                       faro_now_ns() + 3600ull * 1000000000ull,
+                                       mark_timer_fired, &long_lived);
+        CHECK(slot >= 0);
+        if (free_slot_a < 0) {
+            free_slot_a = slot;
+        } else if (free_slot_b < 0) {
+            free_slot_b = slot;
+        }
+    }
+    CHECK(manager.stop("worker.service", err) == 0);
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPING);
+    CHECK(manager.units()[static_cast<size_t>(index)].stop_timer < 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].stop_deadline_ns != 0);
+
+    /* A second stop must keep the original deadline.  With one free slot it
+     * used to arm the timeout at zero and kill the still-dying process at
+     * once instead of waiting out TimeoutStopSec. */
+    CHECK(free_slot_a >= 0 && free_slot_b >= 0);
+    (void)faro_loop_cancel_timer(&loop.loop, free_slot_a);
+    (void)faro_loop_cancel_timer(&loop.loop, free_slot_b);
+    int status = 0;
+    CHECK(manager.stop("worker.service", err) == 0);
+    CHECK(run_loop_for(&loop.loop, 100ull * 1000000ull));
+    CHECK(waitpid(pid, &status, WNOHANG) == 0);
+    CHECK(run_loop_for(&loop.loop, 1200ull * 1000000ull));
+
+    pid_t reaped = 0;
+    for (int attempt = 0; attempt < 20 && reaped == 0; attempt++) {
+        pid_t result;
+        do {
+            result = waitpid(pid, &status, WNOHANG);
+        } while (result < 0 && errno == EINTR);
+        if (result == pid) {
+            reaped = pid;
+        } else {
+            usleep(100000);
+        }
+    }
+    CHECK(reaped == pid);
+    child.reaped = true;
+    manager.handle_child(pid, status);
+    manager.advance();
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPED);
+    return 0;
+}
+
 int test_start_timeout_survives_timer_exhaustion()
 {
     TempTree tree;
@@ -945,6 +1027,53 @@ int test_timer_unit_rearms_after_slot_exhaustion()
     return 0;
 }
 
+int test_mount_result_releases_fd_tag_once()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string where = tree.path + "/mountpoint";
+    CHECK(std::filesystem::create_directories(where));
+    CHECK(tree.write_unit("data.mount",
+                          "type = mount\n"
+                          "what = none\n"
+                          "where = " + where + "\n"
+                          "fstype = tmpfs\n"
+                          "faro-mount-failure = continue\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    /* Interpose mount(2) so the helper reports success without needing
+     * privileges; the fd-tag ownership path is what this test covers. */
+    g_mount_fake_rc = 0;
+    CHECK(manager.start("data.mount", err) == 0);
+    for (int attempt = 0; attempt < 10; attempt++) {
+        if (!run_loop_for(&loop.loop, 100ull * 1000000ull)) {
+            g_mount_fake_rc = -999;
+            return 1;
+        }
+        int index = manager.index_of("data.mount");
+
+        CHECK(index >= 0);
+        if (manager.units()[static_cast<size_t>(index)].svc.state == FARO_STARTED) {
+            break;
+        }
+    }
+    g_mount_fake_rc = -999;
+    int index = manager.index_of("data.mount");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(index)].mount_fd < 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].mount_fd_tag == nullptr);
+    CHECK(manager.stop("data.mount", err) == 0);
+    return 0;
+}
+
+
 }  // namespace
 
 int main()
@@ -955,8 +1084,10 @@ int main()
         test_reload_preserves_stop_timeout_escalation() != 0 ||
         test_reload_preserves_pending_restart() != 0 ||
         test_stop_timeout_survives_timer_exhaustion() != 0 ||
+        test_repeated_stop_keeps_remaining_timeout() != 0 ||
         test_start_timeout_survives_timer_exhaustion() != 0 ||
         test_mount_timeout_survives_timer_exhaustion() != 0 ||
+        test_mount_result_releases_fd_tag_once() != 0 ||
         test_start_timeout_covers_exec_start_post() != 0 ||
         test_restart_timer_survives_timer_exhaustion() != 0 ||
         test_timer_unit_rearms_after_slot_exhaustion() != 0 ||

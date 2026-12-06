@@ -390,6 +390,7 @@ int Manager::start_socket(int idx)
             u.svc.state = FARO_STOPPED;
             u.svc.target = FARO_STOPPED;
             u.svc.failed = 1;
+            release_dependencies(idx);
             note("ERR", "socket " + u.key + " failed to bind: " + err);
             return -1;
         }
@@ -418,6 +419,7 @@ int Manager::start_socket(int idx)
                 u.svc.state = FARO_STOPPED;
                 u.svc.target = FARO_STOPPED;
                 u.svc.failed = 1;
+                release_dependencies(idx);
                 note("ERR", "socket " + u.key + " failed to bind: " + err);
                 return -1;
             }
@@ -460,6 +462,7 @@ void Manager::stop_socket(int idx)
     u.socket_spawn_pending = false;
     u.svc.state = FARO_STOPPED;
     u.svc.target = FARO_STOPPED;
+    release_dependencies(idx);
 }
 
 void Manager::socket_event(int idx)

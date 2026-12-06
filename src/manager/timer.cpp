@@ -289,6 +289,7 @@ void Manager::stop_timer(int idx)
     }
     u.svc.state = FARO_STOPPED;
     u.svc.pid = 0;
+    release_dependencies(idx);
 }
 
 void Manager::advance_timers()

@@ -76,7 +76,11 @@ void Manager::stop_unit(int idx)
          * process that is already dying, or signal the ExecStop hook itself. */
         u.svc.target = FARO_STOPPED;
         if (u.stage != Stage::StopPost && u.stop_timer < 0) {
-            arm_stop_timer(idx, 0);
+            uint64_t now = faro_now_ns();
+
+            arm_stop_timer(idx, u.stop_deadline_ns > now
+                                  ? u.stop_deadline_ns - now
+                                  : 0);
         }
         return;
     }

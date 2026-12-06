@@ -3,8 +3,6 @@
  */
 #include <errno.h>
 #include <fcntl.h>
-#include <signal.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -59,12 +57,17 @@ struct work_result {
     int values[FARO_DEFER_MAX];
 };
 
+struct work_arg {
+    struct work_result *result;
+    int value;
+};
+
 static void record_work(void *user)
 {
-    struct work_result *result = (struct work_result *)((void **)user)[0];
-    int value = (int)(intptr_t)((void **)user)[1];
+    struct work_arg *arg = user;
+    struct work_result *result = arg->result;
 
-    result->values[result->calls++] = value;
+    result->values[result->calls++] = arg->value;
 }
 
 struct child_result {
@@ -183,15 +186,15 @@ static int test_deferred_work(void)
 {
     struct faro_loop loop;
     struct work_result result = {0, {0}};
-    void *args[FARO_DEFER_MAX][2];
+    struct work_arg args[FARO_DEFER_MAX];
 
     CHECK(faro_loop_init(&loop, NULL, NULL) == 0);
     for (int i = 0; i < FARO_DEFER_MAX; i++) {
-        args[i][0] = &result;
-        args[i][1] = (void *)(intptr_t)(i + 1);
-        CHECK(faro_loop_defer(&loop, record_work, args[i]) == 0);
+        args[i].result = &result;
+        args[i].value = i + 1;
+        CHECK(faro_loop_defer(&loop, record_work, &args[i]) == 0);
     }
-    CHECK(faro_loop_defer(&loop, record_work, args[0]) == -ENOSPC);
+    CHECK(faro_loop_defer(&loop, record_work, &args[0]) == -ENOSPC);
 
     CHECK(faro_loop_run_once(&loop, 8) >= 0);
     CHECK(result.calls == 64);

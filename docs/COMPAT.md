@@ -80,7 +80,7 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
 | directive / feature | current behaviour |
 |---|---|
 | `log-type`, `log-file` | accepted; output is always plain text under `<log-dir>/<unit>.log` |
-| `options` | parsed flags; `kill-all-on-stop` maps to `faro-kill-mode = control-group` (cgroup-wide when `run-in-cgroup` is set, otherwise process-group); console/log ownership remains faro-managed |
+| `options` | parsed flags; `kill-all-on-stop` maps to `faro-kill-mode = control-group` (cgroup-wide and waits for an empty cgroup when `run-in-cgroup` is set, otherwise process-group); console/log ownership remains faro-managed |
 | `x-systemd.*` fstab options | ignored unless mapped to a real faro key |
 | automount / autofs | not implemented; mount units and fstab only |
 | `fuser -k`-style forced unmount | not built in; shutdown uses normal unmount then `MNT_DETACH` |

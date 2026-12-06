@@ -70,6 +70,10 @@ int faro_signal_service_mode(pid_t pid, int signo, int group);
  * Returns 0 if at least one signal was delivered, -ESRCH if the cgroup is empty. */
 int faro_signal_cgroup(const char *cgroup_path, int signo);
 
+/* Returns 1 when cgroup.procs still lists a process, 0 when empty, or a
+ * negative errno on lookup failure. */
+int faro_cgroup_has_procs(const char *cgroup_path);
+
 #ifdef __cplusplus
 }
 #endif

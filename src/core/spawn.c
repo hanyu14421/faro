@@ -478,3 +478,32 @@ int faro_signal_cgroup(const char *cgroup_path, int signo)
     }
     return last_error != 0 ? -last_error : -ESRCH;
 }
+
+int faro_cgroup_has_procs(const char *cgroup_path)
+{
+    char procs[512];
+    FILE *f;
+
+    if (cgroup_path == NULL || cgroup_path[0] == '\0') {
+        return -EINVAL;
+    }
+    if (snprintf(procs, sizeof(procs), "%s/cgroup.procs", cgroup_path) >=
+        (int)sizeof(procs)) {
+        return -ENAMETOOLONG;
+    }
+    f = fopen(procs, "r");
+    if (f == NULL) {
+        return -errno;
+    }
+    while (fgets(procs, sizeof(procs), f) != NULL) {
+        char *end = NULL;
+        long pid = strtol(procs, &end, 10);
+
+        if (end != procs && pid > 1) {
+            (void)fclose(f);
+            return 1;
+        }
+    }
+    (void)fclose(f);
+    return 0;
+}

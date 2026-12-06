@@ -46,6 +46,8 @@ struct Unit {
     bool timer_target_was_active = false;
     int restart_timer = -1;
     int stop_timer = -1;
+    uint64_t stop_deadline_ns = 0;
+    bool cgroup_stop_killed = false;
     int start_timer = -1;
     int bg_poll_timer = -1;
     int mount_fd = -1;       // status pipe for an in-flight mount helper

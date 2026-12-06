@@ -487,8 +487,10 @@ Placement only, implemented:
 - never set `MemoryMax`, `CPUQuota`, `TasksMax`, `IOWeight` or any controller
   knob. Those directives are rejected as sandbox keys.
 - `faro-kill-mode = control-group` signals every pid in `cgroup.procs` when the
-  unit was placed in a cgroup (using atomic `cgroup.kill` for SIGKILL). Without
-  `run-in-cgroup`, only the service process group is signalled. Therefore
+  unit was placed in a cgroup. The stop stays in `STOPPING` until the cgroup is
+  empty; after `stop-timeout` it sends the final signal (using atomic
+  `cgroup.kill` for SIGKILL) and allows a short reaping grace before `STOPPED`.
+  Without `run-in-cgroup`, only the service process group is signalled. Therefore
   `options = kill-all-on-stop` covers arbitrary `setsid`/double-fork descendants
   only when a cgroup is configured.
 

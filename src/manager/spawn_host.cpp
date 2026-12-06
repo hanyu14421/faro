@@ -22,6 +22,14 @@ namespace faro {
 namespace {
 
 constexpr uint64_t k_ns_per_sec = 1000000000ull;
+constexpr uint64_t k_cgroup_poll_ns = 50000000ull;      // 50 ms
+constexpr uint64_t k_cgroup_kill_grace_ns = 500000000ull; // 500 ms after SIGKILL
+
+bool cgroup_stop_wait(const Unit &u)
+{
+    return u.file.spec.kill_mode == KillMode::ControlGroup &&
+           !u.file.spec.cgroup_path.empty();
+}
 
 std::string env_get(const std::vector<std::pair<std::string, std::string>> &env,
                     const std::string &name)
@@ -944,6 +952,42 @@ void Manager::handle_stop_timer(int idx)
     Unit &u = units_[idx];
 
     u.stop_timer = -1;
+    uint64_t now = faro_now_ns();
+    bool cg_wait = cgroup_stop_wait(u) && u.svc.target == FARO_STOPPED;
+    int cg_procs = cg_wait
+                       ? faro_cgroup_has_procs(u.file.spec.cgroup_path.c_str())
+                       : -1;
+
+    auto rearm = [&](uint64_t delay_ns) {
+        detail::TimerTag *tag = new detail::TimerTag{this, u.id, true};
+
+        u.stop_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay_ns,
+                                           detail::stop_timer_cb, tag);
+        if (u.stop_timer < 0) {
+            delete tag;
+        }
+    };
+
+    if (cg_wait && now < u.stop_deadline_ns) {
+        if (cg_procs == 0 && u.svc.pid == 0 && u.aux_pid == 0 && u.main_pid == 0) {
+            stop_post(idx);
+            return;
+        }
+        uint64_t left = u.stop_deadline_ns - now;
+
+        rearm(std::min(left, k_cgroup_poll_ns));
+        return;
+    }
+
+    if (cg_wait && u.cgroup_stop_killed && now >= u.stop_deadline_ns) {
+        if (cg_procs > 0) {
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             " cgroup still has processes after SIGKILL");
+        }
+        stop_post(idx);
+        return;
+    }
+
     if (u.svc.pid > 0 || u.aux_pid > 0 || u.main_pid > 0) {
         if (!u.file.spec.send_sigkill) {
             note("WARN", "unit " + std::string(u.svc.name) +
@@ -977,9 +1021,33 @@ void Manager::handle_stop_timer(int idx)
                     }
                 }
             }
+            if (cg_wait) {
+                u.cgroup_stop_killed = true;
+                u.stop_deadline_ns = now + k_cgroup_kill_grace_ns;
+                rearm(k_cgroup_poll_ns);
+            }
         }
+    } else if (cg_wait && cg_procs > 0) {
+        int sig = detail::signal_number(u.file.spec.final_kill_signal, SIGKILL);
+
+        if (!u.file.spec.send_sigkill) {
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             " cgroup did not stop in time; SendSIGKILL=no, leaving it");
+            release_stopped(idx, u.main_status);
+            return;
+        }
+        note("WARN", "unit " + std::string(u.svc.name) +
+                         " cgroup did not stop in time, killing");
+        (void)faro_signal_cgroup(u.file.spec.cgroup_path.c_str(), sig);
+        u.cgroup_stop_killed = true;
+        u.stop_deadline_ns = now + k_cgroup_kill_grace_ns;
+        rearm(k_cgroup_poll_ns);
     } else if (u.svc.state != FARO_STOPPED) {
-        release_stopped(idx, u.main_status);
+        if (cg_wait) {
+            stop_post(idx);
+        } else {
+            release_stopped(idx, u.main_status);
+        }
     }
 }
 
@@ -1004,6 +1072,8 @@ void Manager::release_stopped(int idx, int status)
 
     u.stage = Stage::None;
     cancel_start_timer(idx);
+    u.stop_deadline_ns = 0;
+    u.cgroup_stop_killed = false;
     close_notify(idx);
         close_ready(idx);
     u.svc.state = FARO_STOPPED;
@@ -1163,6 +1233,10 @@ void Manager::stop_unit(int idx)
         return;
     }
     u.svc.target = FARO_STOPPED;
+    u.stop_deadline_ns =
+        faro_now_ns() +
+        static_cast<uint64_t>(std::max(0, u.file.spec.stop_timeout_sec)) * k_ns_per_sec;
+    u.cgroup_stop_killed = false;
     if (u.svc.state == FARO_STARTING) {
         int sig = u.file.spec.start_interruptible ? SIGINT : stop_signal_of(u);
         int group = u.file.spec.signal_process_only ? 0 : 1;
@@ -1228,8 +1302,13 @@ void Manager::stop_unit(int idx)
         detail::TimerTag *tag = new detail::TimerTag{this, u.id, true};
         uint64_t timeout_ns =
             static_cast<uint64_t>(std::max(0, u.file.spec.stop_timeout_sec)) * k_ns_per_sec;
+        uint64_t delay_ns = timeout_ns;
 
-        u.stop_timer = faro_loop_add_timer(loop_, faro_now_ns() + timeout_ns, detail::stop_timer_cb, tag);
+        if (cgroup_stop_wait(u) && delay_ns > k_cgroup_poll_ns) {
+            delay_ns = k_cgroup_poll_ns;
+        }
+        u.stop_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay_ns,
+                                           detail::stop_timer_cb, tag);
         if (u.stop_timer < 0) {
             delete tag;
         }
@@ -1298,6 +1377,19 @@ void Manager::handle_child(pid_t pid, int status)
             u.stage = Stage::None;
             u.svc.pid = 0;
             cancel_start_timer(idx);
+            return;
+        }
+        if (cgroup_stop_wait(u) &&
+            faro_cgroup_has_procs(u.file.spec.cgroup_path.c_str()) > 0) {
+            if (u.stop_timer < 0) {
+                detail::TimerTag *tag = new detail::TimerTag{this, u.id, true};
+
+                u.stop_timer = faro_loop_add_timer(loop_, faro_now_ns() + k_cgroup_poll_ns,
+                                                   detail::stop_timer_cb, tag);
+                if (u.stop_timer < 0) {
+                    delete tag;
+                }
+            }
             return;
         }
         stop_post(idx);

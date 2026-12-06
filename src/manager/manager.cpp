@@ -402,11 +402,22 @@ bool Manager::reload(std::string &err)
     for (size_t i = 0; i < units_.size(); i++) {
         Unit &u = units_[i];
 
+        bool keep_restart_timer = u.restart_pending;
+        uint64_t restart_deadline = u.restart_deadline_ns;
+
         if (u.restart_timer >= 0) {
             detail::TimerTag *tag = static_cast<detail::TimerTag *>(faro_loop_cancel_timer(loop_, u.restart_timer));
 
             delete tag;
             u.restart_timer = -1;
+        }
+        if (keep_restart_timer) {
+            /* reload must not strand a failure-policy retry that is already
+             * waiting for its delay. */
+            uint64_t now = faro_now_ns();
+
+            arm_restart_at(static_cast<int>(i),
+                           restart_deadline > now ? restart_deadline : now);
         }
         bool keep_stop_timer = u.svc.state == FARO_STOPPING;
         uint64_t stop_deadline = u.stop_deadline_ns;

@@ -28,6 +28,7 @@ int Manager::start_unit(int idx)
     u.failure_propagated = false;
     u.stop_propagated = false;
     u.restart_pending = false;
+    u.restart_deadline_ns = 0;
     u.keep_failed_after_stop = false;
     u.restart_hold = false;
     if (u.file.kind == UnitKind::Target) {
@@ -309,14 +310,14 @@ void Manager::cancel_restart_timer(int idx)
 {
     Unit &u = units_[idx];
 
-    if (u.restart_timer < 0) {
-        return;
-    }
-    detail::TimerTag *tag = static_cast<detail::TimerTag *>(faro_loop_cancel_timer(loop_, u.restart_timer));
+    if (u.restart_timer >= 0) {
+        detail::TimerTag *tag = static_cast<detail::TimerTag *>(faro_loop_cancel_timer(loop_, u.restart_timer));
 
-    delete tag;
-    u.restart_timer = -1;
+        delete tag;
+        u.restart_timer = -1;
+    }
     u.restart_pending = false;
+    u.restart_deadline_ns = 0;
 }
 
 void Manager::cancel_stop_timer(int idx)
@@ -351,15 +352,23 @@ void Manager::arm_stop_timer(int idx, uint64_t delay_ns)
 void Manager::arm_restart(int idx)
 {
     Unit &u = units_[idx];
-    detail::TimerTag *tag = new detail::TimerTag{this, u.id, false};
     uint64_t delay_ns = static_cast<uint64_t>(std::max(0, u.file.spec.restart_sec)) * k_ns_per_sec;
 
+    arm_restart_at(idx, faro_now_ns() + delay_ns);
+}
+
+void Manager::arm_restart_at(int idx, uint64_t deadline_ns)
+{
+    Unit &u = units_[idx];
+    detail::TimerTag *tag = new detail::TimerTag{this, u.id, false};
+
     cancel_restart_timer(idx);
-    u.restart_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay_ns, detail::restart_timer_cb, tag);
+    u.restart_timer = faro_loop_add_timer(loop_, deadline_ns, detail::restart_timer_cb, tag);
     if (u.restart_timer < 0) {
         delete tag;
     } else {
         u.restart_pending = true;
+        u.restart_deadline_ns = deadline_ns;
     }
 }
 

@@ -45,6 +45,7 @@ struct Unit {
     uint64_t timer_active_since_ns = 0;    // when the target last started / fired
     bool timer_target_was_active = false;
     int restart_timer = -1;
+    uint64_t restart_deadline_ns = 0;
     int stop_timer = -1;
     uint64_t stop_deadline_ns = 0;
     bool stop_final_sent = false;
@@ -212,6 +213,7 @@ private:
     void stop_dependents_for_restart(int idx);
     void sweep_failures();
     void arm_restart(int idx);
+    void arm_restart_at(int idx, uint64_t deadline_ns);
     bool restart_allowed(int idx);
     void cancel_restart_timer(int idx);
     void cancel_stop_timer(int idx);

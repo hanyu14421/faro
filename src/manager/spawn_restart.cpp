@@ -28,6 +28,7 @@ void Manager::handle_restart_timer(int idx)
     Unit &u = units_[idx];
 
     u.restart_timer = -1;
+    u.restart_deadline_ns = 0;
     if (shutting_down_ || u.svc.target != FARO_STARTED ||
         (u.svc.state != FARO_STOPPED && !(u.smooth_restarting && u.svc.state == FARO_STARTING))) {
         u.restart_pending = false;

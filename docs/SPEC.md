@@ -62,6 +62,34 @@ the start. Auxiliary commands (`faro-exec-start-pre`, `faro-exec-start-post`,
 overwrite the owned main `pid`, so a stop issued after `faro-exec-start-post`
 still signals the real service.
 
+### Stop lifecycle
+
+A stop request is idempotent. Repeating `stop` while the unit is already
+`STOPPING` does not reset the timeout, re-signal a process that is already
+dying, or signal a running `ExecStop`/`ExecStopPost` hook.
+
+The order is fixed: send the initial stop signal, wait until `stop-timeout`,
+then send the final signal, wait a short reaping grace, run `ExecStopPost`
+exactly once, and publish `STOPPED`. A one-shot `scripted` unit that has no
+process runs `stop-command` instead of signalling. Hook failure or a hook
+that cannot be spawned is a warning; it never marks a running service as
+failed to start and never aborts the stop path.
+
+`ExecStop` and `ExecStopPost` are sequential. If a hook is still running when
+the final grace expires, faro logs that it is not waiting for it, skips
+starting another hook, and finishes the stop instead of hanging in `STOPPING`.
+`faro-exec-reload` is refused while any lifecycle hook is running, so a reload
+cannot overwrite the auxiliary pid of an in-flight start/stop hook.
+Signal names (`faro-kill-signal`, `faro-final-kill-signal`, `term-signal`,
+exit-status lists) are case-insensitive.
+
+With `faro-send-sigkill = no`, a process that outlives the timeout is left
+alone, but `ExecStopPost` still runs and the unit becomes `STOPPED`;
+faro does not keep the unit `STOPPING` forever. If the final signal is not
+SIGKILL and the process still exists after the grace, faro logs the surviving
+pids and finishes the stop; SIGKILL is atomic through `cgroup.kill` when a
+cgroup is configured.
+
 ## 3. Dependencies and activation
 
 Three relationship kinds, all names normalised by dropping `.service`:
@@ -524,9 +552,13 @@ Placement only, implemented:
   unit was placed in a cgroup. The stop stays in `STOPPING` until the cgroup is
   empty; after `stop-timeout` it sends the final signal (using atomic
   `cgroup.kill` for SIGKILL) and allows a short reaping grace before `STOPPED`.
-  Without `run-in-cgroup`, only the service process group is signalled. Therefore
-  `options = kill-all-on-stop` covers arbitrary `setsid`/double-fork descendants
-  only when a cgroup is configured.
+  A cgroup that has been removed counts as empty. If `cgroup.procs` cannot be
+  read, faro treats cleanup as unverified, still applies the timeout policy,
+  and logs the reason instead of silently assuming the cgroup is empty. Faro
+  never deletes the cgroup directory and never moves unrelated processes out
+  of it. Without `run-in-cgroup`, only the service process group is signalled.
+  Therefore `options = kill-all-on-stop` covers arbitrary `setsid`/double-fork
+  descendants only when a cgroup is configured.
 
 Rationale: resource limits are policy; policy belongs to the container runtime
 or the administrator, not to PID 1 (see dinit's position).

@@ -45,109 +45,120 @@ void Manager::handle_stop_timer(int idx)
     Unit &u = units_[idx];
 
     u.stop_timer = -1;
+    if (u.svc.target != FARO_STOPPED) {
+        u.stop_deadline_ns = 0;
+        u.stop_final_sent = false;
+        return;
+    }
     uint64_t now = faro_now_ns();
-    bool cg_wait = cgroup_stop_wait(u) && u.svc.target == FARO_STOPPED;
+    bool cg_wait = cgroup_stop_wait(u);
     int cg_procs = cg_wait
                        ? faro_cgroup_has_procs(u.file.spec.cgroup_path.c_str())
                        : -1;
+    bool tracked = u.svc.pid > 0 || u.aux_pid > 0 || u.main_pid > 0;
+    bool cg_alive = cg_procs > 0;
+    bool cg_unknown = cg_wait && cg_procs < 0;
+    bool alive = tracked || cg_alive || cg_unknown;
 
     auto rearm = [&](uint64_t delay_ns) {
-        detail::TimerTag *tag = new detail::TimerTag{this, u.id, true};
-
-        u.stop_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay_ns,
-                                           detail::stop_timer_cb, tag);
-        if (u.stop_timer < 0) {
-            delete tag;
-        }
+        arm_stop_timer(idx, delay_ns);
     };
 
-    if (cg_wait && now < u.stop_deadline_ns) {
-        if (cg_procs == 0 && u.svc.pid == 0 && u.aux_pid == 0 && u.main_pid == 0) {
-            stop_post(idx);
+    /* A zombie is already dead; tracked pids still present after SIGKILL
+     * mean the signal has not been observed yet.  Give the kernel a short
+     * grace period instead of leaving STOPPING without any timer. */
+    if (u.stop_final_sent) {
+        if (alive && now < u.stop_deadline_ns) {
+            rearm(std::min(u.stop_deadline_ns - now, k_cgroup_poll_ns));
             return;
         }
-        uint64_t left = u.stop_deadline_ns - now;
-
-        rearm(std::min(left, k_cgroup_poll_ns));
-        return;
-    }
-
-    if (cg_wait && u.cgroup_stop_killed && now >= u.stop_deadline_ns) {
-        if (cg_procs > 0) {
+        if (cg_alive) {
             note("WARN", "unit " + std::string(u.svc.name) +
-                             " cgroup still has processes after SIGKILL");
+                             " cgroup still has processes after final signal");
+        }
+        if (cg_unknown) {
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             " cannot verify cgroup cleanup after final signal: " +
+                             std::strerror(-cg_procs));
+        }
+        if (tracked) {
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             " still has tracked pids after final signal");
+        }
+        if ((u.stage == Stage::Stop || u.stage == Stage::StopPost) && u.aux_pid > 0) {
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             " stop hook still running after final signal; skipping remaining hooks");
+            u.stage = Stage::None;
+            u.aux_pid = 0;
+            release_stopped(idx, u.main_status);
+            return;
         }
         stop_post(idx);
         return;
     }
 
-    if (u.svc.pid > 0 || u.aux_pid > 0 || u.main_pid > 0) {
-        if (!u.file.spec.send_sigkill) {
-            note("WARN", "unit " + std::string(u.svc.name) +
-                             " did not stop in time; SendSIGKILL=no, leaving it");
-            release_stopped(idx, u.main_status);
-            return;
-        } else {
-            int sig = detail::signal_number(u.file.spec.final_kill_signal, SIGKILL);
+    if (alive && now < u.stop_deadline_ns) {
+        rearm(std::min(u.stop_deadline_ns - now, k_cgroup_poll_ns));
+        return;
+    }
+    if (!alive) {
+        stop_post(idx);
+        return;
+    }
 
-            note("WARN", "unit " + std::string(u.svc.name) + " did not stop in time, killing");
-            pid_t pids[3] = {u.main_pid, u.svc.pid, u.aux_pid};
-            bool cgroup_signalled = false;
-
-            if (u.file.spec.kill_mode == KillMode::ControlGroup &&
-                !u.file.spec.cgroup_path.empty()) {
-                cgroup_signalled =
-                    faro_signal_cgroup(u.file.spec.cgroup_path.c_str(), sig) == 0;
-            }
-            for (pid_t p : pids) {
-                if (p <= 0) {
-                    continue;
-                }
-                if (u.file.spec.kill_mode == KillMode::Process) {
-                    (void)kill(p, sig);
-                } else {
-                    /* The cgroup signal covers every member; the process-group
-                     * signal below also reaches any process that outlived its
-                     * cgroup placement or was never placed in it. */
-                    if (!cgroup_signalled || p != u.svc.pid) {
-                        (void)faro_signal_service(p, sig);
-                    }
-                }
-            }
-            if (cg_wait) {
-                u.cgroup_stop_killed = true;
-                u.stop_deadline_ns = now + k_cgroup_kill_grace_ns;
-                rearm(k_cgroup_poll_ns);
-            }
-        }
-    } else if (cg_wait && cg_procs > 0) {
-        int sig = detail::signal_number(u.file.spec.final_kill_signal, SIGKILL);
-
-        if (!u.file.spec.send_sigkill) {
-            note("WARN", "unit " + std::string(u.svc.name) +
-                             " cgroup did not stop in time; SendSIGKILL=no, leaving it");
-            release_stopped(idx, u.main_status);
-            return;
-        }
+    if (!u.file.spec.send_sigkill) {
         note("WARN", "unit " + std::string(u.svc.name) +
-                         " cgroup did not stop in time, killing");
-        (void)faro_signal_cgroup(u.file.spec.cgroup_path.c_str(), sig);
-        u.cgroup_stop_killed = true;
-        u.stop_deadline_ns = now + k_cgroup_kill_grace_ns;
-        rearm(k_cgroup_poll_ns);
-    } else if (u.svc.state != FARO_STOPPED) {
-        if (cg_wait) {
-            stop_post(idx);
-        } else {
+                         " did not stop in time; SendSIGKILL=no, leaving it");
+        if ((u.stage == Stage::Stop || u.stage == Stage::StopPost) && u.aux_pid > 0) {
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             " stop hook still running after timeout; skipping remaining hooks");
+            u.stage = Stage::None;
+            u.aux_pid = 0;
             release_stopped(idx, u.main_status);
+            return;
+        }
+        stop_post(idx);
+        return;
+    }
+
+    int sig = detail::signal_number(u.file.spec.final_kill_signal, SIGKILL);
+
+    note("WARN", "unit " + std::string(u.svc.name) + " did not stop in time, killing");
+    pid_t pids[3] = {u.main_pid, u.svc.pid, u.aux_pid};
+    bool cgroup_signalled = false;
+
+    if (u.file.spec.kill_mode == KillMode::ControlGroup &&
+        !u.file.spec.cgroup_path.empty()) {
+        cgroup_signalled =
+            faro_signal_cgroup(u.file.spec.cgroup_path.c_str(), sig) == 0;
+    }
+    for (pid_t p : pids) {
+        if (p <= 0) {
+            continue;
+        }
+        if (u.file.spec.kill_mode == KillMode::Process) {
+            (void)kill(p, sig);
+        } else {
+            /* The cgroup signal covers every member; the process-group
+             * signal below also reaches any process that outlived its
+             * cgroup placement or was never placed in it. */
+            if (!cgroup_signalled || p != u.svc.pid) {
+                (void)faro_signal_service(p, sig);
+            }
         }
     }
+    u.stop_final_sent = true;
+    u.stop_deadline_ns = now + k_cgroup_kill_grace_ns;
+    rearm(k_cgroup_poll_ns);
 }
 
 void Manager::stop_post(int idx)
 {
     Unit &u = units_[idx];
 
+    if (u.stage == Stage::StopPost) {
+        return;
+    }
     cancel_stop_timer(idx);
     if (u.file.spec.exec_stop_post.empty()) {
         release_stopped(idx, u.main_status);
@@ -155,6 +166,8 @@ void Manager::stop_post(int idx)
     }
     u.stage = Stage::StopPost;
     if (spawn_command(idx, u.file.spec.exec_stop_post, Stage::StopPost, nullptr) < 0) {
+        /* spawn_command logged the hook failure; the stop still completes. */
+        u.stage = Stage::None;
         release_stopped(idx, u.main_status);
     }
 }
@@ -170,7 +183,7 @@ void Manager::release_stopped(int idx, int status)
     u.stage = Stage::None;
     cancel_start_timer(idx);
     u.stop_deadline_ns = 0;
-    u.cgroup_stop_killed = false;
+    u.stop_final_sent = false;
     close_notify(idx);
         close_ready(idx);
     u.svc.state = FARO_STOPPED;

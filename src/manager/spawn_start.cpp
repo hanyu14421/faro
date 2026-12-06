@@ -332,6 +332,22 @@ void Manager::cancel_stop_timer(int idx)
     u.stop_timer = -1;
 }
 
+void Manager::arm_stop_timer(int idx, uint64_t delay_ns)
+{
+    Unit &u = units_[idx];
+
+    if (u.stop_timer >= 0) {
+        return;
+    }
+    detail::TimerTag *tag = new detail::TimerTag{this, u.id, true};
+
+    u.stop_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay_ns,
+                                       detail::stop_timer_cb, tag);
+    if (u.stop_timer < 0) {
+        delete tag;
+    }
+}
+
 void Manager::arm_restart(int idx)
 {
     Unit &u = units_[idx];
@@ -367,6 +383,11 @@ int Manager::reload_unit(const std::string &name, std::string &err)
     }
     if (u.svc.state != FARO_STARTED) {
         err = name + " is not running";
+        return -1;
+    }
+    if (u.aux_pid > 0 || u.stage == Stage::Post || u.stage == Stage::Stop ||
+        u.stage == Stage::StopPost) {
+        err = name + " has another lifecycle hook running";
         return -1;
     }
     if (spawn_command(idx, u.file.spec.exec_reload, Stage::Reload, nullptr) < 0) {

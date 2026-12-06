@@ -32,8 +32,13 @@ int signal_number(const std::string &name, int fallback)
     if (name.empty()) {
         return fallback;
     }
+    std::string upper;
+
+    for (char c : name) {
+        upper.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
     for (const auto &e : k_table) {
-        if (name == e.name || name == std::string("SIG") + e.name) {
+        if (upper == e.name || upper == std::string("SIG") + e.name) {
             return e.sig;
         }
     }

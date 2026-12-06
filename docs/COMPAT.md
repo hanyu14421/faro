@@ -77,7 +77,9 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
   `faro-free-bind`, `faro-bind-ipv6-only`, `faro-pass-credentials`,
   `faro-file-descriptor-name`, `faro-symlinks`, socket ownership/mode.
 - cgroup placement: `run-in-cgroup` and `--cgroup-path` join an existing v2
-  leaf; faro never creates or limits a cgroup.
+  leaf; faro never creates, limits or deletes a cgroup. `control-group` stop
+  waits for an empty cgroup, applies the timeout/final-signal policy, and
+  reports unreadable `cgroup.procs` instead of assuming it is empty.
 - Diagnostics: `faro-check` with the stable codes listed in `SPEC.md` §5.
 
 ## Recognised, not applied

@@ -72,7 +72,11 @@ M0 — the kernel of the supervisor is in place:
   cleanup, performs a real `swapoff` for active swap, and runs an optional
   shutdown hook before the final reboot/poweroff syscall
 - cgroup placement: join an existing v2 leaf (`run-in-cgroup=`, `--cgroup-path`),
-  never create or limit
+  never create or limit; `control-group` stop waits for an empty cgroup and
+  uses `cgroup.kill` for the final SIGKILL
+- stop lifecycle: idempotent `stop`, timeout, final signal with bounded reaping
+  grace, one `ExecStopPost`, hook failures are warnings and never fail a
+  running service
 - host/container/cgroup probe, `faro-ctl environment`
 - unit linter with stable diagnostic codes (`faro-check`)
 - self-written event loop: epoll + signalfd + monotonic timers + defer queue

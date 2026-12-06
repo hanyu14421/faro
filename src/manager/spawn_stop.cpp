@@ -71,11 +71,20 @@ void Manager::stop_unit(int idx)
         release_dependencies(idx);
         return;
     }
+    if (u.svc.state == FARO_STOPPING) {
+        /* Repeated stop requests must not restart the timeout, re-signal a
+         * process that is already dying, or signal the ExecStop hook itself. */
+        u.svc.target = FARO_STOPPED;
+        if (u.stage != Stage::StopPost && u.stop_timer < 0) {
+            arm_stop_timer(idx, 0);
+        }
+        return;
+    }
     u.svc.target = FARO_STOPPED;
     u.stop_deadline_ns =
         faro_now_ns() +
         static_cast<uint64_t>(std::max(0, u.file.spec.stop_timeout_sec)) * k_ns_per_sec;
-    u.cgroup_stop_killed = false;
+    u.stop_final_sent = false;
     if (u.svc.state == FARO_STARTING) {
         int sig = u.file.spec.start_interruptible ? SIGINT : stop_signal_of(u);
         int group = u.file.spec.signal_process_only ? 0 : 1;
@@ -99,6 +108,13 @@ void Manager::stop_unit(int idx)
         !u.file.spec.exec_stop.empty()) {
         u.stage = Stage::Stop;
         if (spawn_command(idx, u.file.spec.exec_stop, Stage::Stop, nullptr) < 0) {
+            /* A stop hook that cannot run must not abort the stop path. */
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             ": cannot run ExecStop, continuing stop");
+            if (u.stage == Stage::Stop) {
+                u.stage = Stage::None;
+            }
+            stop_post(idx);
             return;
         }
     } else if (u.svc.pid > 0 || u.aux_pid > 0) {
@@ -138,7 +154,6 @@ void Manager::stop_unit(int idx)
     }
 
     if (u.stop_timer < 0) {
-        detail::TimerTag *tag = new detail::TimerTag{this, u.id, true};
         uint64_t timeout_ns =
             static_cast<uint64_t>(std::max(0, u.file.spec.stop_timeout_sec)) * k_ns_per_sec;
         uint64_t delay_ns = timeout_ns;
@@ -146,11 +161,7 @@ void Manager::stop_unit(int idx)
         if (cgroup_stop_wait(u) && delay_ns > k_cgroup_poll_ns) {
             delay_ns = k_cgroup_poll_ns;
         }
-        u.stop_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay_ns,
-                                           detail::stop_timer_cb, tag);
-        if (u.stop_timer < 0) {
-            delete tag;
-        }
+        arm_stop_timer(idx, delay_ns);
     }
 }
 
@@ -199,6 +210,17 @@ void Manager::handle_child(pid_t pid, int status)
         return;
     }
     if (stage == Stage::Stop) {
+        if (!ok) {
+            note("WARN", "unit " + std::string(u.svc.name) + ": ExecStop failed");
+        }
+        if (u.svc.target == FARO_STOPPED && cgroup_stop_wait(u) &&
+            faro_cgroup_has_procs(u.file.spec.cgroup_path.c_str()) != 0 &&
+            faro_now_ns() < u.stop_deadline_ns) {
+            if (u.stop_timer < 0) {
+                arm_stop_timer(idx, k_cgroup_poll_ns);
+            }
+            return;
+        }
         stop_post(idx);
         return;
     }
@@ -219,15 +241,10 @@ void Manager::handle_child(pid_t pid, int status)
             return;
         }
         if (cgroup_stop_wait(u) &&
-            faro_cgroup_has_procs(u.file.spec.cgroup_path.c_str()) > 0) {
+            faro_cgroup_has_procs(u.file.spec.cgroup_path.c_str()) != 0 &&
+            faro_now_ns() < u.stop_deadline_ns) {
             if (u.stop_timer < 0) {
-                detail::TimerTag *tag = new detail::TimerTag{this, u.id, true};
-
-                u.stop_timer = faro_loop_add_timer(loop_, faro_now_ns() + k_cgroup_poll_ns,
-                                                   detail::stop_timer_cb, tag);
-                if (u.stop_timer < 0) {
-                    delete tag;
-                }
+                arm_stop_timer(idx, k_cgroup_poll_ns);
             }
             return;
         }

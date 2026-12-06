@@ -47,7 +47,7 @@ struct Unit {
     int restart_timer = -1;
     int stop_timer = -1;
     uint64_t stop_deadline_ns = 0;
-    bool cgroup_stop_killed = false;
+    bool stop_final_sent = false;
     int start_timer = -1;
     int bg_poll_timer = -1;
     int mount_fd = -1;       // status pipe for an in-flight mount helper
@@ -214,6 +214,7 @@ private:
     bool restart_allowed(int idx);
     void cancel_restart_timer(int idx);
     void cancel_stop_timer(int idx);
+    void arm_stop_timer(int idx, uint64_t delay_ns);
     int stop_signal_of(const Unit &u) const;
     void release_stopped(int idx, int status);
     void release_dependencies(int idx);

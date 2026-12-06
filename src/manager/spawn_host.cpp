@@ -420,9 +420,18 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
         // (Pre/Post/Reload/Stop/StopPost) must never displace the owned main
         // process, otherwise a later stop loses the only pid it can signal.
         u.svc.pid = prev_pid;
-        u.aux_pid = pid;
+        u.aux_pid = rc < 0 ? 0 : pid;
     }
     if (rc < 0) {
+        if (stage == Stage::Reload || stage == Stage::Stop ||
+            stage == Stage::StopPost) {
+            /* Hook failures are local to the operation.  Reload and stop
+             * hooks must never mark a running service as failed to start. */
+            note("WARN", "unit " + std::string(u.svc.name) +
+                             ": cannot spawn auxiliary command: " +
+                             std::string(std::strerror(-rc)));
+            return rc;
+        }
         fail_start(idx, "cannot spawn: " + std::string(std::strerror(-rc)));
         return rc;
     }

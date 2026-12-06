@@ -541,7 +541,8 @@ int faro_cgroup_has_procs(const char *cgroup_path)
     }
     f = fopen(procs, "r");
     if (f == NULL) {
-        return -errno;
+        /* A removed cgroup cannot contain anything this unit must clean up. */
+        return errno == ENOENT ? 0 : -errno;
     }
     while (fgets(procs, sizeof(procs), f) != NULL) {
         char *end = NULL;

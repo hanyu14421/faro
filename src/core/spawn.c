@@ -25,17 +25,6 @@ extern char **environ;
 /* Resolve argv[0] using the service's own PATH, not the manager's environ.
  * execvpe(3) consults the calling process environment, which is wrong when a
  * unit overrides PATH. */
-#if defined(__GNUC__) && !defined(__clang__)
-/* GCC -fanalyzer reports the intentional dup2() targets (and the source fd
- * closed immediately afterwards) as leaked descriptors.  Those fds become
- * the child's stdin/stdout/stderr and must stay open across exec.  GCC 13
- * renamed the warning from analyzer-file-leak to analyzer-fd-leak. */
-#pragma GCC diagnostic ignored "-Wanalyzer-file-leak"
-#if __GNUC__ >= 13
-#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
-#endif
-#endif
-
 static int exec_with_path(char *const *argv, char *const *envp)
 {
     const char *path = FARO_DEFAULT_PATH;
@@ -130,6 +119,14 @@ static int apply_capability_iab(const struct faro_spawn_spec *spec)
     }
     return 0;
 }
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wanalyzer-file-leak"
+#if __GNUC__ >= 13
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
+#endif
 
 static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_fd)
 {
@@ -392,6 +389,10 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
         }
     }
 }
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 int faro_spawn(struct faro_service *svc, const struct faro_spawn_spec *spec,
                pid_t *out_pid)

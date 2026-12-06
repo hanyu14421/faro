@@ -15,17 +15,6 @@
 
 #define STAGE_FILE "/run/faro/boot-stage"
 #define FAIL_FILE "/run/faro/boot-failure.log"
-#if defined(__GNUC__) && !defined(__clang__)
-/* GCC -fanalyzer reports the intentional dup2() targets (and the source fd
- * closed immediately afterwards) as leaked descriptors.  Those fds become
- * the child's stdin/stdout/stderr and must stay open across exec.  GCC 13
- * renamed the warning from analyzer-file-leak to analyzer-fd-leak. */
-#pragma GCC diagnostic ignored "-Wanalyzer-file-leak"
-#if __GNUC__ >= 13
-#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
-#endif
-#endif
-
 static char g_err[256];
 static char g_early_stage_log[256];
 
@@ -152,6 +141,14 @@ static void record(const char *stage)
     (void)flush_stage_records();
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wanalyzer-file-leak"
+#if __GNUC__ >= 13
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
+#endif
+
 static int stage_s0_console(void)
 {
     int fd = open("/dev/console", O_RDWR | O_NOCTTY | O_CLOEXEC);
@@ -173,6 +170,10 @@ static int stage_s0_console(void)
     }
     return 0;
 }
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 static int stage_s1_proc(void)
 {

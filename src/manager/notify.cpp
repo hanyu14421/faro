@@ -297,7 +297,7 @@ void Manager::handle_notify(int idx)
     char buf[4096];
     struct msghdr msg;
     struct iovec iov;
-    char control[CMSG_SPACE(sizeof(struct ucred))];
+    alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(struct ucred))];
 
     std::memset(&msg, 0, sizeof(msg));
     std::memset(control, 0, sizeof(control));

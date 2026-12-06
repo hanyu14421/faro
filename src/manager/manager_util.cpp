@@ -3,10 +3,16 @@
 #include "manager/manager_internal.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <csignal>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include "faro/reap.h"
 
@@ -188,6 +194,125 @@ std::vector<std::string> collect_units(const std::string &dir, std::error_code &
     }
     std::sort(paths.begin(), paths.end());
     return paths;
+}
+
+std::string read_log_tail(const std::string &path, int lines)
+{
+    if (lines <= 0) {
+        lines = 40;
+    }
+    if (lines > 1000) {
+        lines = 1000;
+    }
+    std::ifstream in(path, std::ios::binary);
+
+    if (!in) {
+        return std::string();
+    }
+    in.seekg(0, std::ios::end);
+    std::streamoff size = in.tellg();
+
+    if (size <= 0) {
+        return std::string();
+    }
+    const std::streamoff kWindow = 1024 * 1024;
+    std::streamoff start = size > kWindow ? size - kWindow : 0;
+
+    in.seekg(start, std::ios::beg);
+    std::string data(static_cast<size_t>(size - start), '\0');
+    in.read(&data[0], static_cast<std::streamsize>(data.size()));
+    data.resize(static_cast<size_t>(in.gcount()));
+
+    bool trailing_newline = !data.empty() && data.back() == '\n';
+    size_t end = trailing_newline ? data.size() - 1 : data.size();
+    size_t begin = 0;
+    int seen = 0;
+
+    for (size_t i = end; i > 0; i--) {
+        if (data[i - 1] == '\n') {
+            seen++;
+            if (seen == lines) {
+                begin = i;
+                break;
+            }
+        }
+    }
+    std::string out = data.substr(begin, end - begin);
+
+    if (trailing_newline) {
+        out.push_back('\n');
+    }
+    return out;
+}
+
+void rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backups)
+{
+    if (path.empty() || max_bytes == 0) {
+        return;
+    }
+    int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
+
+    if (fd < 0) {
+        return;   /* nothing to rotate yet */
+    }
+    struct stat st;
+
+    if (fstat(fd, &st) != 0 || static_cast<uint64_t>(st.st_size) < max_bytes) {
+        (void)close(fd);
+        return;
+    }
+    if (backups <= 0) {
+        (void)ftruncate(fd, 0);
+        (void)close(fd);
+        return;
+    }
+    for (int i = backups; i > 1; i--) {
+        std::string from = path + "." + std::to_string(i - 1);
+        std::string to = path + "." + std::to_string(i);
+
+        (void)std::rename(from.c_str(), to.c_str());
+    }
+    std::string dst = path + ".1";
+    int out = open(dst.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0640);
+
+    if (out < 0) {
+        (void)close(fd);
+        return;
+    }
+    bool ok = true;
+    off_t copied = 0;
+
+    while (copied < st.st_size) {
+        char buf[64 * 1024];
+        ssize_t n = pread(fd, buf, sizeof(buf), copied);
+
+        if (n <= 0) {
+            ok = false;
+            break;
+        }
+        ssize_t written = 0;
+
+        while (written < n) {
+            ssize_t w = write(out, buf + written, static_cast<size_t>(n - written));
+
+            if (w <= 0) {
+                ok = false;
+                break;
+            }
+            written += w;
+        }
+        if (!ok) {
+            break;
+        }
+        copied += n;
+    }
+    (void)close(out);
+    if (ok) {
+        (void)ftruncate(fd, 0);
+    } else {
+        (void)unlink(dst.c_str());
+    }
+    (void)close(fd);
 }
 
 void child_cb(pid_t pid, int status, void *user)

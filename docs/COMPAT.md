@@ -46,7 +46,9 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
 - Commands: `faro-exec-start-pre`, `faro-exec-start-post`, `faro-exec-reload`,
   `faro-exec-stop-post`; `chain-to`, `always-chain`.
 - Logging: `logfile`, `logfile-uid`, `logfile-gid`, `logfile-permissions`,
-  `log-type = none|file`; `consumer-of` and `faro-log-to` share a target log.
+  `log-type = none|file`, `faro-log-max-bytes`, `faro-log-rotate`; `consumer-of`
+  and `faro-log-to` share a target log; `catlog UNIT [LINES]` prints a bounded
+  tail instead of only the path.
 - Readiness: `ready-notification = pipefd:N|pipevar:NAME`; `$NOTIFY_SOCKET`
   with `READY=1`, `STATUS=`, `WATCHDOG=1`,
   `RELOADING=`, `STOPPING=`, `MAINPID=`, `ERRNO=`; `faro-notify-access`,

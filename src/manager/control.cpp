@@ -8,12 +8,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include "faro/service.h"
+#include "manager/manager_internal.hpp"
 #include "env/detect.hpp"
 #include "ipc/json.hpp"
 
@@ -541,7 +544,27 @@ void Control::handle_line(int fd, const std::string &line)
         return;
     }
     if (cmd == "catlog") {
-        reply_ok(fd, req, "\"log\":" + quote(mgr_.units()[static_cast<size_t>(idx)].log_path));
+        const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
+        int lines = 0;
+
+        if (f.count("lines") != 0) {
+            char *end = nullptr;
+            long n = std::strtol(f.at("lines").c_str(), &end, 10);
+
+            if (end == f.at("lines").c_str() || *end != '\0' || n < 1 || n > 1000) {
+                reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST",
+                            "lines expects 1..1000");
+                return;
+            }
+            lines = static_cast<int>(n);
+        }
+        if (lines > 0) {
+            reply_ok(fd, req, "\"log\":" + quote(u.log_path) +
+                               ",\"lines\":" + std::to_string(lines) +
+                               ",\"text\":" + quote(detail::read_log_tail(u.log_path, lines)));
+        } else {
+            reply_ok(fd, req, "\"log\":" + quote(u.log_path));
+        }
         return;
     }
 

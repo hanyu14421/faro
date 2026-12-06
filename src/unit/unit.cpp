@@ -373,6 +373,28 @@ UnitFile parse_unit_file(const std::string &path)
             uf.spec.logfile_uid = parse_int(scalar_value(val), uf.spec.logfile_uid);
         } else if (key == "logfile-gid") {
             uf.spec.logfile_gid = parse_int(scalar_value(val), uf.spec.logfile_gid);
+        } else if (key == "faro-log-max-bytes") {
+            std::string text = scalar_value(val);
+            char *end = nullptr;
+            errno = 0;
+            unsigned long long n = std::strtoull(text.c_str(), &end, 10);
+
+            if (text.empty() || text[0] == '-' || errno != 0 || end == nullptr ||
+                *end != '\0') {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.LOGFILE", e.line, key,
+                         "faro-log-max-bytes expects a non-negative byte count");
+            } else {
+                uf.spec.log_max_bytes = static_cast<uint64_t>(n);
+            }
+        } else if (key == "faro-log-rotate") {
+            int n = parse_int(scalar_value(val), -1);
+
+            if (n < 0 || n > 20) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.LOGFILE", e.line, key,
+                         "faro-log-rotate expects 0..20");
+            } else {
+                uf.spec.log_rotate = n;
+            }
         } else if (key == "log-buffer-size") {
             add_diag(uf, Severity::Warning, "FARO.W.UNIT.LOG", e.line, key,
                      "log-buffer-size is not supported; faro writes a plain file");

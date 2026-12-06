@@ -430,8 +430,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                     uf.spec.rlimits.push_back(rl);
                 }
             } else if (key == "stop-timeout") {
-                add_diag(uf, Severity::Warning, "FARO.W.UNIT.NOT_IN_M0", e.line, key,
-                         "stop-timeout= is recognised but not implemented in M0");
+                uf.spec.stop_timeout_sec = parse_sec(e.value, uf.spec.stop_timeout_sec);
             } else {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
                          "unknown or unimplemented [Service] directive");

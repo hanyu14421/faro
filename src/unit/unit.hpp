@@ -168,6 +168,8 @@ struct ServiceSpec {
     int logfile_gid = -1;
     int logfile_mode = -1;
     bool log_none = false;
+    uint64_t log_max_bytes = 0;   // 0 = no size cap
+    int log_rotate = 3;           // backups kept when the cap is reached
     int ready_pipe_fd = -1;      // dinit ready-notification = pipefd:N
     std::string ready_pipe_var;  // dinit ready-notification = pipevar:NAME
     std::string chain_to;

@@ -18,7 +18,7 @@ M0 已完整落地，后续功能继续按同一模型扩展：
 - dinit 风格扁平 unit 文件（`key = value`、`+=`、`#` 注释）；支持无后缀服务文件，`type = internal` 转为 target
 - `prepared-by` 预备服务与 `ready-notification = pipefd:N|pipevar:NAME`
 - dinit 依赖目录（`waits-for.d`、`depends-on.d`、`depends-ms.d`）
-- 纯文本服务日志，支持 `logfile`、`logfile-uid`、`logfile-gid`、`logfile-permissions`；`log-type = none|file`；`faro-log-to` 共享目标日志
+- 纯文本服务日志，支持 `logfile`、`logfile-uid`、`logfile-gid`、`logfile-permissions`；`log-type = none|file`；`faro-log-to` 共享目标日志；`faro-log-max-bytes` / `faro-log-rotate` 控制大小与轮转，`faro-ctl catlog UNIT [LINES]` 输出有界尾部
 - Linux I/O 优先级：`ioprio = none|idle|best-effort:0..7`
 - Unix socket 控制协议（逐行 JSON）与 `faro-ctl`；支持 SIGHUP 或命令触发的在线 `reload`
 - 管理器环境文件，支持 `!clear` / `!unset` / `!import`

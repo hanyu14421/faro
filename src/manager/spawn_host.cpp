@@ -392,6 +392,9 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
         sp.listen_fds[i] = pass_fds[i];
     }
 
+    if (stage == Stage::Main && !spec.log_none) {
+        detail::rotate_log_if_needed(u.log_path, spec.log_max_bytes, spec.log_rotate);
+    }
     pid_t prev_pid = u.svc.pid;
     int rc = faro_spawn(&u.svc, &sp, &pid);
 

@@ -165,6 +165,7 @@ int main(int argc, char **argv)
                 "usage: faro-ctl [--socket PATH] COMMAND [UNIT] [VALUE]\n"
                 "commands: start stop restart release pin unpin wake status is-started reload\n"
                 "          is-failed list catlog signal setenv unsetenv shutdown version\n"
+                "          catlog UNIT [LINES]  (without LINES: print the log path)\n"
                 "          trigger untrigger\n"
                 "          shutdown poweroff halt reboot\n"
                 "          subscribe  (streams unit/manager events until EOF)\n");
@@ -190,7 +191,10 @@ int main(int argc, char **argv)
         request = "{\"req\":\"1\",\"cmd\":\"shutdown\",\"action\":" +
                   faro::quote(cmd) + "}";
     }
-    if (!extra_key.empty()) {
+    if (cmd == "catlog" && !extra_key.empty()) {
+        request = "{\"req\":\"1\",\"cmd\":\"catlog\",\"name\":" + faro::quote(unit) +
+                  ",\"lines\":" + faro::quote(extra_key) + "}";
+    } else if (!extra_key.empty()) {
         std::string inner = request.substr(0, request.size() - 1);
 
         inner += ",\"" + extra_key + "\":" + faro::quote(extra_value) + "}";
@@ -295,7 +299,11 @@ int main(int argc, char **argv)
     }
     if (cmd == "catlog") {
         if (f.count("ok") != 0 && f.at("ok") == "true") {
-            std::printf("%s\n", get(f, "log").c_str());
+            if (f.count("lines") != 0) {
+                std::fputs(get(f, "text").c_str(), stdout);
+            } else {
+                std::printf("%s\n", get(f, "log").c_str());
+            }
             return 0;
         }
     }

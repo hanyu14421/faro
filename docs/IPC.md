@@ -77,7 +77,7 @@ and control commands all appear without scattered emit calls.
 | `subscribe` | stream mode: ack + snapshot + unit/unit-removed events |
 | `list` | read | returns `units` as space-separated names |
 | `is-started`, `is-failed` | read | returns `value` as `"true"` / `"false"` |
-| `catlog` | read | returns `log` path |
+| `catlog` | read | returns `log` path; optional `lines` (1..1000) adds a `text` tail |
 | `environment` | read | probe snapshot: `pid1`, `pid1_evidence`, `container`, `container_evidence`, `cgroup`, `cgroup_evidence` |
 | `reload` | mutate | re-read the units directory, keep running state |
 | `start`, `stop`, `restart` | mutate | |

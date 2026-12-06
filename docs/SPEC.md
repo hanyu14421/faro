@@ -180,6 +180,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `oom-score-adj =` | supported (`-1000..1000`) |
 | `ioprio = none\|idle\|best-effort:0..7` | supported; `none` explicitly resets the inherited I/O priority; `realtime:` is rejected because it can starve other processes |
 | `log-type = none\|file`, `logfile =`, `logfile-uid =`, `logfile-gid =`, `logfile-permissions =` | supported; explicit `fchmod`/`fchown` failures fail the start; default `<log-dir>/<unit>.log`, mode 0640 |
+| `faro-log-max-bytes =`, `faro-log-rotate =` | size cap and backup count; `0` bytes disables the cap, rotate is `0..20` (default 3) |
 | `consumer-of =` | mapped to `faro-log-to`; the unit appends to the target unit's log file |
 
 ### Faro extension keys
@@ -421,6 +422,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SOCKET.USER` | error | `faro-socket-user` cannot be resolved |
 | `FARO.E.SOCKET.GROUP` | error | `faro-socket-group` cannot be resolved |
 | `FARO.E.UNIT.CONDITION` | error | `failure-conditions =` not one of none/process-stops/process-fails |
+| `FARO.E.UNIT.LOGFILE` | error | bad file mode, size cap, or rotation count |
 | `FARO.E.UNIT.NICE` | error | `nice` outside -20..19 |
 | `FARO.E.UNIT.RLIMIT` | error | unknown rlimit resource, bad value, or soft > hard |
 | `FARO.E.UNIT.IOPRIO` | error | bad `ioprio` class or priority; `realtime` is not supported |
@@ -476,9 +478,23 @@ Text only. One file per unit under the log directory
 (`<log-dir>/<unit>.log`), opened append, mode 0640, service stdout/stderr
 redirected there. The manager never parses the stream to decide state.
 
-Planned, not implemented: ring buffer per unit for `catlog` tail, size cap with
-rotation, rate limiting with a dropped-line counter, and a `short` display
-format. A binary journal format is permanently out of scope.
+`catlog UNIT [LINES]` reads the last `LINES` lines (default 40, maximum
+1000) from the final 1 MiB of the file and returns them as `text`; without
+`LINES` it returns the `log` path. This is an on-demand tail, not a resident
+ring buffer.
+
+`faro-log-max-bytes` enables a size cap. When the main process is spawned and the
+file has reached the cap, faro copies it to `<path>.1`, shifts older backups
+according to `faro-log-rotate`, and truncates the live file in place so running
+writers keep the same inode. Copy-truncate can lose lines appended during the
+copy window; that is the cost of not reopening every running service's log fd.
+`faro-log-rotate = 0` means the old content is discarded on rotation.
+
+Rate limiting with a dropped-line counter is not implemented: services write
+directly to the log file, and dropping lines would require routing stdout
+through a manager-side pipe that can block or kill the service when the
+manager cannot drain it. A `short` display format remains planned. A binary
+journal format is permanently out of scope.
 
 Disk failure must never take a service down: write errors are counted and
 logged, the service keeps running.

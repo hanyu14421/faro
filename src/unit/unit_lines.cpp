@@ -33,7 +33,6 @@ std::vector<RawEntry> parse_dinit_lines(const std::string &text,
         bool quote = false;
         char qch = '\0';
         bool escaped = false;
-        std::size_t sep = std::string::npos;
 
         for (std::size_t i = 0; i < line.size(); i++) {
             char c = line[i];
@@ -57,11 +56,38 @@ std::vector<RawEntry> parse_dinit_lines(const std::string &text,
                 qch = c;
                 continue;
             }
-            if (c == '#') {
-                if (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') {
-                    line.resize(i);
-                    break;
+            if (c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) {
+                line.resize(i);
+                break;
+            }
+        }
+
+        quote = false;
+        qch = '\0';
+        escaped = false;
+        std::size_t sep = std::string::npos;
+
+        for (std::size_t i = 0; i < line.size(); i++) {
+            char c = line[i];
+
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (c == '\\') {
+                escaped = true;
+                continue;
+            }
+            if (quote) {
+                if (c == qch) {
+                    quote = false;
                 }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = true;
+                qch = c;
+                continue;
             }
             if (c == '=' || c == ':') {
                 sep = i;

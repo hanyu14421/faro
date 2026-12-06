@@ -148,7 +148,7 @@ public:
 
     void handle_restart_timer(int idx);
     void handle_timer_unit(int idx);
-    void socket_event(int idx);
+    void socket_event(int idx, int listen_fd);
     void advance_sockets();
     void advance_timers();
     void socket_watch(int idx);

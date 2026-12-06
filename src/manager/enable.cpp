@@ -6,11 +6,18 @@
 #include <algorithm>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace faro {
 namespace {
 
 namespace fs = std::filesystem;
+
+bool valid_unit_name(const std::string &name)
+{
+    return !name.empty() && name.find('/') == std::string::npos &&
+           name.find('\0') == std::string::npos;
+}
 
 bool make_directory(const std::string &path)
 {
@@ -77,7 +84,9 @@ bool Manager::is_masked(const std::string &unit_file_name) const
 {
     std::error_code ec;
 
-    return fs::exists(mask_link(unit_file_name), ec);
+    fs::file_status st = fs::symlink_status(mask_link(unit_file_name), ec);
+
+    return !ec && st.type() != fs::file_type::not_found;
 }
 
 std::string Manager::full_unit_name(const std::string &name) const
@@ -110,12 +119,19 @@ int Manager::enabled_state(const std::string &name) const
     if (is_masked(full)) {
         return -1;
     }
-    return fs::exists(boot_link(full), ec) ? 1 : 0;
+    fs::file_status st = fs::symlink_status(boot_link(full), ec);
+
+    return (!ec && st.type() != fs::file_type::not_found) ? 1 : 0;
 }
 
 int Manager::enable_unit(const std::string &name, std::string &err)
 {
     std::string norm = strip_unit_suffix(name);
+
+    if (!valid_unit_name(norm)) {
+        err = "invalid unit name: " + name;
+        return -1;
+    }
     int idx = index_of(norm);
 
     if (idx < 0) {
@@ -135,11 +151,26 @@ int Manager::enable_unit(const std::string &name, std::string &err)
 
     std::error_code ec;
     std::string link = boot_link(full);
+    fs::file_status st = fs::symlink_status(link, ec);
 
-    if (!fs::exists(link, ec)) {
+    if (ec) {
+        err = "cannot inspect " + link + ": " + ec.message();
+        return -1;
+    }
+    if (st.type() == fs::file_type::not_found) {
         fs::create_symlink("../" + full, link, ec);
         if (ec) {
             err = "cannot create " + link + ": " + ec.message();
+            return -1;
+        }
+    } else if (st.type() != fs::file_type::symlink) {
+        err = "boot link is not a symlink: " + link;
+        return -1;
+    } else {
+        std::string target = fs::read_symlink(link, ec).string();
+
+        if (ec || target != "../" + full) {
+            err = "boot link has the wrong target: " + link;
             return -1;
         }
     }
@@ -156,12 +187,22 @@ int Manager::enable_unit(const std::string &name, std::string &err)
 int Manager::disable_unit(const std::string &name, std::string &err)
 {
     std::string norm = strip_unit_suffix(name);
+
+    if (!valid_unit_name(norm)) {
+        err = "invalid unit name: " + name;
+        return -1;
+    }
     std::error_code ec;
     std::string full = link_for(units_dir_ + "/boot.d", units_dir_, norm);
     std::string link = boot_link(full);
+    fs::file_status st = fs::symlink_status(link, ec);
 
-    if (!fs::exists(link, ec)) {
+    if (ec || st.type() == fs::file_type::not_found) {
         err = "unit is not enabled: " + norm;
+        return -1;
+    }
+    if (st.type() != fs::file_type::symlink) {
+        err = "boot link is not a symlink: " + link;
         return -1;
     }
     fs::remove(link, ec);
@@ -175,6 +216,11 @@ int Manager::disable_unit(const std::string &name, std::string &err)
 int Manager::mask_unit(const std::string &name, std::string &err)
 {
     std::string norm = strip_unit_suffix(name);
+
+    if (!valid_unit_name(norm)) {
+        err = "invalid unit name: " + name;
+        return -1;
+    }
     int idx = index_of(norm);
 
     if (idx >= 0 && units_[static_cast<size_t>(idx)].svc.state != FARO_STOPPED) {
@@ -184,7 +230,12 @@ int Manager::mask_unit(const std::string &name, std::string &err)
     std::string full = full_unit_name(norm);
     std::error_code ec;
 
-    if (!fs::exists(units_dir_ + "/" + full, ec)) {
+    if (is_masked(full)) {
+        return 0;
+    }
+    fs::file_status unit_st = fs::status(units_dir_ + "/" + full, ec);
+
+    if (ec || unit_st.type() != fs::file_type::regular) {
         err = "unit file not found: " + full;
         return -1;
     }
@@ -193,13 +244,22 @@ int Manager::mask_unit(const std::string &name, std::string &err)
         return -1;
     }
     std::string link = mask_link(full);
+    fs::file_status st = fs::symlink_status(link, ec);
 
-    if (!fs::exists(link, ec)) {
+    if (ec) {
+        err = "cannot inspect " + link + ": " + ec.message();
+        return -1;
+    }
+    if (st.type() == fs::file_type::not_found) {
         fs::create_symlink("/dev/null", link, ec);
         if (ec) {
             err = "cannot create " + link + ": " + ec.message();
             return -1;
         }
+    } else if (st.type() != fs::file_type::symlink ||
+               fs::read_symlink(link, ec).string() != "/dev/null") {
+        err = "mask link is not a /dev/null symlink: " + link;
+        return -1;
     }
     if (idx >= 0) {
         std::string ignored;
@@ -212,20 +272,50 @@ int Manager::mask_unit(const std::string &name, std::string &err)
 int Manager::unmask_unit(const std::string &name, std::string &err)
 {
     std::string norm = strip_unit_suffix(name);
+
+    if (!valid_unit_name(norm)) {
+        err = "invalid unit name: " + name;
+        return -1;
+    }
     std::error_code ec;
     bool removed = false;
+    std::vector<std::string> links = {mask_link(norm)};
+    std::vector<std::string> existing;
 
-    if (fs::exists(mask_link(norm), ec)) {
-        fs::remove(mask_link(norm), ec);
-        removed = true;
-    }
     for (const char *suffix : k_kinds) {
-        std::string link = mask_link(norm + suffix);
+        links.push_back(mask_link(norm + suffix));
+    }
+    /* Validate every entry before removing anything, so a non-mask entry
+     * cannot leave a half-unmasked unit behind. */
+    for (const std::string &link : links) {
+        ec.clear();
+        fs::file_status st = fs::symlink_status(link, ec);
 
-        if (fs::exists(link, ec)) {
-            fs::remove(link, ec);
-            removed = true;
+        if (ec) {
+            err = "cannot inspect " + link + ": " + ec.message();
+            return -1;
         }
+        if (st.type() == fs::file_type::not_found) {
+            continue;
+        }
+        if (st.type() != fs::file_type::symlink) {
+            err = "refusing to remove non-mask entry: " + link;
+            return -1;
+        }
+        std::error_code read_ec;
+        if (fs::read_symlink(link, read_ec).string() != "/dev/null" || read_ec) {
+            err = "refusing to remove non-mask entry: " + link;
+            return -1;
+        }
+        existing.push_back(link);
+    }
+    for (const std::string &link : existing) {
+        fs::remove(link, ec);
+        if (ec) {
+            err = "cannot remove " + link + ": " + ec.message();
+            return -1;
+        }
+        removed = true;
     }
     if (!removed) {
         err = "unit is not masked: " + norm;
@@ -237,6 +327,11 @@ int Manager::unmask_unit(const std::string &name, std::string &err)
 int Manager::unload_unit(const std::string &name, std::string &err)
 {
     std::string norm = strip_unit_suffix(name);
+
+    if (!valid_unit_name(norm)) {
+        err = "invalid unit name: " + name;
+        return -1;
+    }
     int idx = index_of(norm);
 
     if (idx < 0) {

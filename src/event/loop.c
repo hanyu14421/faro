@@ -231,14 +231,18 @@ int faro_loop_init(struct faro_loop *l, faro_signal_cb cb, void *user)
     l->sig_cb = cb;
     l->sig_user = user;
 
-    if (faro_loop_add_fd(l, l->sigfd, FARO_EV_READ, signal_ready, l) < 0) {
-        saved = errno;
-        (void)close(l->sigfd);
-        (void)close(l->epfd);
-        l->sigfd = -1;
-        l->epfd = -1;
-        (void)sigprocmask(SIG_SETMASK, &old, NULL);
-        return (saved != 0) ? -saved : -EIO;
+    {
+        int rc = faro_loop_add_fd(l, l->sigfd, FARO_EV_READ, signal_ready, l);
+
+        if (rc < 0) {
+            saved = -rc;
+            (void)close(l->sigfd);
+            (void)close(l->epfd);
+            l->sigfd = -1;
+            l->epfd = -1;
+            (void)sigprocmask(SIG_SETMASK, &old, NULL);
+            return (saved != 0) ? -saved : -EIO;
+        }
     }
     return 0;
 }

@@ -1,11 +1,10 @@
 // Faro — control socket server.
 // SPDX-License-Identifier: MIT
 #include "manager/control.hpp"
+#include "manager/control_util.hpp"
 
 #include <algorithm>
 #include <cerrno>
-#include <csignal>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -21,50 +20,11 @@
 #include "ipc/json.hpp"
 
 namespace faro {
-namespace {
 
-int signal_from_text(const std::string &text)
-{
-    static const struct {
-        const char *name;
-        int sig;
-    } k_table[] = {
-        {"TERM", SIGTERM}, {"SIGTERM", SIGTERM}, {"KILL", SIGKILL},
-        {"SIGKILL", SIGKILL}, {"INT", SIGINT}, {"SIGINT", SIGINT},
-        {"HUP", SIGHUP}, {"SIGHUP", SIGHUP}, {"QUIT", SIGQUIT},
-        {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
-    };
+using detail::action_from;
+using detail::is_read_only;
+using detail::signal_from_text;
 
-    for (const auto &e : k_table) {
-        if (text == e.name) {
-            return e.sig;
-        }
-    }
-    return std::atoi(text.c_str());
-}
-
-ShutdownAction action_from(const Fields &f, const std::string &cmd)
-{
-    std::string a = f.count("action") != 0 ? f.at("action") : cmd;
-
-    if (a == "reboot" || a == "soft-reboot") {
-        return ShutdownAction::Reboot;
-    }
-    if (a == "halt" || a == "halt-system") {
-        return ShutdownAction::Halt;
-    }
-    return ShutdownAction::PowerOff;
-}
-
-bool is_read_only(const std::string &cmd)
-{
-    return cmd == "ping" || cmd == "hello" || cmd == "version" || cmd == "help" ||
-           cmd == "status" || cmd == "list" || cmd == "is-started" ||
-           cmd == "is-failed" || cmd == "catlog" || cmd == "environment" ||
-           cmd == "is-enabled";
-}
-
-}  // namespace
 Control::Control(faro_loop *loop, Manager &mgr, std::string socket_path)
     : loop_(loop), mgr_(mgr), path_(std::move(socket_path))
 {
@@ -177,7 +137,15 @@ void Control::conn_ready(int fd, unsigned events)
             }
         }
     }
-    if ((events & (FARO_EV_READ | FARO_EV_HUP | FARO_EV_ERROR)) != 0) {
+    bool alive = false;
+
+    for (const auto &c : conns_) {
+        if (c.fd == fd) {
+            alive = true;
+            break;
+        }
+    }
+    if (alive && (events & (FARO_EV_READ | FARO_EV_HUP | FARO_EV_ERROR)) != 0) {
         read_ready(fd);
     }
 }
@@ -312,6 +280,18 @@ void Control::read_ready(int fd)
                 c->buf.erase(0, nl + 1);
                 if (!line.empty()) {
                     handle_line(fd, line);
+                    /* A reply or event publication may drop this connection.
+                     * Re-resolve the iterator before touching its buffer. */
+                    c = nullptr;
+                    for (auto &item : conns_) {
+                        if (item.fd == fd) {
+                            c = &item;
+                            break;
+                        }
+                    }
+                    if (c == nullptr) {
+                        goto drop;
+                    }
                 }
             }
         }
@@ -380,7 +360,7 @@ void Control::reply(int fd, const std::string &body)
 
 void Control::reply_ok(int fd, const std::string &req, const std::string &extra)
 {
-    std::string body = "{\"req\":\"" + req + "\",\"ok\":\"true\"";
+    std::string body = "{\"req\":" + quote(req) + ",\"ok\":\"true\"";
 
     if (!extra.empty()) {
         body += "," + extra;
@@ -392,8 +372,8 @@ void Control::reply_ok(int fd, const std::string &req, const std::string &extra)
 void Control::reply_error(int fd, const std::string &req, const char *code,
                           const std::string &message)
 {
-    std::string body = "{\"req\":\"" + req + "\",\"ok\":\"false\",\"code\":\"" + code +
-                       "\",\"message\":" + quote(message) + "}";
+    std::string body = "{\"req\":" + quote(req) + ",\"ok\":\"false\",\"code\":" +
+                       quote(code) + ",\"message\":" + quote(message) + "}";
 
     reply(fd, body);
 }
@@ -436,10 +416,10 @@ void Control::handle_line(int fd, const std::string &line)
     if (cmd == "environment") {
         EnvProbe p = probe_environment();
 
-        std::string body = "{\"req\":\"" + req + "\",\"ok\":\"true\"," +
+        std::string body = "{\"req\":" + quote(req) + ",\"ok\":\"true\"," +
             "\"pid1\":\"" + (p.is_pid1 ? "yes" : "no") + "\"," +
             "\"pid1_evidence\":" + quote(p.pid1_evidence) + "," +
-            "\"container\":\"" + (p.in_container ? p.container_kind : "none") + "\"," +
+            "\"container\":" + quote(p.in_container ? p.container_kind : "none") + "," +
             "\"container_evidence\":" + quote(p.container_evidence) + "," +
             "\"cgroup\":\"" + std::to_string(p.cgroup_version) + "\"," +
             "\"cgroup_evidence\":" + quote(p.cgroup_evidence) + "}";
@@ -468,7 +448,7 @@ void Control::handle_line(int fd, const std::string &line)
     if (cmd == "list") {
         std::string list = mgr_.list_json();
 
-        reply(fd, "{\"req\":\"" + req + "\",\"ok\":\"true\"," + list.substr(1));
+        reply(fd, "{\"req\":" + quote(req) + ",\"ok\":\"true\"," + list.substr(1));
         return;
     }
     if (cmd == "setenv") {
@@ -476,12 +456,16 @@ void Control::handle_line(int fd, const std::string &line)
             reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "setenv needs name and value");
             return;
         }
+        if (f.at("name").empty() || f.at("name").find('=') != std::string::npos) {
+            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "invalid environment name");
+            return;
+        }
         mgr_.set_env(f.at("name"), f.at("value"));
         reply_ok(fd, req);
         return;
     }
     if (cmd == "unsetenv") {
-        if (f.count("name") == 0) {
+        if (f.count("name") == 0 || f.at("name").empty()) {
             reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "unsetenv needs name");
             return;
         }
@@ -490,7 +474,14 @@ void Control::handle_line(int fd, const std::string &line)
         return;
     }
     if (cmd == "shutdown" || cmd == "reboot" || cmd == "poweroff" || cmd == "halt") {
-        mgr_.shutdown(action_from(f, cmd));
+        ShutdownAction action;
+
+        if (!action_from(f, cmd, action)) {
+            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST",
+                        "shutdown action must be reboot, halt, poweroff or shutdown");
+            return;
+        }
+        mgr_.shutdown(action);
         reply_ok(fd, req);
         return;
     }
@@ -537,7 +528,7 @@ void Control::handle_line(int fd, const std::string &line)
     }
 
     if (cmd == "status") {
-        reply(fd, "{\"req\":\"" + req + "\",\"ok\":\"true\"," + mgr_.status_json(idx).substr(1));
+        reply(fd, "{\"req\":" + quote(req) + ",\"ok\":\"true\"," + mgr_.status_json(idx).substr(1));
         return;
     }
     if (cmd == "is-started") {
@@ -667,7 +658,14 @@ void Control::handle_line(int fd, const std::string &line)
         return;
     }
     if (cmd == "shutdown" || cmd == "reboot" || cmd == "poweroff" || cmd == "halt") {
-        mgr_.shutdown(action_from(f, cmd));
+        ShutdownAction action;
+
+        if (!action_from(f, cmd, action)) {
+            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST",
+                        "shutdown action must be reboot, halt, poweroff or shutdown");
+            return;
+        }
+        mgr_.shutdown(action);
         reply_ok(fd, req);
         return;
     }

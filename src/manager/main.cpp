@@ -8,6 +8,7 @@
 #include <cstring>
 #include <string>
 #include <sys/reboot.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -311,6 +312,10 @@ void usage()
 
 int main(int argc, char **argv)
 {
+    /* Adopt orphaned service grandchildren so daemonizing services remain
+     * trackable even when faro itself is not PID 1. */
+    (void)prctl(PR_SET_CHILD_SUBREAPER, 1);
+
     std::string units_dir = "/etc/faro/units";
     std::string log_dir = "/var/log/faro";
     std::string socket_path = "/run/faro/control.sock";

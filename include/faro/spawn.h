@@ -16,6 +16,7 @@ extern "C" {
 
 /* Sane PATH for PID 1, which usually inherits an empty environment. */
 #define FARO_DEFAULT_PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+#define FARO_MAX_LISTEN_FDS 16
 
 struct faro_rlimit_spec {
     int resource;      /* RLIMIT_* */
@@ -51,7 +52,7 @@ struct faro_spawn_spec {
     /* Socket activation: fds are dup2'ed to 3.. and LISTEN_PID is set in the
      * child. The caller supplies LISTEN_FDS / LISTEN_FDNAMES. */
     int listen_fd_count;
-    int listen_fds[4];
+    int listen_fds[FARO_MAX_LISTEN_FDS];
     /* Dinit ready-notification: the child writes one byte to this pipe when
      * it is ready.  pipefd >= 0 selects the child fd number; pipevar names an
      * environment variable that receives an arbitrarily chosen fd. */

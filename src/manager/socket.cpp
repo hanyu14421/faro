@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "faro/spawn.h"
 #include "manager/manager.hpp"
 #include "manager/socket_tag.hpp"
 
@@ -29,13 +30,12 @@ namespace detail {
 
 void socket_cb(int fd, unsigned revents, void *user)
 {
-    (void)fd;
     (void)revents;
     SocketTag *t = static_cast<SocketTag *>(user);
 
     int idx = t->mgr->index_of_id(t->unit_id);
     if (idx >= 0) {
-        t->mgr->socket_event(idx);
+        t->mgr->socket_event(idx, fd);
     }
 }
 
@@ -70,6 +70,13 @@ int bind_unix(const SocketListen &l, const SocketSpec &spec, int type, std::stri
             return -1;
         }
     }
+    struct stat old {};
+
+    if (lstat(l.address.c_str(), &old) == 0 && !S_ISSOCK(old.st_mode)) {
+        err = "refusing to replace non-socket path: " + l.address;
+        (void)close(fd);
+        return -1;
+    }
     (void)unlink(l.address.c_str());
     if (bind(fd, reinterpret_cast<struct sockaddr *>(&sa), sizeof(sa)) != 0) {
         err = "bind " + l.address + ": " + std::string(std::strerror(errno));
@@ -90,9 +97,7 @@ int bind_unix(const SocketListen &l, const SocketSpec &spec, int type, std::stri
         (void)unlink(l.address.c_str());
         return -1;
     }
-    long mode = std::strtol(spec.socket_mode.c_str(), nullptr, 8);
-
-    if (chmod(l.address.c_str(), static_cast<mode_t>(mode)) != 0) {
+    if (chmod(l.address.c_str(), static_cast<mode_t>(spec.mode)) != 0) {
         err = "chmod " + l.address + ": " + std::string(std::strerror(errno));
         (void)close(fd);
         (void)unlink(l.address.c_str());
@@ -125,6 +130,10 @@ int bind_inet(const SocketListen &l, const SocketSpec &spec, int type, std::stri
             return -1;
         }
         host = addr.substr(1, close - 1);
+        if (host.empty()) {
+            err = "empty IPv6 address: " + l.address;
+            return -1;
+        }
         port = close + 1 < addr.size() ? addr.substr(close + 2) : "0";
     } else {
         size_t colon = addr.find_last_of(':');
@@ -206,14 +215,27 @@ int bind_inet(const SocketListen &l, const SocketSpec &spec, int type, std::stri
     return fd;
 }
 
-int bind_fifo(const SocketListen &l, const SocketSpec &spec, long mode, std::string &err)
+int bind_fifo(const SocketListen &l, const SocketSpec &spec, long mode,
+              bool &created, std::string &err)
 {
-    bool created = false;
+    created = false;
 
     if (mkfifo(l.address.c_str(), static_cast<mode_t>(mode)) == 0) {
         created = true;
     } else if (errno != EEXIST) {
         err = "mkfifo " + l.address + ": " + std::string(std::strerror(errno));
+        return -1;
+    } else {
+        struct stat st {};
+
+        if (lstat(l.address.c_str(), &st) != 0 || !S_ISFIFO(st.st_mode)) {
+            err = "existing path is not a FIFO: " + l.address;
+            return -1;
+        }
+    }
+    if (created && chmod(l.address.c_str(), static_cast<mode_t>(mode)) != 0) {
+        err = "chmod " + l.address + ": " + std::string(std::strerror(errno));
+        (void)unlink(l.address.c_str());
         return -1;
     }
     if ((spec.uid >= 0 || spec.gid >= 0) &&
@@ -246,23 +268,23 @@ int netlink_protocol(const std::string &name)
         {"nfqueue", 5},    {"netfilter", 6}, {"audit", 7},    {"fib_lookup", 8},
         {"connector", 9},  {"netns", 10},    {"kobject_uevent", 21},
     };
-    int v = 0;
+    if (name.empty()) {
+        return -1;
+    }
+    if (name[0] >= '0' && name[0] <= '9') {
+        char *end = nullptr;
+        errno = 0;
+        long v = std::strtol(name.c_str(), &end, 10);
 
-    if (!name.empty() && name[0] >= '0' && name[0] <= '9') {
-        return std::atoi(name.c_str());
+        return errno != 0 || end == name.c_str() || *end != '\0' || v > 0xffff ? -1
+                                                                              : static_cast<int>(v);
     }
     for (const auto &e : table) {
         if (name == e.name) {
             return e.value;
         }
     }
-    for (char c : name) {
-        if (c < '0' || c > '9') {
-            return -1;
-        }
-        v = v * 10 + (c - '0');
-    }
-    return name.empty() ? -1 : v;
+    return -1;
 }
 
 int bind_netlink(const SocketListen &l, const SocketSpec &spec, std::string &err)
@@ -278,8 +300,13 @@ int bind_netlink(const SocketListen &l, const SocketSpec &spec, std::string &err
         int base = (g.size() > 2 && g[0] == '0' && (g[1] == 'x' || g[1] == 'X')) ? 16 : 10;
         const char *start = (base == 16) ? g.c_str() + 2 : g.c_str();
 
+        errno = 0;
+        if (g.empty() || g[0] == '-') {
+            err = "bad netlink group mask: " + l.address;
+            return -1;
+        }
         groups = std::strtoul(start, &end, base);
-        if (end == start) {
+        if (errno != 0 || end == start || *end != '\0' || groups > 0xffffffffUL) {
             err = "bad netlink group mask: " + l.address;
             return -1;
         }
@@ -324,6 +351,10 @@ void close_all(Unit &u)
         (void)unlink(p.c_str());
     }
     u.socket_paths.clear();
+    for (const std::string &p : u.socket_links) {
+        (void)unlink(p.c_str());
+    }
+    u.socket_links.clear();
 }
 
 }  // namespace
@@ -337,7 +368,7 @@ void Manager::socket_watch(int idx)
     }
     u.socket_watching = true;
     for (int fd : u.socket_fds) {
-        SocketTag *tag = new SocketTag{this, u.id};
+        SocketTag *tag = new SocketTag{this, u.id, fd};
 
         if (faro_loop_add_fd(loop_, fd, FARO_EV_READ, detail::socket_cb, tag) < 0) {
             delete tag;
@@ -390,15 +421,23 @@ int Manager::start_socket(int idx)
     if (u.svc.state == FARO_STARTED) {
         return 0;
     }
-    long mode = std::strtol(spec.socket_mode.c_str(), nullptr, 8);
-
+    if (!spec.accept && spec.listen.size() > FARO_MAX_LISTEN_FDS) {
+        u.svc.state = FARO_STOPPED;
+        u.svc.target = FARO_STOPPED;
+        u.svc.failed = 1;
+        release_dependencies(idx);
+        note("ERR", "socket " + u.key + " has too many listeners (max " +
+                        std::to_string(FARO_MAX_LISTEN_FDS) + ")");
+        return -1;
+    }
     for (const SocketListen &l : spec.listen) {
         std::string path;
         std::string err;
+        bool owned_path = false;
         int fd = -1;
 
         if (l.kind == ListenKind::Fifo) {
-            fd = bind_fifo(l, spec, mode, err);
+            fd = bind_fifo(l, spec, spec.mode, owned_path, err);
             if (fd >= 0) {
                 path = l.address;
             }
@@ -413,6 +452,7 @@ int Manager::start_socket(int idx)
                 type = SOCK_SEQPACKET;
             }
             fd = bind_unix(l, spec, type, path, err);
+            owned_path = fd >= 0;
         } else {
             fd = bind_inet(l, spec, l.kind == ListenKind::Datagram ? SOCK_DGRAM : SOCK_STREAM,
                            err);
@@ -427,27 +467,24 @@ int Manager::start_socket(int idx)
             return -1;
         }
         u.socket_fds.push_back(fd);
+        if (owned_path && !path.empty()) {
+            u.socket_paths.push_back(path);
+        }
         if (!path.empty()) {
-            bool created = false;
+            bool symlink_failed = false;
 
             for (const std::string &alias : spec.symlinks) {
                 (void)unlink(alias.c_str());
                 if (symlink(l.address.c_str(), alias.c_str()) != 0) {
                     err = "symlink " + alias + " -> " + l.address + ": " +
                           std::string(std::strerror(errno));
+                    symlink_failed = true;
                     break;
                 }
                 u.socket_links.push_back(alias);
-                created = true;
             }
-            if (!spec.symlinks.empty() && !created) {
-                u.socket_fds.pop_back();
-                (void)close(fd);
+            if (symlink_failed) {
                 close_all(u);
-                for (const std::string &a : u.socket_links) {
-                    (void)unlink(a.c_str());
-                }
-                u.socket_links.clear();
                 u.svc.state = FARO_STOPPED;
                 u.svc.target = FARO_STOPPED;
                 u.svc.failed = 1;
@@ -455,7 +492,6 @@ int Manager::start_socket(int idx)
                 note("ERR", "socket " + u.key + " failed to bind: " + err);
                 return -1;
             }
-            u.socket_paths.push_back(path);
         }
     }
     u.svc.state = FARO_STARTED;
@@ -497,11 +533,12 @@ void Manager::stop_socket(int idx)
     release_dependencies(idx);
 }
 
-void Manager::socket_event(int idx)
+void Manager::socket_event(int idx, int listen_fd)
 {
     Unit &u = units_[idx];
 
-    if (u.file.kind != UnitKind::Socket || u.svc.state != FARO_STARTED) {
+    if (u.file.kind != UnitKind::Socket || u.svc.state != FARO_STARTED ||
+        u.socket_fds.empty()) {
         return;
     }
     int service_idx = index_of(u.file.socket.service);
@@ -522,8 +559,13 @@ void Manager::socket_event(int idx)
         if (u.socket_watching && u.socket_pending.size() < kQueueCap) {
             // One accept per readiness event: the listeners stay blocking so
             // Accept=no services can call accept() themselves, and epoll will
-            // report the fd again while connections are queued.
-            int cfd = accept4(u.socket_fds[0], nullptr, nullptr, SOCK_CLOEXEC);
+            // report the fd again while connections are queued.  Accept from
+            // the listener that actually became ready so multiple Listen*
+            // entries all make progress.
+            bool known = std::find(u.socket_fds.begin(), u.socket_fds.end(), listen_fd) !=
+                         u.socket_fds.end();
+            int cfd = accept4(known ? listen_fd : u.socket_fds[0], nullptr, nullptr,
+                              SOCK_CLOEXEC);
 
             if (cfd < 0) {
                 if (errno != EAGAIN && errno != EWOULDBLOCK) {

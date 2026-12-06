@@ -75,7 +75,7 @@ int swap_flags(const std::string &options, std::string &error)
         } else if (opt.empty() || opt == "sw" || opt == "defaults") {
             /* no-op */
         } else if (opt == "noauto" || opt == "nofail" ||
-                   opt.compare(0, 9, "x-systemd.") == 0) {
+                   opt.compare(0, 10, "x-systemd.") == 0) {
             /* boot policy, not a swap(2) flag */
         } else {
             error = "unsupported swap option: " + opt;

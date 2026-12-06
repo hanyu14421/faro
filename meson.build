@@ -82,6 +82,7 @@ inc_build = include_directories('.')
 core_sources = files(
   'src/event/loop.c',
   'src/boot/boot.c',
+  'src/boot/boot_probe.c',
   'src/event/reap.c',
   'src/core/service.c',
   'src/core/spawn.c',
@@ -95,8 +96,10 @@ cpp_core_sources = files(
   'src/unit/unit_util.cpp',
   'src/unit/unit_lines.cpp',
   'src/unit/unit_apply.cpp',
+  'src/unit/unit_apply_values.cpp',
   'src/ipc/json.cpp',
   'src/manager/cgroup.cpp',
+  'src/manager/control_util.cpp',
   'src/manager/notify.cpp',
   'src/manager/timer.cpp',
   'src/manager/socket.cpp',

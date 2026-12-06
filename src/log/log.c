@@ -46,7 +46,9 @@ int faro_log_line(int fd, const char *level, const char *msg)
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
         return -errno;
     }
-    (void)localtime_r(&ts.tv_sec, &tm_now);
+    if (localtime_r(&ts.tv_sec, &tm_now) == NULL) {
+        return -EIO;
+    }
 
     len = strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S", &tm_now);
     if (len == 0u) {
@@ -67,8 +69,21 @@ int faro_log_line(int fd, const char *level, const char *msg)
         len += (size_t)n;
     }
 
-    if (write(fd, buf, len) != (ssize_t)len) {
-        return -errno;
+    size_t off = 0;
+
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -errno;
+        }
+        if (n == 0) {
+            return -EIO;
+        }
+        off += (size_t)n;
     }
     return 0;
 }

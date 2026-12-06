@@ -1,6 +1,7 @@
 // Faro test suite — flat unit parser tests.
 // SPDX-License-Identifier: MIT
 #include "unit/unit.hpp"
+#include "unit/unit_internal.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -196,6 +197,33 @@ void test_signed_limits_and_duration_diagnostics()
     CHECK(saw_duration);
 }
 
+void test_numeric_and_command_validation()
+{
+    bool ok = true;
+    CHECK(faro::unit_detail::parse_duration("nan", -1.0, &ok) < 0.0 && !ok);
+    CHECK(faro::unit_detail::parse_duration("inf", -1.0, &ok) < 0.0 && !ok);
+    CHECK(faro::unit_detail::parse_duration("1e300", -1.0, &ok) < 0.0 && !ok);
+    CHECK(faro::unit_detail::parse_duration("5m", -1.0, &ok) < 0.0 && !ok);
+    CHECK(faro::unit_detail::parse_duration("5min", -1.0, &ok) == 300.0 && ok);
+
+    int mode = -1;
+    CHECK(faro::unit_detail::parse_octal("022", mode, 0777) && mode == 022);
+    CHECK(!faro::unit_detail::parse_octal("", mode, 0777));
+    CHECK(!faro::unit_detail::parse_octal("8", mode, 0777));
+    CHECK(!faro::unit_detail::parse_octal("1000", mode, 0777));
+
+    std::vector<std::string> args = faro::unit_detail::split_command("echo a\\ b \"c d\"", &ok);
+    CHECK(ok);
+    CHECK(args.size() == 3u);
+    CHECK(args[0] == "echo");
+    CHECK(args[1] == "a b");
+    CHECK(args[2] == "c d");
+    args = faro::unit_detail::split_command("echo \"unterminated", &ok);
+    CHECK(!ok && args.empty());
+    args = faro::unit_detail::split_command("echo trailing\\", &ok);
+    CHECK(!ok && args.empty());
+}
+
 void test_missing_file_diagnostic()
 {
     faro::UnitFile unit = faro::parse_unit_file("/no/such/faro-test-unit.service");
@@ -212,6 +240,7 @@ int main()
     test_mount_policy_precedence();
     test_invalid_extension_and_syntax();
     test_signed_limits_and_duration_diagnostics();
+    test_numeric_and_command_validation();
     test_missing_file_diagnostic();
     if (failures != 0) {
         std::fprintf(stderr, "unit parser tests: %d failure(s)\n", failures);

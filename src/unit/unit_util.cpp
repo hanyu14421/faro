@@ -4,6 +4,8 @@
 #include "unit/unit_internal.hpp"
 
 #include <cerrno>
+#include <cmath>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
@@ -44,24 +46,41 @@ std::vector<std::string> split_list(const std::string &value)
 }
 
 // Splits a command line honouring double/single quotes and backslash escapes.
-std::vector<std::string> split_command(const std::string &value)
+std::vector<std::string> split_command(const std::string &value, bool *ok)
 {
     std::vector<std::string> out;
     std::string cur;
     bool in_arg = false;
+    bool valid = true;
     char quote = '\0';
 
+    if (ok != nullptr) {
+        *ok = false;
+    }
     for (size_t i = 0; i < value.size(); i++) {
         char c = value[i];
 
         if (quote != '\0') {
             if (c == quote) {
                 quote = '\0';
-            } else if (c == '\\' && quote == '"' && i + 1 < value.size()) {
+            } else if (c == '\\' && quote == '"') {
+                if (i + 1 >= value.size()) {
+                    valid = false;
+                    break;
+                }
                 cur.push_back(value[++i]);
             } else {
                 cur.push_back(c);
             }
+            continue;
+        }
+        if (c == '\\') {
+            if (i + 1 >= value.size()) {
+                valid = false;
+                break;
+            }
+            cur.push_back(value[++i]);
+            in_arg = true;
             continue;
         }
         if (c == '"' || c == '\'') {
@@ -80,10 +99,16 @@ std::vector<std::string> split_command(const std::string &value)
         cur.push_back(c);
         in_arg = true;
     }
+    if (quote != '\0') {
+        valid = false;
+    }
     if (in_arg) {
         out.push_back(cur);
     }
-    return out;
+    if (ok != nullptr) {
+        *ok = valid;
+    }
+    return valid ? out : std::vector<std::string>();
 }
 
 bool is_sandbox_key(const std::string &key)
@@ -166,8 +191,15 @@ bool parse_id(const std::string &text, bool group, int &out)
         }
     }
     if (digits) {
-        out = std::atoi(text.c_str());
-        return out >= 0;
+        char *end = nullptr;
+        errno = 0;
+        unsigned long v = std::strtoul(text.c_str(), &end, 10);
+
+        if (errno != 0 || end == text.c_str() || *end != '\0' || v > INT_MAX) {
+            return false;
+        }
+        out = static_cast<int>(v);
+        return true;
     }
     if (group) {
         struct group *g = getgrnam(text.c_str());
@@ -209,6 +241,28 @@ int parse_signed_int(const std::string &text, int fallback)
         return fallback;
     }
     return static_cast<int>(v);
+}
+
+bool parse_octal(const std::string &text, int &out, int max_value)
+{
+    int v = 0;
+
+    if (text.empty() || max_value < 0) {
+        return false;
+    }
+    for (char c : text) {
+        if (c < '0' || c > '7') {
+            return false;
+        }
+        int digit = c - '0';
+
+        if (v > (max_value - digit) / 8) {
+            return false;
+        }
+        v = v * 8 + digit;
+    }
+    out = v;
+    return true;
 }
 
 int parse_sec(const std::string &text, int fallback, bool *ok)
@@ -253,7 +307,7 @@ double parse_duration(const std::string &text, double fallback, bool *ok)
     errno = 0;
     double v = std::strtod(text.c_str(), &end);
 
-    if (errno != 0 || end == text.c_str() || v < 0) {
+    if (errno != 0 || end == text.c_str() || !std::isfinite(v) || v < 0.0) {
         return fallback;
     }
     std::string unit(end);
@@ -270,6 +324,9 @@ double parse_duration(const std::string &text, double fallback, bool *ok)
     } else if (unit == "d") {
         out = v * 86400.0;
     } else {
+        return fallback;
+    }
+    if (!std::isfinite(out) || out > 9000000000.0) {
         return fallback;
     }
     if (ok != nullptr) {

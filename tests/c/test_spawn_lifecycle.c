@@ -100,7 +100,7 @@ static int test_spawn_argument_validation(void)
     spec.argv = NULL;
     CHECK(faro_spawn(&svc, &spec, &pid) == -EINVAL);
     spec.argv = argv;
-    spec.listen_fd_count = 5;
+    spec.listen_fd_count = FARO_MAX_LISTEN_FDS + 1;
     CHECK(faro_spawn(&svc, &spec, &pid) == -EINVAL);
     spec.listen_fd_count = 0;
     spec.ready_pipe_fd = 3;

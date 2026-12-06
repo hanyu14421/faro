@@ -77,10 +77,22 @@ static int is_mounted(const char *target)
 }
 static int mkdir_p(const char *path, mode_t mode)
 {
-    if (mkdir(path, mode) == 0 || errno == EEXIST) {
+    if (mkdir(path, mode) == 0) {
         return 0;
     }
-    return -1;
+    if (errno != EEXIST) {
+        return -1;
+    }
+    struct stat st;
+
+    if (stat(path, &st) != 0) {
+        return -1;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
+        return -1;
+    }
+    return 0;
 }
 
 // One stage of "mount and prove it works".
@@ -140,6 +152,9 @@ static int stage_s0_console(void)
         return -1;
     }
     if (dup2(fd, 0) < 0 || dup2(fd, 1) < 0 || dup2(fd, 2) < 0) {
+        if (fd > 2) {
+            close(fd);
+        }
         return -1;
     }
     if (fd > 2) {
@@ -635,33 +650,6 @@ static const struct stage k_stages[] = {
     {"S8", "hostname", stage_s8_hostname, 1},
 };
 
-bool faro_boot_is_pid1(bool *verified)
-{
-    if (getpid() != 1) {
-        return false;
-    }
-    char comm[64] = {0};
-    FILE *f = fopen("/proc/1/comm", "re");
-
-    if (f == NULL) {
-        if (verified != NULL) {
-            *verified = false;
-        }
-        return true;
-    }
-    if (fgets(comm, sizeof(comm), f) != NULL) {
-        size_t n = strlen(comm);
-
-        if (n > 0 && comm[n - 1] == '\n') {
-            comm[n - 1] = '\0';
-        }
-        if (verified != NULL) {
-            *verified = strcmp(comm, "faro") == 0;
-        }
-    }
-    fclose(f);
-    return true;
-}
 
 int faro_boot_run(bool in_container, char *err, size_t errlen)
 {

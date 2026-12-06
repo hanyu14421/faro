@@ -54,10 +54,13 @@ bool success_status(int status)
 bool status_list_match(const std::vector<std::string> &list, int status)
 {
     for (const auto &item : list) {
-        long value = std::strtol(item.c_str(), nullptr, 10);
+        char *end = nullptr;
+        errno = 0;
+        long value = std::strtol(item.c_str(), &end, 10);
 
-        if (value > 0 || (item == "0" && value == 0)) {
-            if (WIFEXITED(status) && WEXITSTATUS(status) == static_cast<int>(value)) {
+        if (errno == 0 && end != item.c_str() && *end == '\0') {
+            if (value >= 0 && value <= 255 && WIFEXITED(status) &&
+                WEXITSTATUS(status) == static_cast<int>(value)) {
                 return true;
             }
             continue;
@@ -134,6 +137,10 @@ bool deliberate_signal(int status)
 void env_set(std::vector<std::pair<std::string, std::string>> &into,
              const std::string &name, const std::string &value)
 {
+    if (name.empty() || name.find('=') != std::string::npos ||
+        name.find('\0') != std::string::npos) {
+        return;
+    }
     into.erase(std::remove_if(into.begin(), into.end(),
                               [&](const std::pair<std::string, std::string> &kv) {
                                   return kv.first == name;

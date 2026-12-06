@@ -471,7 +471,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.SOCKET.EMPTY` | error | socket without any listener |
 | `FARO.E.SOCKET.ACCEPT` | error | `faro-accept = yes` with multiple or non-stream listeners |
 | `FARO.E.SOCKET.EXEC` | error | `command =` inside a socket |
-| `FARO.E.SOCKET.MANY` | error | more than 4 listen sockets in one unit |
+| `FARO.E.SOCKET.MANY` | error | more than 16 listen sockets in one unit |
 | `FARO.E.SOCKET.USER` | error | `faro-socket-user` cannot be resolved |
 | `FARO.E.SOCKET.GROUP` | error | `faro-socket-group` cannot be resolved |
 | `FARO.E.UNIT.CONDITION` | error | `failure-conditions =` not one of none/process-stops/process-fails |
@@ -752,7 +752,7 @@ faro-accept = no                        # default
   no hidden parallel instances). The queue is drained as services exit, so a
   burst of clients does not overflow the kernel backlog; when the queue is
   full the listener is temporarily removed from the loop.
-- Up to 4 listeners per unit (fd 3,4,5,6). All are opened before the unit is
+- Up to 16 listeners per unit (fd 3..18). All are opened before the unit is
   considered started; any bind failure rolls back and leaves `failed=1`.
 - Unix socket paths are unlinked before bind (stale-socket recovery) and
   again when the socket unit stops. `faro-socket-mode` / `faro-socket-user` /

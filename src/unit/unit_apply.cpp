@@ -1,5 +1,6 @@
 // Faro — apply parsed INI/dinit keys to a UnitFile.
 // SPDX-License-Identifier: MIT
+#include "faro/spawn.h"
 #include "unit/unit_internal.hpp"
 
 #include <algorithm>
@@ -139,17 +140,6 @@ static bool parse_rlimit(const std::string &value, rlim_t *soft, rlim_t *hard)
 
 void apply_ini(UnitFile &uf, const Ini &ini)
 {
-    auto sec_value = [&](const IniEntry &entry, int fallback) {
-        bool ok = false;
-        int value = parse_sec(entry.value, fallback, &ok);
-
-        if (!ok) {
-            add_diag(uf, Severity::Error, "FARO.E.UNIT.DURATION", entry.line,
-                     entry.key, "invalid duration: " + entry.value);
-            return fallback;
-        }
-        return value;
-    };
     auto duration_value = [&](const IniEntry &entry, double fallback) {
         bool ok = false;
         double value = parse_duration(entry.value, fallback, &ok);
@@ -274,15 +264,15 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                              "unsupported service type: " + e.value);
                 }
             } else if (key == "ExecStart") {
-                uf.spec.exec_start = split_command(e.value);
+                uf.spec.exec_start = parse_command_value(uf, e);
             } else if (key == "ExecStartPre") {
-                uf.spec.exec_start_pre = split_command(e.value);
+                uf.spec.exec_start_pre = parse_command_value(uf, e);
             } else if (key == "ExecStartPost") {
-                uf.spec.exec_start_post = split_command(e.value);
+                uf.spec.exec_start_post = parse_command_value(uf, e);
             } else if (key == "ExecStopPost") {
-                uf.spec.exec_stop_post = split_command(e.value);
+                uf.spec.exec_stop_post = parse_command_value(uf, e);
             } else if (key == "ExecReload") {
-                uf.spec.exec_reload = split_command(e.value);
+                uf.spec.exec_reload = parse_command_value(uf, e);
             } else if (key == "WorkingDirectory") {
                 uf.spec.working_dir = e.value;
             } else if (key == "User") {
@@ -297,9 +287,9 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                 uf.spec.env_files.push_back(e.value);
             } else if (key == "Environment") {
                 size_t eq = e.value.find('=');
-                if (eq == std::string::npos) {
+                if (eq == std::string::npos || eq == 0) {
                     add_diag(uf, Severity::Error, "FARO.E.UNIT.ENV", e.line, key,
-                             "Environment= expects NAME=value");
+                             "Environment= expects a non-empty NAME before '='");
                 } else {
                     uf.spec.env.emplace_back(e.value.substr(0, eq), e.value.substr(eq + 1));
                 }
@@ -321,18 +311,17 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                              "unsupported Restart value: " + e.value);
                 }
             } else if (key == "RestartSec") {
-                uf.spec.restart_sec = sec_value(e, uf.spec.restart_sec);
+                uf.spec.restart_sec = parse_sec_value(uf, e, uf.spec.restart_sec);
             } else if (key == "StartLimitIntervalSec") {
                 uf.spec.start_limit_interval_sec = duration_value(e, 1.0);
             } else if (key == "StartLimitBurst") {
-                char *end = nullptr;
-                long n = std::strtol(e.value.c_str(), &end, 10);
+                int n = parse_int(e.value, -1);
 
-                if (end == e.value.c_str() || *end != '\0' || n < 0) {
+                if (n < 0) {
                     add_diag(uf, Severity::Error, "FARO.E.UNIT.RESTART", e.line, key,
                              "StartLimitBurst= expects a non-negative integer");
                 } else {
-                    uf.spec.start_limit_burst = static_cast<int>(n);
+                    uf.spec.start_limit_burst = n;
                 }
             } else if (key == "SuccessExitStatus") {
                 for (const auto &n : split_list(e.value)) {
@@ -362,7 +351,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                              "NotifyAccess= supports main or all");
                 }
             } else if (key == "WatchdogSec") {
-                uf.spec.watchdog_sec = sec_value(e, uf.spec.watchdog_sec);
+                uf.spec.watchdog_sec = parse_sec_value(uf, e, uf.spec.watchdog_sec);
                 if (uf.spec.type != SvcType::Notify && uf.spec.watchdog_sec > 0) {
                     add_diag(uf, Severity::Warning, "FARO.W.UNIT.WATCHDOG", e.line, key,
                              "WatchdogSec= only takes effect with Type=notify");
@@ -372,7 +361,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
             } else if (key == "term-signal") {
                 uf.spec.term_signal = e.value;
             } else if (key == "stop-command") {
-                uf.spec.exec_stop = split_command(e.value);
+                uf.spec.exec_stop = parse_command_value(uf, e);
             } else if (key == "failure-conditions") {
                 if (e.value == "none") {
                     uf.spec.failure_conditions = FailureConditions::None;
@@ -385,7 +374,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                              "failure-conditions expects none, process-stops or process-fails: " + e.value);
                 }
             } else if (key == "restart-delay") {
-                uf.spec.restart_sec = sec_value(e, uf.spec.restart_sec);
+                uf.spec.restart_sec = parse_sec_value(uf, e, uf.spec.restart_sec);
             } else if (key == "KillMode") {
                 if (e.value == "control-group" || e.value == "cgroup") {
                     uf.spec.kill_mode = KillMode::ControlGroup;
@@ -402,11 +391,18 @@ void apply_ini(UnitFile &uf, const Ini &ini)
             } else if (key == "FinalKillSignal") {
                 uf.spec.final_kill_signal = e.value;
             } else if (key == "TimeoutStopSec") {
-                uf.spec.stop_timeout_sec = sec_value(e, uf.spec.stop_timeout_sec);
+                uf.spec.stop_timeout_sec = parse_sec_value(uf, e, uf.spec.stop_timeout_sec);
             } else if (key == "TimeoutStartSec") {
-                uf.spec.start_timeout_sec = sec_value(e, uf.spec.start_timeout_sec);
+                uf.spec.start_timeout_sec = parse_sec_value(uf, e, uf.spec.start_timeout_sec);
             } else if (key == "UMask") {
-                uf.spec.umask = static_cast<int>(std::strtol(e.value.c_str(), nullptr, 8));
+                int mode = -1;
+
+                if (!parse_octal(e.value, mode, 0777)) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.UMASK", e.line, key,
+                             "UMask= expects an octal mode between 0000 and 0777");
+                } else {
+                    uf.spec.umask = mode;
+                }
             } else if (key == "Nice") {
                 int nice = parse_signed_int(e.value, -1000001);
 
@@ -424,7 +420,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                 add_diag(uf, Severity::Info, "FARO.I.CGROUP.PLACEMENT", e.line, key,
                          "faro joins this existing leaf cgroup at start; it never creates or limits one");
             } else if (key == "start-timeout") {
-                uf.spec.start_timeout_sec = sec_value(e, uf.spec.start_timeout_sec);
+                uf.spec.start_timeout_sec = parse_sec_value(uf, e, uf.spec.start_timeout_sec);
             } else if (key == "PIDFile") {
                 uf.spec.pid_file = e.value;
             } else if (key == "ChainTo") {
@@ -456,7 +452,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                     uf.spec.rlimits.push_back(rl);
                 }
             } else if (key == "stop-timeout") {
-                uf.spec.stop_timeout_sec = sec_value(e, uf.spec.stop_timeout_sec);
+                uf.spec.stop_timeout_sec = parse_sec_value(uf, e, uf.spec.stop_timeout_sec);
             } else {
                 add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNKNOWN", e.line, key,
                          "unknown or unimplemented [Service] directive");
@@ -512,21 +508,28 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                 add_diag(uf, Severity::Error, "FARO.E.UNIT.KIND", e.line, sec,
                          "[Socket] is only valid in a .socket unit");
             } else if (key == "ListenStream") {
-                uf.socket.listen.push_back({ListenKind::Stream, e.value});
+                append_socket_listener(uf, e, ListenKind::Stream);
             } else if (key == "ListenDatagram") {
-                uf.socket.listen.push_back({ListenKind::Datagram, e.value});
+                append_socket_listener(uf, e, ListenKind::Datagram);
             } else if (key == "ListenFIFO") {
-                uf.socket.listen.push_back({ListenKind::Fifo, e.value});
+                append_socket_listener(uf, e, ListenKind::Fifo);
             } else if (key == "ListenNetlink") {
-                uf.socket.listen.push_back({ListenKind::Netlink, e.value});
+                append_socket_listener(uf, e, ListenKind::Netlink);
             } else if (key == "ListenSequentialPacket") {
-                uf.socket.listen.push_back({ListenKind::SeqPacket, e.value});
+                append_socket_listener(uf, e, ListenKind::SeqPacket);
             } else if (key == "Accept") {
                 uf.socket.accept = (e.value == "yes" || e.value == "true");
             } else if (key == "Service") {
                 uf.socket.service = strip_unit_suffix(e.value);
             } else if (key == "SocketMode") {
-                uf.socket.socket_mode = e.value;
+                int mode = -1;
+
+                if (!parse_octal(e.value, mode, 07777)) {
+                    add_diag(uf, Severity::Error, "FARO.E.UNIT.SOCKETMODE", e.line, key,
+                             "SocketMode= expects an octal mode between 0000 and 7777");
+                } else {
+                    uf.socket.mode = mode;
+                }
             } else if (key == "ListenBacklog") {
                 uf.socket.backlog = parse_int(e.value, uf.socket.backlog);
             } else if (key == "SocketUser") {

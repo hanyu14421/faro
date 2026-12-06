@@ -37,6 +37,19 @@ void test_scalar_values_and_whitespace()
     CHECK(fields["ready"] == "true");
 }
 
+void test_valid_edge_cases()
+{
+    faro::Fields fields;
+    CHECK(faro::parse_object("{}", fields));
+    CHECK(faro::parse_object("{\"arr\":[1,2],\"name\":\"x\"}", fields));
+    CHECK(fields["arr"] == "[1,2]");
+    CHECK(fields["name"] == "x");
+    CHECK(faro::parse_object("{\"key\":\"\\u0041\"}", fields));
+    CHECK(fields["key"] == "A");
+    CHECK(faro::parse_object("{\"empty\":\"\"}", fields));
+    CHECK(fields["empty"].empty());
+}
+
 void test_invalid_objects()
 {
     faro::Fields fields;
@@ -44,6 +57,12 @@ void test_invalid_objects()
     CHECK(!faro::parse_object("{\"key\"}", fields));
     CHECK(!faro::parse_object("{\"key\":\"unterminated}", fields));
     CHECK(!faro::parse_object("{\"key\":1", fields));
+    CHECK(!faro::parse_object("{\"key\":}", fields));
+    CHECK(!faro::parse_object("{\"key\":\"\\q\"}", fields));
+    CHECK(!faro::parse_object("{\"key\":\"a\tb\"}", fields));
+    CHECK(!faro::parse_object("{\"arr\":[1,2}", fields));
+    CHECK(!faro::parse_object("{\"arr\":[1,\"two]}", fields));
+    CHECK(!faro::parse_object("{\"key\":1}x", fields));
 }
 
 }  // namespace
@@ -52,6 +71,7 @@ int main()
 {
     test_round_trip_escaping();
     test_scalar_values_and_whitespace();
+    test_valid_edge_cases();
     test_invalid_objects();
     if (failures != 0) {
         std::fprintf(stderr, "JSON tests: %d failure(s)\n", failures);

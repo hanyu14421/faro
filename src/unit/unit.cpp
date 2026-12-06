@@ -255,13 +255,14 @@ UnitFile parse_unit_file(const std::string &path)
                 const std::string num = rv.substr(7);
                 char *end = nullptr;
                 long fd = std::strtol(num.c_str(), &end, 10);
-                if (num.empty() || end == nullptr || *end != '\0' || fd < 0 || fd > 1023) {
+                if (num.empty() || end == nullptr || *end != '\0' || fd < 3 || fd > 1023) {
                     add_diag(uf, Severity::Error, "FARO.E.UNIT.READY_PIPE", e.line, key,
-                             "ready-notification pipefd expects an fd number 0..1023");
+                             "ready-notification pipefd expects an fd number 3..1023");
                 } else {
                     uf.spec.ready_pipe_fd = static_cast<int>(fd);
                 }
-            } else if (rv.compare(0, 8, "pipevar:") == 0 && rv.size() > 8) {
+            } else if (rv.compare(0, 8, "pipevar:") == 0 && rv.size() > 8 &&
+                       rv.find('=', 8) == std::string::npos) {
                 uf.spec.ready_pipe_var = rv.substr(8);
             } else {
                 add_diag(uf, Severity::Error, "FARO.E.UNIT.READY_PIPE", e.line, key,
@@ -361,13 +362,13 @@ UnitFile parse_unit_file(const std::string &path)
         } else if (key == "logfile" || key == "log-file") {
             uf.spec.logfile = scalar_value(val);
         } else if (key == "logfile-permissions") {
-            char *end = nullptr;
-            long mode = std::strtol(scalar_value(val).c_str(), &end, 8);
-            if (end == nullptr || *end != '\0' || mode < 0 || mode > 0777) {
+            int mode = -1;
+
+            if (!parse_octal(scalar_value(val), mode, 07777)) {
                 add_diag(uf, Severity::Error, "FARO.E.UNIT.LOGFILE", e.line, key,
                          "logfile-permissions expects an octal mode");
             } else {
-                uf.spec.logfile_mode = static_cast<int>(mode);
+                uf.spec.logfile_mode = mode;
             }
         } else if (key == "logfile-uid") {
             uf.spec.logfile_uid = parse_int(scalar_value(val), uf.spec.logfile_uid);

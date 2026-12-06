@@ -197,11 +197,12 @@ void Manager::release_stopped(int idx, int status)
     u.stop_deadline_ns = 0;
     u.stop_final_sent = false;
     close_notify(idx);
-        close_ready(idx);
+    close_ready(idx);
     u.svc.state = FARO_STOPPED;
     u.svc.failed = keep_failed ? 1 : 0;
     u.svc.last_status = keep_failed ? 1 : status;
     u.svc.pid = 0;
+    u.bg_start_ticks = 0;
     cancel_bg_poll(idx);
     u.main_pid = 0;
     u.aux_pid = 0;

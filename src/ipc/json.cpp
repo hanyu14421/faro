@@ -40,6 +40,20 @@ void append_escaped(std::string &out, std::string_view s)
     out.push_back('"');
 }
 
+void append_utf8(std::string &out, unsigned int cp)
+{
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xc0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+    } else {
+        out.push_back(static_cast<char>(0xe0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+    }
+}
+
 bool read_string(std::string_view line, size_t &i, std::string &out)
 {
     if (i >= line.size() || line[i] != '"') {
@@ -51,6 +65,9 @@ bool read_string(std::string_view line, size_t &i, std::string &out)
         char c = line[i++];
         if (c == '"') {
             return true;
+        }
+        if (static_cast<unsigned char>(c) < 0x20u) {
+            return false;
         }
         if (c != '\\') {
             out.push_back(c);
@@ -70,14 +87,44 @@ bool read_string(std::string_view line, size_t &i, std::string &out)
         case 't':
             out.push_back('\t');
             break;
+        case 'b':
+            out.push_back('\b');
+            break;
+        case 'f':
+            out.push_back('\f');
+            break;
         case '"':
         case '\\':
         case '/':
             out.push_back(e);
             break;
-        default:
-            out.push_back(e);
+        case 'u': {
+            if (i + 4 > line.size()) {
+                return false;
+            }
+            unsigned int cp = 0;
+            for (size_t n = 0; n < 4; n++) {
+                char h = line[i++];
+                unsigned int digit;
+                if (h >= '0' && h <= '9') {
+                    digit = static_cast<unsigned int>(h - '0');
+                } else if (h >= 'a' && h <= 'f') {
+                    digit = static_cast<unsigned int>(h - 'a' + 10);
+                } else if (h >= 'A' && h <= 'F') {
+                    digit = static_cast<unsigned int>(h - 'A' + 10);
+                } else {
+                    return false;
+                }
+                cp = (cp << 4) | digit;
+            }
+            if (cp >= 0xd800u && cp <= 0xdfffu) {
+                return false;
+            }
+            append_utf8(out, cp);
             break;
+        }
+        default:
+            return false;
         }
     }
     return false;
@@ -109,7 +156,9 @@ bool parse_object(std::string_view line, Fields &out)
 
         skip_ws(line, i);
         if (i < line.size() && line[i] == '}') {
-            return true;
+            i++;
+            skip_ws(line, i);
+            return i == line.size();
         }
         if (!read_string(line, i, key)) {
             return false;
@@ -137,6 +186,9 @@ bool parse_object(std::string_view line, Fields &out)
 
                 if (in_str) {
                     if (c == '\\') {
+                        if (i + 1 >= line.size()) {
+                            return false;
+                        }
                         i += 2;
                         continue;
                     }
@@ -156,6 +208,9 @@ bool parse_object(std::string_view line, Fields &out)
                 }
                 i++;
             }
+            if (depth != 0 || in_str) {
+                return false;
+            }
             value.assign(line.substr(start, i - start));
         } else {
             size_t start = i;
@@ -167,6 +222,9 @@ bool parse_object(std::string_view line, Fields &out)
                 value.pop_back();
             }
         }
+        if (value.empty() && line[i - 1] != '"') {
+            return false;
+        }
         out[key] = value;
         skip_ws(line, i);
         if (i < line.size() && line[i] == ',') {
@@ -174,7 +232,9 @@ bool parse_object(std::string_view line, Fields &out)
             continue;
         }
         if (i < line.size() && line[i] == '}') {
-            return true;
+            i++;
+            skip_ws(line, i);
+            return i == line.size();
         }
         return false;
     }

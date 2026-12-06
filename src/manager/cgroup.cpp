@@ -31,9 +31,19 @@ bool cgroup_path_valid(const std::string &path, std::string &err)
         err = "not a cgroup v2 directory (missing cgroup.procs): " + path;
         return false;
     }
-    for (const auto &entry : fs::directory_iterator(path, ec)) {
-        if (entry.is_directory()) {
+    fs::directory_iterator it(path, ec);
+
+    if (ec) {
+        err = "cannot inspect cgroup directory: " + path + ": " + ec.message();
+        return false;
+    }
+    for (const auto &entry : it) {
+        if (entry.is_directory(ec)) {
             err = "cgroup is not a leaf (has child cgroups): " + path;
+            return false;
+        }
+        if (ec) {
+            err = "cannot inspect cgroup entry: " + entry.path().string() + ": " + ec.message();
             return false;
         }
     }

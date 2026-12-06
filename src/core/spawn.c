@@ -263,15 +263,15 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
         char ready_env[160];
         int ready_fd = -1;
         int ready_src = -1;
-        int listen_src[4];
-        int listen_park[4];
+        int listen_src[FARO_MAX_LISTEN_FDS];
+        int listen_park[FARO_MAX_LISTEN_FDS];
         int listen_n = spec->listen_fd_count;
         int listen_end = 3 + listen_n;
         int ready_target = spec->ready_pipe_fd;
         int park_base = listen_end;
         int env_n = 0;
 
-        if (listen_n < 0 || listen_n > 4) {
+        if (listen_n < 0 || listen_n > FARO_MAX_LISTEN_FDS) {
             child_fail(status_fd, 126, EINVAL);
         }
         /* Socket activation owns fds 3..3+N-1. An explicitly requested
@@ -394,7 +394,7 @@ int faro_spawn(struct faro_service *svc, const struct faro_spawn_spec *spec,
         spec->argv[0] == NULL || out_pid == NULL) {
         return -EINVAL;
     }
-    if (spec->listen_fd_count < 0 || spec->listen_fd_count > 4) {
+    if (spec->listen_fd_count < 0 || spec->listen_fd_count > FARO_MAX_LISTEN_FDS) {
         return -EINVAL;
     }
     if (spec->ready_pipe_fd >= 0 &&

@@ -389,7 +389,7 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     sp.rlimits = rlimit_store.empty() ? nullptr : rlimit_store.data();
     sp.rlimit_count = static_cast<int>(rlimit_store.size());
     sp.listen_fd_count = static_cast<int>(pass_fds.size());
-    for (size_t i = 0; i < pass_fds.size() && i < 4; i++) {
+    for (size_t i = 0; i < pass_fds.size() && i < FARO_MAX_LISTEN_FDS; i++) {
         sp.listen_fds[i] = pass_fds[i];
     }
 
@@ -583,25 +583,27 @@ void Manager::handle_bg_poll(uint64_t unit_id)
             arm_bg_poll(idx);
             return;
         }
-    } else if (kill(u.svc.pid, 0) == 0 || errno == EPERM) {
-        arm_bg_poll(idx);
-        return;
-    }
-    if (errno != ESRCH) {
-        arm_bg_poll(idx);
-        return;
+        /* The pid exists but its kernel start time changed: the daemon is
+         * gone and an unrelated process now owns the recycled pid. */
+        note("WARN", "bgprocess " + u.key + " pid reused before poll; treating daemon as exited");
+    } else {
+        errno = 0;
+        if (kill(u.svc.pid, 0) == 0 || errno == EPERM) {
+            arm_bg_poll(idx);
+            return;
+        }
     }
     u.main_pid = 0;
     u.svc.pid = 0;
     u.bg_start_ticks = 0;
-    u.svc.last_status = 0;
+    /* A daemon is not our child, so its real exit status is unavailable.
+     * Disappearing while the unit is still wanted is necessarily an
+     * unexpected exit; treating it as success would silently defeat
+     * Restart=on-failure and hide the failure from status output. */
+    u.svc.last_status = 1;
     u.svc.state = FARO_STOPPED;
-    u.svc.failed = 0;
-    if (u.svc.target == FARO_STOPPED) {
-        release_stopped(idx, 0);
-        return;
-    }
-    bool want_restart = detail::restart_wanted(u.file.spec, false, 0);
+    u.svc.failed = 1;
+    bool want_restart = detail::restart_wanted(u.file.spec, true, 1);
     if (u.restart_hold) {
         release_stopped(idx, 0);
         return;
@@ -633,7 +635,24 @@ void Manager::finalize_bgprocess(int idx, int status)
     u.main_status = status;
     cancel_start_timer(idx);
     close_notify(idx);
-        close_ready(idx);
+    close_ready(idx);
+    if (u.svc.target == FARO_STOPPED) {
+        pid_t stopped_daemon = 0;
+        std::ifstream pid_in(u.file.spec.pid_file);
+
+        if (pid_in && (pid_in >> stopped_daemon) && stopped_daemon > 1) {
+            (void)faro_signal_service(stopped_daemon, SIGTERM);
+            u.main_pid = stopped_daemon;
+            u.svc.pid = stopped_daemon;
+            (void)detail::read_pid_start_ticks(stopped_daemon, u.bg_start_ticks);
+            u.svc.state = FARO_STOPPING;
+            u.stage = Stage::None;
+            arm_bg_poll(idx);
+            return;
+        }
+        release_stopped(idx, status);
+        return;
+    }
     if (!detail::success_status(status)) {
         fail_start(idx, "bgprocess launcher exited with status " + std::to_string(status));
         return;
@@ -643,13 +662,9 @@ void Manager::finalize_bgprocess(int idx, int status)
         fail_start(idx, "cannot read pid-file: " + u.file.spec.pid_file);
         return;
     }
-    if (!(in >> daemon) || daemon <= 1) {
+    std::string extra;
+    if (!(in >> daemon) || daemon <= 1 || (in >> extra)) {
         fail_start(idx, "invalid pid in pid-file: " + u.file.spec.pid_file);
-        return;
-    }
-    if (u.svc.target == FARO_STOPPED) {
-        (void)faro_signal_service(daemon, SIGTERM);
-        release_stopped(idx, status);
         return;
     }
     u.main_pid = daemon;

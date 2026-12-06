@@ -235,6 +235,13 @@ void Manager::handle_child(pid_t pid, int status)
         release_stopped(idx, status);
         return;
     }
+    if (u.file.spec.type == SvcType::BgProcess && stage == Stage::Main) {
+        /* The launcher may exit after an explicit stop request.  It still
+         * has to publish the daemon pid so the stop path can terminate and
+         * reap the real daemon instead of dropping it. */
+        finalize_bgprocess(idx, status);
+        return;
+    }
     if (u.svc.target == FARO_STOPPED && stage != Stage::Post) {
         if (u.svc.state == FARO_STOPPED) {
             // Already finalised (e.g. a start timeout or spawn failure). Reaping
@@ -265,10 +272,6 @@ void Manager::handle_child(pid_t pid, int status)
         return;
     }
 
-    if (u.file.spec.type == SvcType::BgProcess && stage == Stage::Main) {
-        finalize_bgprocess(idx, status);
-        return;
-    }
     if (stage == Stage::Main && u.svc.state == FARO_STARTING &&
         u.file.spec.type != SvcType::BgProcess &&
         (u.file.spec.type == SvcType::Notify || u.file.spec.ready_pipe_fd >= 0 ||

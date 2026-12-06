@@ -57,7 +57,7 @@ struct SocketSpec {
     std::vector<SocketListen> listen;
     bool accept = false;
     std::string service;   // default "<base>.service"
-    std::string socket_mode = "0666";
+    int mode = 0666;              // SocketMode=
     int backlog = 64;
     int uid = -1;                 // SocketUser= (numeric or /etc/passwd)
     int gid = -1;                 // SocketGroup=

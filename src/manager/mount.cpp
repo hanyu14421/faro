@@ -273,7 +273,15 @@ void Manager::handle_mount_timeout(uint64_t unit_id)
     u.svc.failed = 1;
     u.svc.target = FARO_STOPPED;
     u.svc.last_status = 1;
+    if (boot_failure_.empty()) {
+        if (mount_is_emergency(u.file.mount)) {
+            boot_failure_ = "required mount " + u.key + " timed out";
+        } else if (u.key == "local-fs.target") {
+            boot_failure_ = "local-fs.target timed out";
+        }
+    }
     note("ERR", "unit " + std::string(u.svc.name) + " mount timed out");
+    release_dependencies(idx);
 }
 
 void Manager::cleanup_mount_orphan(int idx)

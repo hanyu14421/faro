@@ -371,6 +371,29 @@ bool parse_calendar(const std::string &input, CalSpec &spec, std::string &err)
     if (spec.day.ranges.empty() && !spec.day.any && !spec.day.last) {
         spec.day.any = true;
     }
+    bool possible = false;
+    static const int k_month_days[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+
+    for (int month = 1; month <= 12 && !possible; month++) {
+        if (!spec.month.matches(month)) {
+            continue;
+        }
+        int limit = k_month_days[month - 1];
+
+        for (int day = 1; day <= limit; day++) {
+            if (spec.day.matches(day)) {
+                possible = true;
+                break;
+            }
+        }
+        if (spec.day.last) {
+            possible = true;
+        }
+    }
+    if (!possible) {
+        err = "OnCalendar date never occurs: " + input;
+        return false;
+    }
     return true;
 }
 

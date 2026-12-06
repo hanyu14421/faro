@@ -80,9 +80,21 @@ int mkdir_p(const std::string &path)
         if (mkdir(part.c_str(), 0755) != 0 && errno != EEXIST) {
             return -1;
         }
+        struct stat st {};
+
+        if (stat(part.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+            errno = ENOTDIR;
+            return -1;
+        }
         slash = path.find('/', slash + 1);
     }
     if (mkdir(path.c_str(), 0755) != 0 && errno != EEXIST) {
+        return -1;
+    }
+    struct stat st {};
+
+    if (stat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
         return -1;
     }
     return 0;
@@ -356,6 +368,9 @@ std::vector<std::string> fstab_fields(const std::string &line)
         } else {
             cur.push_back(c);
         }
+    }
+    if (escaped) {
+        cur.push_back('\\');
     }
     if (!cur.empty()) {
         out.push_back(cur);

@@ -1,6 +1,7 @@
 // Faro — readiness notification and watchdog (no libsystemd dependency).
 // SPDX-License-Identifier: MIT
 #include <cerrno>
+#include <climits>
 #include <fcntl.h>
 #include <csignal>
 #include <cstddef>
@@ -363,11 +364,18 @@ void Manager::handle_notify(int idx)
         } else if (key == "STOPPING" && value == "1") {
             note("INFO", "unit " + std::string(u.svc.name) + ": stopping per notification");
         } else if (key == "MAINPID") {
-            long pid = std::strtol(value.c_str(), nullptr, 10);
+            char *end = nullptr;
+            errno = 0;
+            long pid = std::strtol(value.c_str(), &end, 10);
 
+            if (errno != 0 || end == value.c_str() || *end != '\0' ||
+                pid <= 1 || pid > INT_MAX) {
+                note("WARN", "unit " + std::string(u.svc.name) + ": bad MAINPID notification");
+                return;
+            }
             pid_t target = static_cast<pid_t>(pid);
 
-            if (pid > 1 && target != u.main_pid && target != ::getpid()) {
+            if (target != u.main_pid && target != ::getpid()) {
                 char proc[64];
                 std::snprintf(proc, sizeof(proc), "/proc/%ld", pid);
 

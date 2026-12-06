@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <climits>
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
@@ -24,6 +27,17 @@ constexpr int64_t kNsPerSec = 1000000000;
 int64_t seconds_to_ns(double sec)
 {
     return static_cast<int64_t>(sec * static_cast<double>(kNsPerSec));
+}
+
+int64_t add_ns_saturating(int64_t base, int64_t add)
+{
+    if (add <= 0) {
+        return base;
+    }
+    if (base > INT64_MAX - add) {
+        return INT64_MAX;
+    }
+    return base + add;
 }
 
 time_t wall_seconds()
@@ -67,8 +81,18 @@ NextFire next_fire(const TimerSpec &spec, uint64_t mono_now, uint64_t boot_ns,
                    std::string &err)
 {
     NextFire best;
-    auto consider = [&](int64_t mono, time_t wall) {
-        if (mono > static_cast<int64_t>(mono_now) && (!best.has || mono < best.mono)) {
+    auto consider = [&](int64_t mono, time_t wall, bool allow_elapsed) {
+        if (mono <= static_cast<int64_t>(mono_now)) {
+            /* A one-shot deadline that elapsed before it could be armed (for
+             * example OnBootSec=0) fires immediately.  OnUnitActiveSec and
+             * OnUnitInactiveSec are consumed once they fire, so an elapsed
+             * deadline there must stay dropped instead of firing every tick. */
+            if (!allow_elapsed) {
+                return;
+            }
+            mono = static_cast<int64_t>(mono_now) + 1;
+        }
+        if (!best.has || mono < best.mono) {
             best.has = true;
             best.mono = mono;
             best.wall = wall;
@@ -80,31 +104,33 @@ NextFire next_fire(const TimerSpec &spec, uint64_t mono_now, uint64_t boot_ns,
         int64_t offset = seconds_to_ns(spec.on_startup_sec);
 
         consider(static_cast<int64_t>(boot_ns) + offset,
-                 wall_now + static_cast<time_t>(spec.on_startup_sec));
+                 wall_now + static_cast<time_t>(spec.on_startup_sec), true);
     }
     if (last_mono == 0 && spec.on_boot_sec >= 0) {
         int64_t offset = seconds_to_ns(spec.on_boot_sec);
 
         consider(static_cast<int64_t>(boot_ns) + offset,
-                 wall_now + static_cast<time_t>(spec.on_boot_sec));
+                 wall_now + static_cast<time_t>(spec.on_boot_sec), true);
     }
     if (last_mono == 0 && spec.on_active_sec >= 0) {
         int64_t offset = seconds_to_ns(spec.on_active_sec);
 
         consider(static_cast<int64_t>(mono_now) + offset,
-                 wall_now + static_cast<time_t>(spec.on_active_sec));
+                 wall_now + static_cast<time_t>(spec.on_active_sec), true);
     }
     if (active_ok && spec.on_unit_active_sec >= 0 && active_since != 0) {
         int64_t offset = seconds_to_ns(spec.on_unit_active_sec);
 
         consider(static_cast<int64_t>(active_since) + offset,
-                 wall_now + static_cast<time_t>(spec.on_unit_active_sec));
+                 wall_now + static_cast<time_t>(spec.on_unit_active_sec),
+                 last_mono == 0);
     }
     if (inactive_ok && spec.on_unit_inactive_sec >= 0 && inactive_since != 0) {
         int64_t offset = seconds_to_ns(spec.on_unit_inactive_sec);
 
         consider(static_cast<int64_t>(inactive_since) + offset,
-                 wall_now + static_cast<time_t>(spec.on_unit_inactive_sec));
+                 wall_now + static_cast<time_t>(spec.on_unit_inactive_sec),
+                 last_mono == 0);
     }
     time_t base_wall = wall_now;
 
@@ -118,9 +144,17 @@ NextFire next_fire(const TimerSpec &spec, uint64_t mono_now, uint64_t boot_ns,
             return NextFire{};
         }
         if (next > base_wall) {
-            int64_t delta = (next - wall_now) * kNsPerSec;
+            time_t seconds = next - wall_now;
 
-            consider(static_cast<int64_t>(mono_now) + delta, next);
+            if (seconds > INT64_MAX / kNsPerSec) {
+                continue;
+            }
+            int64_t delta = seconds * kNsPerSec;
+
+            if (static_cast<int64_t>(mono_now) > INT64_MAX - delta) {
+                continue;
+            }
+            consider(static_cast<int64_t>(mono_now) + delta, next, false);
         }
     }
     return best;
@@ -139,10 +173,15 @@ bool ensure_dir(const std::string &path)
             (void)mkdir(cur.c_str(), 0755);
         }
     }
-    if (mkdir(path.c_str(), 0755) == 0 || errno == EEXIST) {
+    if (mkdir(path.c_str(), 0755) == 0) {
         return true;
     }
-    return false;
+    if (errno != EEXIST) {
+        return false;
+    }
+    struct stat st {};
+
+    return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 std::string state_path(const std::string &state_dir, const std::string &key)
@@ -157,11 +196,24 @@ bool read_last_wall(const std::string &path, time_t &out)
     if (f == nullptr) {
         return false;
     }
-    long long v = 0;
-    int rc = fscanf(f, "%lld", &v);
+    char buf[64];
+    bool got = fgets(buf, sizeof(buf), f) != nullptr;
+    bool closed = fclose(f) == 0;
 
-    (void)fclose(f);
-    if (rc != 1 || v <= 0) {
+    if (!got || !closed) {
+        return false;
+    }
+    errno = 0;
+    char *end = nullptr;
+    long long v = std::strtoll(buf, &end, 10);
+
+    if (errno != 0 || end == buf || v <= 0) {
+        return false;
+    }
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') {
+        end++;
+    }
+    if (*end != '\0') {
         return false;
     }
     out = static_cast<time_t>(v);
@@ -235,13 +287,20 @@ int Manager::start_timer(int idx)
     u.svc.failed = 0;
     u.timer_last_ns = 0;
     u.timer_last_wall = 0;
+    u.timer_active_since_ns = 0;
     u.timer_inactive_since_ns = 0;
     u.timer_target_was_active = false;
+    const TimerSpec &spec = u.file.timer;
+    int target_idx = index_of(spec.unit);
+
+    if (target_idx >= 0 &&
+        units_[static_cast<size_t>(target_idx)].svc.state != FARO_STOPPED) {
+        u.timer_active_since_ns = faro_now_ns();
+        u.timer_target_was_active = true;
+    }
 
     // Persistent OnCalendar timers catch up once if an occurrence was missed
     // while the manager was not running.
-    const TimerSpec &spec = u.file.timer;
-
     if (spec.persistent && !spec.on_calendar.empty()) {
         std::string dir = state_dir_ + "/timers";
         std::string path = state_path(state_dir_, u.key);
@@ -442,13 +501,15 @@ void Manager::arm_timer(int idx)
     if (spec.accuracy_sec > 0) {
         /* systemd semantics: never before the nominal time; the timer may
          * be delayed by up to AccuracySec (default one minute there). */
-        deadline += seconds_to_ns(spec.accuracy_sec);
+        deadline = add_ns_saturating(deadline, seconds_to_ns(spec.accuracy_sec));
     }
     if (spec.randomized_sec > 0) {
-        double span = spec.randomized_sec;
+        int64_t span_ns = seconds_to_ns(spec.randomized_sec);
 
-        deadline += static_cast<int64_t>(splitmix64() %
-                                         static_cast<uint64_t>(seconds_to_ns(span)));
+        if (span_ns > 0) {
+            deadline = add_ns_saturating(
+                deadline, static_cast<int64_t>(splitmix64() % static_cast<uint64_t>(span_ns)));
+        }
     }
     int64_t floor_ns = static_cast<int64_t>(now) + 1000000;
 

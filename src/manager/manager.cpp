@@ -106,20 +106,16 @@ int Manager::index_of(const std::string &name) const
     if (exact >= 0) {
         return exact;
     }
-    std::string norm = strip_unit_suffix(name);
-    bool want_timer = name.size() > 6 && name.compare(name.size() - 6, 6, ".timer") == 0;
-    bool want_socket = name.size() > 7 && name.compare(name.size() - 7, 7, ".socket") == 0;
-    bool want_service = name.size() > 8 && name.compare(name.size() - 8, 8, ".service") == 0;
-    bool want_target = name.size() > 7 && name.compare(name.size() - 7, 7, ".target") == 0;
-    bool want_mount = name.size() > 6 && name.compare(name.size() - 6, 6, ".mount") == 0;
-    bool want_swap = name.size() > 5 && name.compare(name.size() - 5, 5, ".swap") == 0;
-
-    /* An explicit suffix names one unit kind. Only a suffix-less name may
+    /* An explicit suffix names one unit kind.  Only a suffix-less name may
      * fall back to another kind, e.g. "worker" -> worker.service. */
-    if (want_swap || want_mount || want_target || want_service ||
-        want_socket || want_timer) {
-        return -1;
+    for (const char *suffix : {".timer", ".socket", ".service", ".target", ".mount", ".swap"}) {
+        size_t n = std::strlen(suffix);
+
+        if (name.size() > n && name.compare(name.size() - n, n, suffix) == 0) {
+            return -1;
+        }
     }
+    std::string norm = strip_unit_suffix(name);
     int service = -1;
     int timer = -1;
     int sock = -1;
@@ -131,56 +127,38 @@ int Manager::index_of(const std::string &name) const
         if (units_[i].file.name != norm) {
             continue;
         }
-        if (units_[i].file.kind == UnitKind::Swap) {
-            if (want_swap) {
-                return static_cast<int>(i);
-            }
+        switch (units_[i].file.kind) {
+        case UnitKind::Swap:
             if (swap < 0) {
                 swap = static_cast<int>(i);
             }
-        } else if (units_[i].file.kind == UnitKind::Mount) {
-            if (want_mount) {
-                return static_cast<int>(i);
-            }
+            break;
+        case UnitKind::Mount:
             if (mount < 0) {
                 mount = static_cast<int>(i);
             }
-        } else if (units_[i].file.kind == UnitKind::Timer) {
-            if (want_timer) {
-                return static_cast<int>(i);
-            }
+            break;
+        case UnitKind::Timer:
             if (timer < 0) {
                 timer = static_cast<int>(i);
             }
-        } else if (units_[i].file.kind == UnitKind::Socket) {
-            if (want_socket) {
-                return static_cast<int>(i);
-            }
+            break;
+        case UnitKind::Socket:
             if (sock < 0) {
                 sock = static_cast<int>(i);
             }
-        } else if (units_[i].file.kind == UnitKind::Target) {
-            if (want_target) {
-                return static_cast<int>(i);
-            }
+            break;
+        case UnitKind::Target:
             if (target < 0) {
                 target = static_cast<int>(i);
             }
-        } else if (service < 0) {
-            service = static_cast<int>(i);
+            break;
+        case UnitKind::Service:
+            if (service < 0) {
+                service = static_cast<int>(i);
+            }
+            break;
         }
-    }
-    if (want_swap && swap >= 0) {
-        return swap;
-    }
-    if (want_mount && mount >= 0) {
-        return mount;
-    }
-    if (want_target && target >= 0) {
-        return target;
-    }
-    if (want_service && service >= 0) {
-        return service;
     }
     if (service >= 0) {
         return service;
@@ -194,10 +172,7 @@ int Manager::index_of(const std::string &name) const
     if (mount >= 0) {
         return mount;
     }
-    if (swap >= 0) {
-        return swap;
-    }
-    return timer;
+    return swap;
 }
 
 bool Manager::load(std::string &err)

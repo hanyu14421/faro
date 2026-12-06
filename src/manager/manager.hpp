@@ -86,6 +86,7 @@ struct Unit {
     Stage stage = Stage::None;
     size_t step = 0;
     pid_t main_pid = 0;
+    uint64_t main_start_ticks = 0;  // /proc stat starttime, detects pid reuse
     pid_t aux_pid = 0;    // ExecStartPre/Post/Reload/Stop/StopPost child
     int main_status = 0;
 
@@ -185,6 +186,7 @@ private:
     };
 
     int index_of_key(const std::string &key) const;
+    bool main_pid_current(const Unit &u) const;
     void resolve_deps(std::string &err);
     void resolve_log_targets();
     int ensure_local_fs_target();

@@ -96,6 +96,7 @@ void Manager::handle_bg_poll(uint64_t unit_id)
         }
     }
     u.main_pid = 0;
+    u.main_start_ticks = 0;
     u.svc.pid = 0;
     u.bg_start_ticks = 0;
     if (u.svc.target == FARO_STOPPED) {
@@ -177,6 +178,7 @@ void Manager::finalize_bgprocess(int idx, int status)
 
             (void)faro_signal_service(stopped_daemon, sig);
             u.main_pid = stopped_daemon;
+            u.main_start_ticks = stopped_ticks;
             u.svc.pid = stopped_daemon;
             u.bg_start_ticks = stopped_ticks;
             u.svc.state = FARO_STOPPING;
@@ -204,12 +206,13 @@ void Manager::finalize_bgprocess(int idx, int status)
     }
     u.main_pid = daemon;
     u.svc.pid = daemon;
-    if (!detail::read_pid_start_ticks(daemon, u.bg_start_ticks)) {
+    if (!detail::read_pid_start_ticks(daemon, u.main_start_ticks)) {
         /* Without this fingerprint bg_pid_stale() cannot tell a live daemon
          * from an unrelated process that later inherited the same pid. */
         fail_start(idx, "cannot verify started pid " + std::to_string(daemon));
         return;
     }
+    u.bg_start_ticks = u.main_start_ticks;
     u.svc.state = FARO_STARTED;
     u.svc.target = FARO_STARTED;
     u.svc.failed = 0;

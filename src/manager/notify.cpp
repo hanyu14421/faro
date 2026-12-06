@@ -284,9 +284,9 @@ void Manager::handle_watchdog(int idx)
         return;
     }
     note("ERR", "unit " + std::string(u.svc.name) + ": watchdog timeout, killing");
-    if (u.main_pid > 0) {
+    if (u.main_pid > 0 && main_pid_current(u)) {
         (void)faro_signal_service(u.main_pid, SIGABRT);
-    } else if (u.svc.pid > 0) {
+    } else if (u.main_pid <= 0 && u.svc.pid > 0) {
         (void)faro_signal_service(u.svc.pid, SIGABRT);
     }
 }
@@ -349,7 +349,7 @@ void Manager::handle_notify(int idx)
         cursor += step;
         remaining -= step;
     }
-    bool accepted = sender > 1 && u.main_pid > 0 &&
+    bool accepted = sender > 1 && main_pid_current(u) &&
                     ((u.file.spec.notify_access == NotifyAccess::All)
                          ? is_descendant(sender, u.main_pid)
                          : (sender == u.main_pid));
@@ -412,6 +412,9 @@ void Manager::handle_notify(int idx)
             if (target != u.main_pid && target != ::getpid()) {
                 char proc[64];
                 std::snprintf(proc, sizeof(proc), "/proc/%ld", pid);
+                uint64_t target_ticks = 0;
+                bool target_verified =
+                    detail::read_pid_start_ticks(target, target_ticks);
 
                 auto own = children_.find(target);
                 auto owned_by_other_unit = [&](pid_t p) {
@@ -445,8 +448,16 @@ void Manager::handle_notify(int idx)
                 bool belongs = target == sender || is_descendant(target, u.main_pid) ||
                                is_descendant(target, sender);
 
+                /* Re-read the fingerprint just before committing, and keep
+                 * checking it before every later signal.  A pid that exits
+                 * between this read and adoption may be reused, but it can
+                 * never be mistaken for the recorded process afterwards. */
+                uint64_t recheck = 0;
+                bool still_same = target_verified &&
+                     detail::read_pid_start_ticks(target, recheck) &&
+                     recheck == target_ticks;
                 if (!owned_by_others && !auxiliary_own && belongs &&
-                    access(proc, F_OK) == 0) {
+                    target_verified && still_same && access(proc, F_OK) == 0) {
                     if (own == children_.end()) {
                         children_[target] = ChildInfo{idx, Stage::Main, false};
                     } else {
@@ -459,6 +470,7 @@ void Manager::handle_notify(int idx)
                         old->second.ignored = true;
                     }
                     u.main_pid = target;
+                    u.main_start_ticks = target_ticks;
                     u.svc.pid = u.main_pid;
                 } else {
                     note("WARN", "unit " + std::string(u.svc.name) +

@@ -128,6 +128,7 @@ void Manager::handle_stop_timer(int idx)
     pid_t pids[3] = {u.main_pid, u.svc.pid, u.aux_pid};
     bool cgroup_signalled = false;
     bool stale_bg = bg_pid_stale(u);
+    bool stale_main = u.main_pid > 0 && !main_pid_current(u);
 
     if (u.file.spec.kill_mode == KillMode::ControlGroup &&
         !u.file.spec.cgroup_path.empty()) {
@@ -141,7 +142,8 @@ void Manager::handle_stop_timer(int idx)
         /* The final kill can happen seconds after stop began; a bgprocess
          * daemon is not our child, so its pid may already belong to someone
          * else. */
-        if (stale_bg && (p == u.svc.pid || p == u.main_pid)) {
+        if ((stale_bg || stale_main) &&
+            (p == u.svc.pid || p == u.main_pid)) {
             continue;
         }
         if (u.file.spec.kill_mode == KillMode::Process) {
@@ -212,6 +214,7 @@ void Manager::release_stopped(int idx, int status)
     u.bg_start_ticks = 0;
     cancel_bg_poll(idx);
     u.main_pid = 0;
+    u.main_start_ticks = 0;
     u.aux_pid = 0;
     cancel_stop_timer(idx);
     if (u.restart_after_stop) {

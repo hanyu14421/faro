@@ -80,6 +80,23 @@ bool read_pid_start_ticks(pid_t pid, uint64_t &out)
 
 }  // namespace detail
 
+bool Manager::main_pid_current(const Unit &u) const
+{
+    if (u.main_pid <= 0) {
+        return false;
+    }
+    if (u.main_start_ticks == 0) {
+        /* A directly spawned child is protected by parent-child
+         * relationship until it is reaped; only adopted pids require a
+         * /proc fingerprint. */
+        return true;
+    }
+    uint64_t ticks = 0;
+
+    return detail::read_pid_start_ticks(u.main_pid, ticks) &&
+           ticks == u.main_start_ticks;
+}
+
 void Manager::on_sigchld()
 {
     faro_reap_children(detail::child_cb, this);
@@ -256,8 +273,10 @@ int Manager::signal_unit(const std::string &name, int signo, std::string &err)
         err = "unit is not running: " + name;
         return -1;
     }
-    if (bg_pid_stale(units_[idx])) {
-        err = "unit pid was reused; refusing to signal a stale bgprocess pid: " + name;
+    if (bg_pid_stale(units_[idx]) ||
+        (units_[idx].svc.pid == units_[idx].main_pid &&
+         !main_pid_current(units_[idx]))) {
+        err = "unit pid was reused; refusing to signal a stale pid: " + name;
         return -1;
     }
     if (faro_signal_service_mode(units_[idx].svc.pid, signo,

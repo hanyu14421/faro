@@ -468,6 +468,8 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
         u.main_pid = pid;
         u.svc.pid = pid;
         u.aux_pid = 0;
+        u.main_start_ticks = 0;
+        (void)detail::read_pid_start_ticks(pid, u.main_start_ticks);
     }
     if (out != nullptr) {
         *out = pid;

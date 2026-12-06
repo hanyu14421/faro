@@ -31,12 +31,12 @@ jobs:
         include:
           - { arch: x86_64, runner: ubuntu-24.04, compiler: GCC 13, cc: gcc-13, cxx: g++-13, c_mode: C18, c23: "false" }
           - { arch: x86_64, runner: ubuntu-24.04, compiler: GCC 13, cc: gcc-13, cxx: g++-13, c_mode: C23, c23: "true" }
-          - { arch: x86_64, runner: ubuntu-24.04, compiler: Clang 18, cc: clang-18, cxx: clang++-18, c_mode: C18, c23: "false" }
-          - { arch: x86_64, runner: ubuntu-24.04, compiler: Clang 18, cc: clang-18, cxx: clang++-18, c_mode: C23, c23: "true" }
+          - { arch: x86_64, runner: ubuntu-24.04, compiler: Clang 18, cc: clang, cxx: clang++, c_mode: C18, c23: "false" }
+          - { arch: x86_64, runner: ubuntu-24.04, compiler: Clang 18, cc: clang, cxx: clang++, c_mode: C23, c23: "true" }
           - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: GCC 13, cc: gcc-13, cxx: g++-13, c_mode: C18, c23: "false" }
           - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: GCC 13, cc: gcc-13, cxx: g++-13, c_mode: C23, c23: "true" }
-          - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: Clang 18, cc: clang-18, cxx: clang++-18, c_mode: C18, c23: "false" }
-          - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: Clang 18, cc: clang-18, cxx: clang++-18, c_mode: C23, c23: "true" }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: Clang 18, cc: clang, cxx: clang++, c_mode: C18, c23: "false" }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: Clang 18, cc: clang, cxx: clang++, c_mode: C23, c23: "true" }
 
     steps:
       - uses: actions/checkout@v7
@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc-13 g++-13 clang-18 meson ninja-build pkg-config python3
+            gcc-13 g++-13 clang meson ninja-build pkg-config python3
 
       - name: Verify architecture and record environment
         shell: bash
@@ -153,7 +153,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang-18 llvm-18 lld-18 meson ninja-build pkg-config
+            clang llvm lld meson ninja-build pkg-config
 
       - name: Verify target and record environment
         shell: bash
@@ -169,7 +169,7 @@ jobs:
             echo "sanitizer=$SANITIZER"
             uname -a
             cat /etc/os-release
-            clang-18 --version
+            clang --version
             meson --version
           } | tee evidence/environment.txt
 
@@ -179,8 +179,8 @@ jobs:
           SANITIZER: ${{ matrix.sanitizer }}
         run: |
           set -euo pipefail
-          export CC=clang-18 CXX=clang++-18
-          export AR=llvm-ar-18 RANLIB=llvm-ranlib-18
+          export CC=clang CXX=clang++
+          export AR=llvm-ar RANLIB=llvm-ranlib
           if [[ "$SANITIZER" == memory ]]; then
             export CFLAGS="-fsanitize-memory-track-origins=2 -fno-omit-frame-pointer"
             export CXXFLAGS="-fsanitize-memory-track-origins=2 -fno-omit-frame-pointer"
@@ -320,7 +320,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang-18 clang-tools-18 clang-tidy-18 lld-18 llvm-18 \
+            clang clang-tools clang-tidy lld llvm \
             meson ninja-build pkg-config python3
 
       - name: Configure Clang analysis build
@@ -340,8 +340,8 @@ jobs:
             echo "commit=$(git rev-parse HEAD)"
             uname -a
             cat /etc/os-release
-            clang-18 --version
-            clang-tidy-18 --version
+            clang --version
+            clang-tidy --version
             meson --version
           } | tee evidence/environment.txt
           meson setup build --buildtype=debug -Dtests=true \
@@ -352,7 +352,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          scan-build-18 --status-bugs --keep-going -o evidence/scan-build \
+          scan-build --status-bugs --keep-going -o evidence/scan-build \
             meson compile -C build -j"$(nproc)" \
             2>&1 | tee evidence/scan-build.log
 
@@ -360,7 +360,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          run-clang-tidy-18 -p build -j 2 \
+          run-clang-tidy -p build -j 2 \
             -checks='-*,bugprone-*,performance-*,portability-*' \
             2>&1 | tee evidence/clang-tidy.log
 

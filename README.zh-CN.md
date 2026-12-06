@@ -135,6 +135,7 @@ docs/              规范、架构与兼容性文档
 - [`docs/DINIT-BOOT-REFERENCE.md`](docs/DINIT-BOOT-REFERENCE.md) — Artix dinit 作为裸机 PID 1 的参考
 - [`docs/PROVENANCE.md`](docs/PROVENANCE.md) — 设计来源
 - [`docs/STYLE.md`](docs/STYLE.md) — 代码风格与构建规则
+- [`tests/README.md`](tests/README.md) — 测试套件结构与覆盖范围
 
 ## 许可
 

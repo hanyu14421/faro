@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include <grp.h>
+#include <linux/securebits.h>
 #include <pwd.h>
 
 namespace faro {
@@ -423,6 +424,137 @@ std::string scalar_value(const std::string &raw)
     }
     return v;
 }
+
+namespace {
+
+struct CapName {
+    const char *name;
+    unsigned int bit;
+};
+
+/* Linux capability numbers are stable ABI.  Keep the list local so faro does
+ * not need libcap or a runtime dependency for the dinit capabilities key. */
+const CapName k_cap_names[] = {
+    {"chown", 0}, {"dac_override", 1}, {"dac_read_search", 2},
+    {"fowner", 3}, {"fsetid", 4}, {"kill", 5}, {"setgid", 6},
+    {"setuid", 7}, {"setpcap", 8}, {"linux_immutable", 9},
+    {"net_bind_service", 10}, {"net_broadcast", 11}, {"net_admin", 12},
+    {"net_raw", 13}, {"ipc_lock", 14}, {"ipc_owner", 15},
+    {"sys_module", 16}, {"sys_rawio", 17}, {"sys_chroot", 18},
+    {"sys_ptrace", 19}, {"sys_pacct", 20}, {"sys_admin", 21},
+    {"sys_boot", 22}, {"sys_nice", 23}, {"sys_resource", 24},
+    {"sys_time", 25}, {"sys_tty_config", 26}, {"mknod", 27},
+    {"lease", 28}, {"audit_write", 29}, {"audit_control", 30},
+    {"setfcap", 31}, {"mac_override", 32}, {"mac_admin", 33},
+    {"syslog", 34}, {"wake_alarm", 35}, {"block_suspend", 36},
+    {"audit_read", 37}, {"perfmon", 38}, {"bpf", 39},
+    {"checkpoint_restore", 40},
+};
+
+bool cap_number(const std::string &raw, unsigned int &out)
+{
+    std::string name = lower_copy(trim_copy(raw));
+
+    if (name.compare(0, 4, "cap_") == 0) {
+        name = name.substr(4);
+    }
+    for (const auto &entry : k_cap_names) {
+        if (name == entry.name) {
+            out = entry.bit;
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+namespace unit_detail {
+
+bool parse_capability_iab(const std::string &text, CapabilityIab &out,
+                          std::string &err)
+{
+    out = CapabilityIab{};
+    std::string value = trim_copy(text);
+
+    if (value.empty()) {
+        err = "capabilities requires an IAB capability list";
+        return false;
+    }
+    size_t start = 0;
+
+    while (start <= value.size()) {
+        size_t comma = value.find(',', start);
+        std::string token = trim_copy(value.substr(
+            start, comma == std::string::npos ? std::string::npos : comma - start));
+        bool inh = false;
+        bool amb = false;
+        bool blocked = false;
+        size_t i = 0;
+
+        while (i < token.size()) {
+            if (token[i] == '%') {
+                inh = true;
+            } else if (token[i] == '^') {
+                inh = true;
+                amb = true;
+            } else if (token[i] == '!') {
+                blocked = true;
+            } else {
+                break;
+            }
+            i++;
+        }
+        std::string cap_text = trim_copy(token.substr(i));
+        unsigned int bit = 0;
+
+        if (cap_text.empty() || !cap_number(cap_text, bit)) {
+            err = "unknown capability: " + (cap_text.empty() ? token : cap_text);
+            return false;
+        }
+        if (inh) {
+            out.inheritable |= 1ull << bit;
+        }
+        if (amb) {
+            out.ambient |= 1ull << bit;
+        }
+        if (blocked) {
+            out.blocked |= 1ull << bit;
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return true;
+}
+
+bool parse_securebits(const std::string &text, unsigned long &out,
+                      std::string &err)
+{
+    out = 0;
+    for (const auto &flag : split_ws(text)) {
+        if (flag == "noroot") {
+            out |= SECBIT_NOROOT;
+        } else if (flag == "noroot-locked") {
+            out |= SECBIT_NOROOT_LOCKED;
+        } else if (flag == "no-setuid-fixup") {
+            out |= SECBIT_NO_SETUID_FIXUP;
+        } else if (flag == "no-setuid-fixup-locked") {
+            out |= SECBIT_NO_SETUID_FIXUP_LOCKED;
+        } else if (flag == "keep-caps") {
+            out |= SECBIT_KEEP_CAPS;
+        } else if (flag == "keep-caps-locked") {
+            out |= SECBIT_KEEP_CAPS_LOCKED;
+        } else {
+            err = "unknown securebits flag: " + flag;
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace unit_detail
 
 bool bool_value(const std::string &raw)
 {

@@ -11,7 +11,7 @@ These are design decisions, not missing features.
 
 | feature | verdict | reason |
 |---|---|---|
-| sandboxing (`ProtectSystem=`, `PrivateTmp=`, `NoNewPrivileges=`, `CapabilityBoundingSet=`, `SystemCallFilter=`, …) | **never** | isolation is the container's or VM's job; a supervisor that pretends to sandbox invites false confidence |
+| systemd-style sandboxing (`ProtectSystem=`, `PrivateTmp=`, `CapabilityBoundingSet=`, `SystemCallFilter=`, …) | **never** | isolation is the container's or VM's job; a supervisor that pretends to sandbox invites false confidence |
 | binary log format | **never** | logs must be greppable and tail-able with coreutils; no journal file format, no index |
 | cgroup resource limits (`MemoryMax=`, `CPUQuota=`, `TasksMax=`, `IOWeight=`) | **never** | policy belongs to whoever owns the cgroup tree; faro only joins existing leaves |
 | D-Bus API, polkit, `sd_journal` | **never** | no library dependency, no daemon-to-daemon protocol |
@@ -27,7 +27,10 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
   `type = notify` waits for `READY=1`.
 - Process control: `command`, `stop-command`, `working-dir`, `run-as`,
   `faro-group`, `env-file`, `faro-environment`, `nice`, `ioprio`, `rlimit-*`,
-  `term-signal`, `faro-kill-signal`, `faro-final-kill-signal`, `faro-umask`.
+  `capabilities`, `securebits`, `term-signal`, `faro-kill-signal`,
+  `faro-final-kill-signal`, `faro-umask`.
+  `capabilities` and `securebits` are dinit's process credential keys, not a
+  systemd sandbox layer; `no-new-privs` remains an `options` flag.
 - Lifecycle: `restart` (`yes|no|on-failure`), `restart-delay`,
   `restart-limit-count`, `restart-limit-interval`, `smooth-recovery`,
   `start-timeout`, `stop-timeout`, `faro-remain-after-exit`,

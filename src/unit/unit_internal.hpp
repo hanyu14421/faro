@@ -27,6 +27,10 @@ std::string trim_copy(const std::string &s);
 std::string lower_copy(const std::string &s);
 std::string scalar_value(const std::string &raw);
 bool bool_value(const std::string &raw);
+bool parse_capability_iab(const std::string &text, CapabilityIab &out,
+                          std::string &err);
+bool parse_securebits(const std::string &text, unsigned long &out,
+                      std::string &err);
 
 struct RawEntry {
     int line = 0;

@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/capability.h>
+#include <linux/prctl.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -83,6 +85,42 @@ static _Noreturn void child_fail(int status_fd, int code, int error)
     _exit(code);
 }
 
+static int apply_capability_iab(const struct faro_spawn_spec *spec)
+{
+    struct __user_cap_header_struct hdr;
+    struct __user_cap_data_struct data[2] = {{0, 0, 0}, {0, 0, 0}};
+    unsigned int cap;
+
+    hdr.version = _LINUX_CAPABILITY_VERSION_3;
+    hdr.pid = 0;
+    if (syscall(SYS_capget, &hdr, data) != 0) {
+        return -1;
+    }
+    /* The IAB ambient vector is constrained to the inheritable and
+     * permitted sets.  Clear any inherited ambient caps before changing I. */
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0) {
+        return -1;
+    }
+    data[0].inheritable = (unsigned int)spec->cap_inheritable;
+    data[1].inheritable = (unsigned int)(spec->cap_inheritable >> 32);
+    if (syscall(SYS_capset, &hdr, data) != 0) {
+        return -1;
+    }
+    for (cap = 0; cap < 64; cap++) {
+        if ((spec->cap_ambient & (1ull << cap)) != 0 &&
+            prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, (unsigned long)cap, 0, 0) != 0) {
+            return -1;
+        }
+    }
+    for (cap = 0; cap < 64; cap++) {
+        if ((spec->cap_blocked & (1ull << cap)) != 0 &&
+            prctl(PR_CAPBSET_DROP, (unsigned long)cap, 0, 0, 0) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_fd)
 {
     sigset_t empty;
@@ -151,12 +189,6 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
         }
     }
 
-    if (spec->no_new_privs != 0) {
-        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
-            child_fail(status_fd, 126, errno);
-        }
-    }
-
     if (spec->cgroup_path != NULL) {
         char procs[512];
         char pidbuf[32];
@@ -191,6 +223,22 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
             child_fail(status_fd, 126, errno);
         }
     }
+    if (spec->capabilities_set != 0) {
+        if (apply_capability_iab(spec) != 0) {
+            child_fail(status_fd, 126, errno);
+        }
+    }
+    if (spec->securebits != 0) {
+        if (prctl(PR_SET_SECUREBITS, spec->securebits, 0, 0, 0) != 0) {
+            child_fail(status_fd, 126, errno);
+        }
+    }
+    if (spec->no_new_privs != 0) {
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+            child_fail(status_fd, 126, errno);
+        }
+    }
+
     for (int i = 0; i < spec->rlimit_count; i++) {
         const struct faro_rlimit_spec *rl = &spec->rlimits[i];
         struct rlimit value = {rl->soft, rl->hard};

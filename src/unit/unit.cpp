@@ -276,9 +276,31 @@ UnitFile parse_unit_file(const std::string &path)
             } else {
                 uf.spec.oom_score_adj = v;
             }
-        } else if (key == "capabilities" || key == "securebits") {
-            add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,
-                     key + "= is recognised but not applied by faro");
+        } else if (key == "capabilities") {
+            CapabilityIab parsed;
+            std::string err;
+
+            if (!parse_capability_iab(scalar_value(val), parsed, err)) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.CAPS", e.line, key, err);
+            } else if (e.append && uf.spec.capabilities_set) {
+                uf.spec.capabilities.inheritable |= parsed.inheritable;
+                uf.spec.capabilities.ambient |= parsed.ambient;
+                uf.spec.capabilities.blocked |= parsed.blocked;
+            } else {
+                uf.spec.capabilities = parsed;
+                uf.spec.capabilities_set = true;
+            }
+        } else if (key == "securebits") {
+            unsigned long parsed = 0;
+            std::string err;
+
+            if (!parse_securebits(scalar_value(val), parsed, err)) {
+                add_diag(uf, Severity::Error, "FARO.E.UNIT.CAPS", e.line, key, err);
+            } else if (e.append) {
+                uf.spec.securebits |= parsed;
+            } else {
+                uf.spec.securebits = parsed;
+            }
         } else if (key == "socket-listen" || key == "socket-permissions" ||
                    key == "socket-uid" || key == "socket-gid") {
             add_diag(uf, Severity::Warning, "FARO.W.UNIT.UNSUPPORTED", e.line, key,

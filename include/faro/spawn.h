@@ -8,6 +8,7 @@
 extern "C" {
 #endif
 
+#include <stdint.h>
 #include <sys/resource.h>
 #include <sys/types.h>
 
@@ -30,6 +31,11 @@ struct faro_spawn_spec {
     int log_uid;               /* -1 = unchanged */
     int log_gid;               /* -1 = unchanged */
     int no_new_privs;          /* 1 = set PR_SET_NO_NEW_PRIVS */
+    int capabilities_set;      /* 1 = apply the three IAB vectors below */
+    uint64_t cap_inheritable;
+    uint64_t cap_ambient;
+    uint64_t cap_blocked;
+    unsigned long securebits;  /* 0 = leave unchanged */
     int oom_score_adj;         /* 0 = leave unchanged */
     int ioprio_set;            /* 1 = call ioprio_set even for class none (0) */
     int ioprio_value;          /* raw ioprio value when ioprio_set is 1 */

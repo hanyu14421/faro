@@ -376,6 +376,11 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     sp.log_uid = spec.logfile_uid;
     sp.log_gid = spec.logfile_gid;
     sp.no_new_privs = spec.no_new_privs ? 1 : 0;
+    sp.capabilities_set = spec.capabilities_set ? 1 : 0;
+    sp.cap_inheritable = spec.capabilities.inheritable;
+    sp.cap_ambient = spec.capabilities.ambient;
+    sp.cap_blocked = spec.capabilities.blocked;
+    sp.securebits = spec.securebits;
     sp.oom_score_adj = spec.oom_score_adj;
     sp.ioprio_set = spec.ioprio_set ? 1 : 0;
     sp.ioprio_value = spec.ioprio_set

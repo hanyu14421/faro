@@ -155,6 +155,8 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `stop-command =` | supported for `scripted` with `faro-remain-after-exit = yes` (replaces signalling) |
 | `working-dir =` | supported |
 | `run-as =` | supported (user name/uid; group uses `faro-group`) |
+| `capabilities =`, `capabilities +=` | supported: Linux IAB text syntax (`^` ambient, `%`/bare inheritable, `!` blocked); applied after `run-as` and before exec |
+| `securebits =`, `securebits +=` | supported: `keep-caps`, `no-setuid-fixup`, `noroot`, each optionally `-locked`; applied after capabilities |
 | `env-file =` | supported, repeatable |
 | `depends-on =` | hard dependency: pulled in and waited for; a failed dependency fails the dependent |
 | `waits-for =` | pulled in and waited until its start finishes; failure does not block |
@@ -422,6 +424,7 @@ Stable codes, `faro-check` and the manager agree on them:
 | `FARO.E.UNIT.NICE` | error | `nice` outside -20..19 |
 | `FARO.E.UNIT.RLIMIT` | error | unknown rlimit resource, bad value, or soft > hard |
 | `FARO.E.UNIT.IOPRIO` | error | bad `ioprio` class or priority; `realtime` is not supported |
+| `FARO.E.UNIT.CAPS` | error | unknown capability in `capabilities`, or unknown flag in `securebits` |
 | `FARO.E.UNIT.NOTIFYACCESS` | error | `faro-notify-access` not `main` or `all` |
 | `FARO.W.UNIT.WATCHDOG` | warning | `faro-watchdog-sec` on a non-notify service |
 | `FARO.E.UNIT.KILLMODE` | error | unknown `faro-kill-mode` |

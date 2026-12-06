@@ -3,6 +3,7 @@
 #pragma once
 
 #include <string>
+#include <cstdint>
 #include <sys/resource.h>
 #include <utility>
 #include <vector>
@@ -100,6 +101,12 @@ struct RlimitSpec {
     rlim_t hard = 0;
 };
 
+struct CapabilityIab {
+    uint64_t inheritable = 0;
+    uint64_t ambient = 0;
+    uint64_t blocked = 0;
+};
+
 struct ServiceSpec {
     std::string name;
     std::string description;
@@ -178,6 +185,9 @@ struct ServiceSpec {
     bool no_new_privs = false;
     bool unmask_intr = false;
     int oom_score_adj = 0;
+    CapabilityIab capabilities;
+    bool capabilities_set = false;
+    unsigned long securebits = 0;
     int ioprio_class = 0;
     int ioprio_data = 0;
     bool ioprio_set = false;

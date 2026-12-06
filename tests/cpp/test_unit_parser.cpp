@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <unistd.h>
@@ -33,8 +34,8 @@ public:
     ~TempDir()
     {
         if (!path_.empty()) {
-            std::string command = "rm -rf -- '" + path_ + "'";
-            (void)std::system(command.c_str());
+            std::error_code ec;
+            std::filesystem::remove_all(path_, ec);
         }
     }
 
@@ -159,7 +160,7 @@ void test_invalid_extension_and_syntax()
 
 void test_missing_file_diagnostic()
 {
-    faro::UnitFile unit = faro::parse_unit_file("/tmp/faro-no-such-unit-should-exist.service");
+    faro::UnitFile unit = faro::parse_unit_file("/no/such/faro-test-unit.service");
     CHECK(!unit.ok());
     CHECK(!unit.diags.empty());
     CHECK(unit.diags[0].code == "FARO.E.UNIT.OPEN");

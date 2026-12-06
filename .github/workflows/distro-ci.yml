@@ -1,0 +1,201 @@
+name: distro-ci
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA to verify"
+        required: true
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distro-ci-${{ github.event.pull_request.number || inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  distro:
+    name: ${{ matrix.distro }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, image: ubuntu:24.04, arch: x86_64, runner: ubuntu-24.04 }
+          - { distro: ubuntu, image: ubuntu:24.04, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { distro: alpine, image: alpine:edge, arch: x86_64, runner: ubuntu-24.04 }
+          - { distro: alpine, image: alpine:edge, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { distro: chimera, image: chimeralinux/chimera:latest, arch: x86_64, runner: ubuntu-24.04 }
+          - { distro: chimera, image: chimeralinux/chimera:latest, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { distro: arch, image: archlinux:base-devel, arch: x86_64, keyring: archlinux, runner: ubuntu-24.04 }
+          - { distro: arch, image: menci/archlinuxarm:base-devel, arch: aarch64, keyring: archlinuxarm, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Record requested source
+        shell: bash
+        env:
+          REQUESTED_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            echo "requested_ref=$REQUESTED_REF"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "runner_arch=$(uname -m)"
+            uname -a
+          } | tee evidence/environment.txt
+
+      - name: Start target distribution container
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$ARCH"
+          if [[ "$ARCH" == x86_64 ]]; then
+            platform=linux/amd64
+          else
+            platform=linux/arm64
+          fi
+          container="faro-distro-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "DISTRO_CONTAINER=$container" >> "$GITHUB_ENV"
+          docker create --name "$container" --platform "$platform" \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            "$IMAGE" sh -c 'while :; do sleep 3600; done'
+          docker start "$container"
+
+      - name: Install distribution build dependencies
+        shell: bash
+        env:
+          DISTRO: ${{ matrix.distro }}
+          KEYRING: ${{ matrix.keyring }}
+        run: |
+          set -euo pipefail
+          docker exec -e DISTRO="$DISTRO" -e KEYRING="$KEYRING" \
+            "$DISTRO_CONTAINER" sh -euc '
+              case "$DISTRO" in
+                ubuntu)
+                  export DEBIAN_FRONTEND=noninteractive
+                  apt-get update
+                  apt-get install -y --no-install-recommends \
+                    gcc-13 g++-13 clang lld llvm meson ninja-build \
+                    pkg-config python3 ca-certificates
+                  ;;
+                alpine)
+                  apk update
+                  apk add build-base clang lld llvm meson ninja bash \
+                    coreutils linux-headers pkgconf
+                  ;;
+                chimera)
+                  apk update
+                  apk add base-devel llvm-clang llvm-clang-devel llvm-lld \
+                    llvm-runtimes-devel meson ninja bash pkgconf
+                  ;;
+                arch)
+                  sed -i "s/^#DisableSandbox/DisableSandbox/" /etc/pacman.conf
+                  pacman-key --init
+                  pacman-key --populate "$KEYRING"
+                  pacman -Syu --noconfirm --needed \
+                    gcc clang llvm lld meson ninja pkgconf
+                  ;;
+                *) echo "unsupported distro: $DISTRO" >&2; exit 2 ;;
+              esac
+              echo "Installed toolchain:"
+              meson --version
+              ninja --version
+              gcc --version 2>/dev/null || true
+              clang --version
+            ' 2>&1 | tee evidence/install.log
+
+      - name: Configure, compile, and test
+        shell: bash
+        env:
+          DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker exec -e DISTRO="$DISTRO" -e EXPECTED_ARCH="$ARCH" \
+            "$DISTRO_CONTAINER" sh -euc '
+              actual="$(uname -m)"
+              test "$actual" = "$EXPECTED_ARCH"
+              echo "target_arch=$actual"
+
+              run_config() {
+                compiler="$1"
+                buildtype="$2"
+                build_dir="bdir/$DISTRO-$EXPECTED_ARCH-$compiler-$buildtype"
+                echo "::group::$DISTRO / $EXPECTED_ARCH / $compiler / $buildtype"
+
+                if [ "$compiler" = gcc ]; then
+                  export CC=gcc CXX=g++
+                  unset AR RANLIB LDFLAGS
+                else
+                  export CC=clang CXX=clang++
+                  if command -v llvm-ar >/dev/null 2>&1; then
+                    export AR=llvm-ar RANLIB=llvm-ranlib
+                  fi
+                  if command -v ld.lld >/dev/null 2>&1; then
+                    export LDFLAGS=-fuse-ld=lld
+                  fi
+                fi
+
+                if [ "$buildtype" = release ]; then
+                  meson setup "$build_dir" --buildtype=release \
+                    -Doptimization=2 -Db_lto=true \
+                    -Dtests=true -Dc23=false -Dcpp23=false
+                else
+                  meson setup "$build_dir" --buildtype=debug \
+                    -Db_lto=false -Dtests=true -Dc23=false -Dcpp23=false
+                fi
+
+                meson compile -C "$build_dir" -j2
+                meson test -C "$build_dir" --print-errorlogs --num-processes 2
+                echo "::endgroup::"
+              }
+
+              case "$DISTRO" in
+                ubuntu)
+                  run_config gcc release
+                  run_config clang release
+                  ;;
+                chimera)
+                  run_config clang debug
+                  run_config clang release
+                  ;;
+                alpine|arch)
+                  run_config gcc debug
+                  run_config gcc release
+                  run_config clang debug
+                  run_config clang release
+                  ;;
+                *) echo "unsupported distro: $DISTRO" >&2; exit 2 ;;
+              esac
+            ' 2>&1 | tee "evidence/$DISTRO-$ARCH-build.log"
+
+      - name: Upload distribution evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: distro-${{ matrix.distro }}-${{ matrix.arch }}
+          path: evidence/
+          if-no-files-found: warn
+
+      - name: Remove target distribution container
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${DISTRO_CONTAINER:-}" ]]; then
+            docker rm -f "$DISTRO_CONTAINER" || true
+          fi

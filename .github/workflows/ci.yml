@@ -1,0 +1,382 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA to verify"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  build-test:
+    name: Ubuntu 24.04 / ${{ matrix.arch }} / ${{ matrix.compiler }} / ${{ matrix.c_mode }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04, compiler: GCC 13, cc: gcc-13, cxx: g++-13, c_mode: C18, c23: "false" }
+          - { arch: x86_64, runner: ubuntu-24.04, compiler: GCC 13, cc: gcc-13, cxx: g++-13, c_mode: C23, c23: "true" }
+          - { arch: x86_64, runner: ubuntu-24.04, compiler: Clang 18, cc: clang, cxx: clang++, c_mode: C18, c23: "false" }
+          - { arch: x86_64, runner: ubuntu-24.04, compiler: Clang 18, cc: clang, cxx: clang++, c_mode: C23, c23: "true" }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: GCC 13, cc: gcc-13, cxx: g++-13, c_mode: C18, c23: "false" }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: GCC 13, cc: gcc-13, cxx: g++-13, c_mode: C23, c23: "true" }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: Clang 18, cc: clang, cxx: clang++, c_mode: C18, c23: "false" }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, compiler: Clang 18, cc: clang, cxx: clang++, c_mode: C23, c23: "true" }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-13 g++-13 clang meson ninja-build pkg-config python3
+
+      - name: Verify architecture and record environment
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+          C_MODE: ${{ matrix.c_mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "architecture=$EXPECTED_ARCH"
+            echo "C mode=$C_MODE"
+            cat /etc/os-release
+            "$CC" --version
+            "$CXX" --version
+            meson --version
+            ninja --version
+          } | tee evidence/environment.txt
+
+      - name: Configure
+        shell: bash
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+          C23: ${{ matrix.c23 }}
+        run: |
+          set -euo pipefail
+          meson setup build --buildtype=debug -Dtests=true \
+            -Dc23="$C23" -Dcpp23=false \
+            2>&1 | tee evidence/configure.log
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          meson compile -C build -j"$(nproc)" \
+            2>&1 | tee evidence/build.log
+
+      - name: Verify C core has no C++ runtime dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r -d '' object; do
+            found=1
+            if nm -u "$object" | grep -E '(_Z|__cxa)'; then
+              echo "C++ runtime symbol found in C object: $object" >&2
+              exit 1
+            fi
+          done < <(find build/libfaro_core.a.p -type f -name '*.c.o' -print0)
+          test "$found" -eq 1
+
+      - name: Run complete test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          meson test -C build --print-errorlogs --num-processes "$(nproc)" \
+            2>&1 | tee evidence/test.log
+
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ubuntu-${{ matrix.arch }}-${{ matrix.compiler == 'GCC 13' && 'gcc13' || 'clang18' }}-${{ matrix.c_mode }}
+          path: |
+            evidence/
+            build/meson-logs/
+          if-no-files-found: warn
+
+  sanitizer:
+    name: ${{ matrix.sanitizer }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { sanitizer: address, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: undefined, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: leak, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: thread, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: memory, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: address, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { sanitizer: undefined, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { sanitizer: leak, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { sanitizer: thread, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { sanitizer: memory, arch: aarch64, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Install Clang sanitizer toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm lld meson ninja-build pkg-config
+
+      - name: Verify target and record environment
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "sanitizer=$SANITIZER"
+            uname -a
+            cat /etc/os-release
+            clang --version
+            meson --version
+          } | tee evidence/environment.txt
+
+      - name: Configure sanitizer build
+        shell: bash
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          set -euo pipefail
+          export CC=clang CXX=clang++
+          export AR=llvm-ar RANLIB=llvm-ranlib
+          if [[ "$SANITIZER" == memory ]]; then
+            export CFLAGS="-fsanitize-memory-track-origins=2 -fno-omit-frame-pointer"
+            export CXXFLAGS="-fsanitize-memory-track-origins=2 -fno-omit-frame-pointer"
+            meson setup build --buildtype=debug -Doptimization=1 \
+              -Dtests=true -Dc23=false -Dcpp23=false \
+              -Db_sanitize=memory -Db_pie=true \
+              2>&1 | tee evidence/configure.log
+          else
+            meson setup build --buildtype=debug \
+              -Dtests=true -Dc23=false -Dcpp23=false \
+              -Db_sanitize="$SANITIZER" \
+              2>&1 | tee evidence/configure.log
+          fi
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          meson compile -C build -j"$(nproc)" \
+            2>&1 | tee evidence/build.log
+
+      - name: Run complete test suite
+        shell: bash
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          set -euo pipefail
+          case "$SANITIZER" in
+            address)
+              export ASAN_OPTIONS="detect_leaks=1:strict_string_checks=1"
+              ;;
+            undefined)
+              export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
+              ;;
+            leak)
+              export LSAN_OPTIONS="exitcode=23:report_objects=1"
+              ;;
+            thread)
+              export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1"
+              ;;
+            memory)
+              export MSAN_OPTIONS="halt_on_error=1:print_stats=1"
+              ;;
+            *) echo "unsupported sanitizer: $SANITIZER" >&2; exit 2 ;;
+          esac
+          meson test -C build --print-errorlogs --num-processes 1 \
+            2>&1 | tee evidence/test.log
+
+      - name: Upload sanitizer evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sanitizer-${{ matrix.sanitizer }}-${{ matrix.arch }}
+          path: |
+            evidence/
+            build/meson-logs/
+          if-no-files-found: warn
+
+  gcc-analyzer:
+    name: GCC -fanalyzer / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Install GCC analysis toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-13 g++-13 meson ninja-build pkg-config
+
+      - name: Configure and build with GCC analyzer
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          CC: gcc-13
+          CXX: g++-13
+          CFLAGS: -fanalyzer
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            uname -a
+            cat /etc/os-release
+            gcc-13 --version
+            meson --version
+          } | tee evidence/environment.txt
+          meson setup build --buildtype=debug -Dtests=true \
+            -Dc23=false -Dcpp23=false \
+            2>&1 | tee evidence/configure.log
+          meson compile -C build -j"$(nproc)" \
+            2>&1 | tee evidence/build.log
+          meson test -C build --print-errorlogs --num-processes 1 \
+            2>&1 | tee evidence/test.log
+
+      - name: Upload GCC analyzer evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gcc-analyzer-${{ matrix.arch }}
+          path: |
+            evidence/
+            build/meson-logs/
+          if-no-files-found: warn
+
+  clang-analysis:
+    name: Clang Static Analyzer and clang-tidy / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Install Clang analysis tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang clang-tools clang-tidy lld llvm \
+            meson ninja-build pkg-config python3
+
+      - name: Configure Clang analysis build
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          CC: clang
+          CXX: clang++
+          AR: llvm-ar
+          RANLIB: llvm-ranlib
+          LDFLAGS: -fuse-ld=lld
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            uname -a
+            cat /etc/os-release
+            clang --version
+            clang-tidy --version
+            meson --version
+          } | tee evidence/environment.txt
+          meson setup build --buildtype=debug -Dtests=true \
+            -Dc23=false -Dcpp23=false \
+            2>&1 | tee evidence/configure.log
+
+      - name: Run Clang Static Analyzer
+        shell: bash
+        run: |
+          set -euo pipefail
+          scan-build --status-bugs --keep-going -o evidence/scan-build \
+            meson compile -C build -j"$(nproc)" \
+            2>&1 | tee evidence/scan-build.log
+
+      - name: Run clang-tidy
+        shell: bash
+        run: |
+          set -euo pipefail
+          run-clang-tidy -p build -j 2 \
+            -checks='-*,bugprone-*,performance-*,portability-*' \
+            2>&1 | tee evidence/clang-tidy.log
+
+      - name: Run complete test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          meson test -C build --print-errorlogs --num-processes 1 \
+            2>&1 | tee evidence/test.log
+
+      - name: Upload Clang analysis evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: clang-analysis-${{ matrix.arch }}
+          path: |
+            evidence/
+            build/meson-logs/
+          if-no-files-found: warn

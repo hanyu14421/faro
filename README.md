@@ -177,6 +177,7 @@ docs/              specification and compatibility notes
 - [`docs/DINIT-BOOT-REFERENCE.md`](docs/DINIT-BOOT-REFERENCE.md) — bare-metal dinit PID 1 reference
 - [`docs/PROVENANCE.md`](docs/PROVENANCE.md) — where the ideas come from
 - [`docs/STYLE.md`](docs/STYLE.md) — code style and build rules
+- [`tests/README.md`](tests/README.md) — test suite layout and coverage
 - [`README.zh-CN.md`](README.zh-CN.md) — Chinese entry point
 
 ## Licence

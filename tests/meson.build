@@ -29,3 +29,11 @@ test_timer_calendar = executable(
   install: false,
 )
 test('timer-calendar', test_timer_calendar)
+
+test_event_loop = executable(
+  'test-event-loop',
+  ['c/test_event_loop.c', '../src/event/loop.c', '../src/event/reap.c'],
+  include_directories: include_directories('../include'),
+  install: false,
+)
+test('event-loop', test_event_loop)

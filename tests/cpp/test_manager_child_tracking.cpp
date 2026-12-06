@@ -219,12 +219,69 @@ int test_removed_live_service_is_not_replaced_by_same_name_target()
     return 0;
 }
 
+
+int test_restart_waits_for_old_child_before_new_instance()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service", kSleeper));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+
+    int index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    pid_t old_pid = manager.units()[static_cast<size_t>(index)].svc.pid;
+    uint64_t unit_id = manager.units()[static_cast<size_t>(index)].id;
+    CHECK(old_pid > 1);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STARTED);
+
+    CHECK(manager.restart_service("worker.service", err) == 0);
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    const faro::Unit &stopping = manager.units()[static_cast<size_t>(index)];
+    CHECK(stopping.id == unit_id);
+    CHECK(stopping.svc.target == FARO_STOPPED);
+    CHECK(stopping.svc.state == FARO_STOPPING);
+    CHECK(stopping.svc.pid == old_pid);
+
+    int old_status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(old_pid, &old_status, 0);
+    } while (waited < 0 && errno == EINTR);
+    CHECK(waited == old_pid);
+    manager.handle_child(old_pid, old_status);
+
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    const faro::Unit &restarted = manager.units()[static_cast<size_t>(index)];
+    CHECK(restarted.id == unit_id);
+    CHECK(restarted.svc.state == FARO_STARTED);
+    CHECK(restarted.svc.target == FARO_STARTED);
+    CHECK(restarted.svc.pid > 1);
+    CHECK(restarted.svc.pid != old_pid || restarted.svc.state == FARO_STARTED);
+
+    ChildGuard new_child{restarted.svc.pid, false};
+    CHECK(new_child.terminate_and_reap(SIGTERM, old_status));
+    manager.handle_child(new_child.pid, old_status);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.pid == 0);
+    return 0;
+}
+
 }  // namespace
 
 int main()
 {
     if (test_live_child_survives_index_reordering() != 0 ||
-        test_removed_live_service_is_not_replaced_by_same_name_target() != 0) {
+        test_removed_live_service_is_not_replaced_by_same_name_target() != 0 ||
+        test_restart_waits_for_old_child_before_new_instance() != 0) {
         return 1;
     }
     std::puts("manager child tracking tests: PASS");

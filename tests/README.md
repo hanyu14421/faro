@@ -15,7 +15,7 @@ Tests are split by the production language boundary:
 - `tests/cpp/`: C++17 tests for the unit model, parsers and manager-side
   helpers. They use the production implementation through `faro_core`.
 
-The initial batch covers:
+Current coverage:
 
 | target | current coverage |
 |---|---|
@@ -23,13 +23,14 @@ The initial batch covers:
 | `unit-parser` | flat syntax, command append (`+=`), dependency suffix normalization, restart/notify fields, mount failure-policy precedence and parser diagnostics |
 | `json` | string escaping/round-trip, scalar values, whitespace and malformed objects |
 | `timer-calendar` | supported aliases/expressions, invalid ranges and strictly-future next occurrence |
+| `event-loop` | fd readiness dispatch, one-shot timer ordering/cancellation/capacity, deferred-work FIFO/budget/capacity and nonblocking child reaping |
 
-This is the first layer, not the complete verification suite. Follow-up work
-should add deterministic tests for the event loop and spawn boundary, then
-black-box tests for the manager/control protocol, dependency scheduling,
-reload, notify/socket activation, mount/fstab/swap failure handling and
-recovery. Privileged early-boot and mount behaviour belongs in isolated QEMU
-scenarios rather than ordinary unprivileged unit tests.
+This remains an early verification layer, not the complete suite. Next add
+spawn-boundary tests with real child processes, then black-box tests for the
+manager/control protocol, dependency scheduling, reload, notify/socket
+activation, mount/fstab/swap failure handling and recovery. Privileged
+early-boot and mount behaviour belongs in isolated QEMU scenarios rather than
+ordinary unprivileged unit tests.
 
 Tests should lock down documented semantics and safety invariants. Do not turn
 temporary implementation details into permanent compatibility promises.

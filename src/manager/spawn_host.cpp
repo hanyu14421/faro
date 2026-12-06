@@ -578,7 +578,15 @@ void Manager::handle_bg_poll(uint64_t unit_id)
         return;
     }
     bool want_restart = detail::restart_wanted(u.file.spec, false, 0);
+    if (u.restart_hold) {
+        release_stopped(idx, 0);
+        return;
+    }
     if (want_restart && restart_allowed(idx)) {
+        if (!u.file.spec.smooth_recovery) {
+            hold_restart_subtree(idx);
+            stop_dependents_for_restart(idx);
+        }
         u.restart_count++;
         u.svc.target = FARO_STARTED;
         arm_restart(idx);
@@ -635,6 +643,11 @@ int Manager::start_unit(int idx)
     Unit &u = units_[idx];
 
     u.completed_one_shot = false;
+    u.failure_propagated = false;
+    u.stop_propagated = false;
+    u.restart_pending = false;
+    u.keep_failed_after_stop = false;
+    u.restart_hold = false;
     if (u.file.kind == UnitKind::Target) {
         u.svc.target = FARO_STARTED;
         u.svc.failed = 0;
@@ -763,37 +776,53 @@ void Manager::chain_after_exit(int idx)
 void Manager::finalize_scripted(int idx)
 {
     Unit &u = units_[idx];
+    bool failed = detail::exit_is_failure(u.file.spec, u.main_status);
+    bool retry = detail::restart_wanted(u.file.spec, failed, u.main_status);
 
     u.stage = Stage::None;
     cancel_start_timer(idx);
     u.svc.last_status = u.main_status;
-    if (!detail::exit_is_failure(u.file.spec, u.main_status)) {
-        u.svc.failed = 0;
-        if (u.file.spec.remain_after_exit) {
-            u.svc.state = FARO_STARTED;
-            u.svc.target = FARO_STARTED;
-        } else {
-            u.completed_one_shot = (u.svc.target == FARO_STARTED);
-            u.svc.state = FARO_STOPPED;
-            chain_after_exit(idx);
-            u.svc.target = FARO_STOPPED;
-            release_dependencies(idx);
-            if (u.completed_one_shot) {
-                /* Let a waiter blocked only on this one-shot continue. */
-                advance();
-            }
-        }
+    u.svc.state = FARO_STOPPED;
+    u.svc.failed = failed ? 1 : 0;
+
+    if (!failed && u.file.spec.remain_after_exit) {
+        u.svc.state = FARO_STARTED;
+        u.svc.target = FARO_STARTED;
         return;
     }
-    u.svc.state = FARO_STOPPED;
-    if (!detail::exit_is_failure(u.file.spec, u.main_status)) {
-        u.svc.failed = 0;
-    } else {
-        u.svc.failed = 1;
-        u.svc.target = FARO_STOPPED;
+    if (u.svc.target == FARO_STARTED && retry && restart_allowed(idx)) {
+        if (!u.file.spec.smooth_recovery) {
+            hold_restart_subtree(idx);
+            stop_dependents_for_restart(idx);
+        }
+        u.restart_count++;
+        u.svc.target = FARO_STARTED;
+        note("INFO", "unit " + std::string(u.svc.name) + ": restarting scripted unit");
+        arm_restart(idx);
+        return;
+    }
+    if (u.svc.target == FARO_STARTED && retry) {
+        note("ERR", "unit " + std::string(u.svc.name) + ": restart limit reached");
+    }
+    if (failed) {
         note("ERR", "unit " + std::string(u.svc.name) + ": script exited with status " +
                         std::to_string(u.main_status));
+        if (u.file.spec.always_chain && u.svc.target == FARO_STARTED) {
+            chain_after_exit(idx);
+        }
+        u.svc.target = FARO_STOPPED;
         release_dependencies(idx);
+        return;
+    }
+    u.completed_one_shot = (u.svc.target == FARO_STARTED);
+    if (u.completed_one_shot) {
+        chain_after_exit(idx);
+    }
+    u.svc.target = FARO_STOPPED;
+    release_dependencies(idx);
+    if (u.completed_one_shot) {
+        /* Let a waiter blocked only on this one-shot continue. */
+        advance();
     }
 }
 
@@ -820,25 +849,27 @@ bool Manager::restart_allowed(int idx)
     return static_cast<int>(u.start_times.size()) < burst;
 }
 
-void Manager::fail_start(int idx, const std::string &why)
+void Manager::fail_start(int idx, const std::string &why, bool allow_restart)
 {
     Unit &u = units_[idx];
 
     bool wanted = u.svc.target == FARO_STARTED;
-    bool retry = u.file.spec.restart == RestartPolicy::Always ||
-                 u.file.spec.restart == RestartPolicy::OnFailure ||
-                 u.file.spec.restart == RestartPolicy::OnAbnormal;
+    bool retry = allow_restart &&
+                 (u.file.spec.restart == RestartPolicy::Always ||
+                  u.file.spec.restart == RestartPolicy::OnFailure ||
+                  u.file.spec.restart == RestartPolicy::OnAbnormal);
+    bool running = u.main_pid > 0 || u.svc.pid > 0 || u.aux_pid > 0;
 
-    u.svc.state = FARO_STOPPED;
     u.svc.failed = 1;
     u.svc.last_status = 1;
+    u.failure_propagated = false;
     u.stage = Stage::None;
     cancel_bg_poll(idx);
     cancel_restart_timer(idx);
-    cancel_stop_timer(idx);
     cancel_start_timer(idx);
+    cancel_stop_timer(idx);
     close_notify(idx);
-        close_ready(idx);
+    close_ready(idx);
     note("ERR", "unit " + std::string(u.svc.name) + " failed to start: " + why);
     if (boot_failure_.empty()) {
         if (u.file.kind == UnitKind::Mount && mount_is_emergency(u.file.mount)) {
@@ -847,7 +878,39 @@ void Manager::fail_start(int idx, const std::string &why)
             boot_failure_ = "local-fs.target failed: " + why;
         }
     }
+
+    if (running) {
+        /* The main process is still alive (for example ExecStartPost failed,
+         * or readiness was withdrawn).  Stop it before deciding the final
+         * state; otherwise a restart would race with the old process. */
+        if (wanted && retry && restart_allowed(idx)) {
+            if (!u.file.spec.smooth_recovery) {
+                hold_restart_subtree(idx);
+                stop_dependents_for_restart(idx);
+            }
+            u.restart_count++;
+            u.restart_after_stop = true;
+            u.svc.target = FARO_STOPPED;
+            note("INFO", "unit " + std::string(u.svc.name) +
+                             ": restarting after failed start");
+        } else {
+            if (wanted && retry) {
+                note("ERR", "unit " + std::string(u.svc.name) +
+                                 ": restart limit reached");
+            }
+            u.keep_failed_after_stop = true;
+            u.svc.target = FARO_STOPPED;
+        }
+        stop_unit(idx);
+        return;
+    }
+
+    u.svc.state = FARO_STOPPED;
     if (wanted && retry && restart_allowed(idx)) {
+        if (!u.file.spec.smooth_recovery) {
+            hold_restart_subtree(idx);
+            stop_dependents_for_restart(idx);
+        }
         u.restart_count++;
         u.svc.target = FARO_STARTED;
         arm_restart(idx);
@@ -871,6 +934,7 @@ void Manager::cancel_restart_timer(int idx)
 
     delete tag;
     u.restart_timer = -1;
+    u.restart_pending = false;
 }
 
 void Manager::cancel_stop_timer(int idx)
@@ -896,6 +960,8 @@ void Manager::arm_restart(int idx)
     u.restart_timer = faro_loop_add_timer(loop_, faro_now_ns() + delay_ns, detail::restart_timer_cb, tag);
     if (u.restart_timer < 0) {
         delete tag;
+    } else {
+        u.restart_pending = true;
     }
 }
 
@@ -938,6 +1004,7 @@ void Manager::handle_restart_timer(int idx)
     u.restart_timer = -1;
     if (shutting_down_ || u.svc.target != FARO_STARTED ||
         (u.svc.state != FARO_STOPPED && !(u.smooth_restarting && u.svc.state == FARO_STARTING))) {
+        u.restart_pending = false;
         return;
     }
     (void)start_unit(idx);
@@ -1070,6 +1137,10 @@ void Manager::release_stopped(int idx, int status)
 {
     Unit &u = units_[idx];
 
+    bool keep_failed = u.keep_failed_after_stop;
+
+    u.keep_failed_after_stop = false;
+    u.restart_hold = false;
     u.stage = Stage::None;
     cancel_start_timer(idx);
     u.stop_deadline_ns = 0;
@@ -1077,8 +1148,8 @@ void Manager::release_stopped(int idx, int status)
     close_notify(idx);
         close_ready(idx);
     u.svc.state = FARO_STOPPED;
-    u.svc.failed = 0;
-    u.svc.last_status = status;
+    u.svc.failed = keep_failed ? 1 : 0;
+    u.svc.last_status = keep_failed ? 1 : status;
     u.svc.pid = 0;
     cancel_bg_poll(idx);
     u.main_pid = 0;
@@ -1129,6 +1200,173 @@ bool Manager::has_active_dependent(int idx) const
         }
     }
     return false;
+}
+
+/* dinit depends-on is bidirectional at runtime: stopping the dependency
+ * stops the dependent.  depends-ms is intentionally different and does not
+ * propagate a later stop.  The queue lives in the stop path itself; each
+ * dependent marks itself so a cycle cannot recurse forever. */
+void Manager::propagate_hard_stop(int idx)
+{
+    if (shutting_down_) {
+        return;
+    }
+    for (size_t j = 0; j < units_.size(); j++) {
+        if (static_cast<int>(j) == idx) {
+            continue;
+        }
+        Unit &other = units_[j];
+
+        if (std::find(other.reqs.begin(), other.reqs.end(), idx) == other.reqs.end()) {
+            continue;
+        }
+        if (other.svc.state == FARO_STOPPED) {
+            if (other.svc.target == FARO_STARTED && other.restart_hold) {
+                continue;
+            }
+            if (other.svc.target == FARO_STARTED) {
+                other.svc.target = FARO_STOPPED;
+                other.auto_pulled = false;
+                note("INFO", "unit " + std::string(other.svc.name) +
+                                 ": dependency " + std::string(units_[idx].svc.name) +
+                                 " stopped, cancelling activation");
+            }
+            continue;
+        }
+        if (other.svc.state == FARO_STOPPING && other.svc.target == FARO_STOPPED) {
+            continue;
+        }
+        note("INFO", "unit " + std::string(other.svc.name) + ": stopping because dependency " +
+                         std::string(units_[idx].svc.name) +
+                         (other.restart_hold ? " is restarting" : " stopped"));
+        other.svc.target = other.restart_hold ? FARO_STARTED : FARO_STOPPED;
+        stop_unit(static_cast<int>(j));
+        if (other.restart_hold) {
+            other.svc.target = FARO_STARTED;
+        }
+    }
+}
+
+/* A non-smooth restart is a real stop from the graph's point of view.
+ * Mark the hard dependent subtree first so the stop cascade knows those
+ * units want to come back after the restarted dependency is ready. */
+void Manager::hold_restart_subtree(int idx)
+{
+    std::vector<int> queue{idx};
+    std::vector<bool> seen(units_.size(), false);
+
+    if (idx >= 0 && idx < static_cast<int>(units_.size())) {
+        seen[static_cast<size_t>(idx)] = true;
+    }
+    for (size_t p = 0; p < queue.size(); p++) {
+        int parent = queue[p];
+
+        for (size_t j = 0; j < units_.size(); j++) {
+            if (static_cast<int>(j) == parent || seen[j]) {
+                continue;
+            }
+            Unit &other = units_[j];
+
+            if (std::find(other.reqs.begin(), other.reqs.end(), parent) ==
+                other.reqs.end()) {
+                continue;
+            }
+            seen[j] = true;
+            if (other.svc.state != FARO_STOPPED || other.svc.target == FARO_STARTED) {
+                other.restart_hold = true;
+            }
+            queue.push_back(static_cast<int>(j));
+        }
+    }
+}
+
+void Manager::stop_dependents_for_restart(int idx)
+{
+    for (size_t j = 0; j < units_.size(); j++) {
+        if (static_cast<int>(j) == idx) {
+            continue;
+        }
+        Unit &other = units_[j];
+
+        if (std::find(other.reqs.begin(), other.reqs.end(), idx) == other.reqs.end()) {
+            continue;
+        }
+        if (other.svc.state == FARO_STOPPED) {
+            continue;
+        }
+        other.svc.target = FARO_STARTED;
+        stop_unit(static_cast<int>(j));
+        /* stop_unit normally records the requested direction as STOPPED.
+         * This stop is temporary; the unit must reactivate after its
+         * dependency finishes restarting. */
+        if (other.restart_hold) {
+            other.svc.target = FARO_STARTED;
+        }
+    }
+}
+
+/* A final failed dependency fails its hard dependents, whether they are
+ * already running or merely waiting to start.  This runs from advance()
+ * rather than from each failure site so mounts, swaps, sockets and services
+ * share one propagation rule.  A retrying dependency is not final yet. */
+void Manager::sweep_failures()
+{
+    if (shutting_down_) {
+        return;
+    }
+    bool changed = true;
+    int rounds = 0;
+
+    while (changed && rounds++ <= static_cast<int>(units_.size())) {
+        changed = false;
+        for (size_t i = 0; i < units_.size(); i++) {
+            Unit &u = units_[i];
+
+            if (!u.svc.failed || u.svc.state != FARO_STOPPED ||
+                u.svc.target != FARO_STOPPED || u.restart_pending ||
+                u.failure_propagated) {
+                continue;
+            }
+            u.failure_propagated = true;
+            changed = true;
+            for (size_t j = 0; j < units_.size(); j++) {
+                if (j == i) {
+                    continue;
+                }
+                Unit &other = units_[j];
+                bool hard = std::find(other.reqs.begin(), other.reqs.end(),
+                                      static_cast<int>(i)) != other.reqs.end() ||
+                            std::find(other.milestones.begin(), other.milestones.end(),
+                                      static_cast<int>(i)) != other.milestones.end();
+
+                if (!hard) {
+                    continue;
+                }
+                if (other.svc.failed && other.svc.state == FARO_STOPPED &&
+                    other.svc.target == FARO_STOPPED) {
+                    continue;
+                }
+                if (!other.svc.failed) {
+                    note("ERR", "unit " + std::string(other.svc.name) +
+                                     ": required dependency " +
+                                     std::string(u.svc.name) + " failed");
+                }
+                other.svc.failed = 1;
+                other.svc.last_status = 1;
+                other.failure_propagated = false;
+                other.svc.target = FARO_STOPPED;
+                if (other.svc.state == FARO_STOPPED) {
+                    other.keep_failed_after_stop = false;
+                    continue;
+                }
+                if (other.svc.state == FARO_STOPPING && other.keep_failed_after_stop) {
+                    continue;
+                }
+                other.keep_failed_after_stop = true;
+                stop_unit(static_cast<int>(j));
+            }
+        }
+    }
 }
 
 /* Drop units that were activated solely for this unit.  A dependency stays
@@ -1194,10 +1432,19 @@ void Manager::stop_unit(int idx)
 {
     Unit &u = units_[idx];
 
+    if (!u.stop_propagated) {
+        u.stop_propagated = true;
+        if (!u.restart_after_stop && !u.keep_failed_after_stop) {
+            propagate_hard_stop(idx);
+        }
+    }
     if (u.file.kind == UnitKind::Target) {
+        bool keep_failed = u.keep_failed_after_stop;
+
+        u.keep_failed_after_stop = false;
         u.svc.target = FARO_STOPPED;
         u.svc.state = FARO_STOPPED;
-        u.svc.failed = 0;
+        u.svc.failed = keep_failed ? 1 : 0;
         u.stage = Stage::None;
         /* A stopped triggered target must wait for a new trigger.  Clearing
          * the latch here covers explicit stop, release and dependency
@@ -1395,16 +1642,29 @@ void Manager::handle_child(pid_t pid, int status)
         stop_post(idx);
         return;
     }
+    if (u.restart_hold && stage == Stage::Main) {
+        /* A temporary stop caused by a hard dependency restart.  This is not
+         * a failure and it must not invoke this unit's own restart policy. */
+        u.main_status = status;
+        close_notify(idx);
+        close_ready(idx);
+        release_stopped(idx, status);
+        return;
+    }
 
     if (u.file.spec.type == SvcType::BgProcess && stage == Stage::Main) {
         finalize_bgprocess(idx, status);
         return;
     }
-    if (u.file.spec.type == SvcType::Notify && stage == Stage::Main &&
-        u.svc.state == FARO_STARTING) {
+    if (stage == Stage::Main && u.svc.state == FARO_STARTING &&
+        u.file.spec.type != SvcType::BgProcess &&
+        (u.file.spec.type == SvcType::Notify || u.file.spec.ready_pipe_fd >= 0 ||
+         !u.file.spec.ready_pipe_var.empty())) {
+        /* A process that was required to report readiness and exits first
+         * has failed the start even when its exit status is zero. */
         close_notify(idx);
         close_ready(idx);
-        fail_start(idx, "main exited before READY=1");
+        fail_start(idx, "main exited before readiness");
         return;
     }
     if (stage == Stage::Main) {
@@ -1429,9 +1689,7 @@ void Manager::handle_child(pid_t pid, int status)
             return;
         }
         if (!ok) {
-            note("ERR", "unit " + std::string(u.svc.name) + ": ExecStartPost failed");
-            u.svc.failed = 1;
-            stop_unit(idx);
+            fail_start(idx, "ExecStartPost failed");
             return;
         }
         cancel_start_timer(idx);
@@ -1477,6 +1735,10 @@ void Manager::handle_child(pid_t pid, int status)
     }
 
     if (u.svc.target == FARO_STARTED && want_restart && restart_allowed(idx)) {
+        if (!u.file.spec.smooth_recovery) {
+            hold_restart_subtree(idx);
+            stop_dependents_for_restart(idx);
+        }
         u.restart_count++;
         u.svc.target = FARO_STARTED;
         arm_restart(idx);

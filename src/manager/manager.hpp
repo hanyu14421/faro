@@ -66,6 +66,11 @@ struct Unit {
     int restart_count = 0;
     std::vector<uint64_t> start_times;
     bool restart_after_stop = false;
+    bool restart_pending = false;      // a restart timer is armed and final failure is not decided
+    bool failure_propagated = false;   // failed dependents have already been notified
+    bool stop_propagated = false;      // dependents have already been stopped
+    bool keep_failed_after_stop = false;  // failed=1 must survive the stop path
+    bool restart_hold = false;          // stopped only because a hard dependency is restarting
     bool triggered = false;
     bool auto_pulled = false;  // activated only because another unit depends on it
     bool gate_wants = false;   // do not pull wants until reqs/milestones are STARTED
@@ -200,7 +205,11 @@ private:
     void chain_after_exit(int idx);
     void stop_unit(int idx);
     void stop_post(int idx);
-    void fail_start(int idx, const std::string &why);
+    void fail_start(int idx, const std::string &why, bool allow_restart = true);
+    void propagate_hard_stop(int idx);
+    void hold_restart_subtree(int idx);
+    void stop_dependents_for_restart(int idx);
+    void sweep_failures();
     void arm_restart(int idx);
     bool restart_allowed(int idx);
     void cancel_restart_timer(int idx);

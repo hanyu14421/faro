@@ -587,19 +587,6 @@ int Manager::stop(const std::string &name, std::string &err)
         err = "unit not found: " + name;
         return -1;
     }
-    for (size_t i = 0; i < units_.size(); i++) {
-        if (i == static_cast<size_t>(idx)) {
-            continue;
-        }
-        Unit &other = units_[i];
-
-        if (!other.reqs.empty() &&
-            std::find(other.reqs.begin(), other.reqs.end(), idx) != other.reqs.end() &&
-            other.svc.state != FARO_STOPPED) {
-            other.svc.target = FARO_STOPPED;
-            stop_unit(static_cast<int>(i));
-        }
-    }
     stop_unit(idx);
     if (units_[idx].svc.state == FARO_STARTED && units_[idx].svc.failed != 0) {
         err = std::string(units_[idx].svc.name) + " is still active after stop";
@@ -676,6 +663,10 @@ int Manager::restart_service(const std::string &name, std::string &err)
     }
     units_[idx].restart_after_stop = true;
     units_[idx].auto_pulled = false;
+    if (!units_[idx].file.spec.smooth_recovery) {
+        hold_restart_subtree(idx);
+        stop_dependents_for_restart(idx);
+    }
     /* dinit prepared-by: restarting the dependent also restarts its
      * preparation service.  Stopping it here makes the activation pass that
      * follows restart it before the dependent comes back. */
@@ -917,7 +908,9 @@ void Manager::advance()
                     continue;
                 }
                 if (d.svc.state != FARO_STARTED) {
-                    if (d.svc.failed != 0) {
+                    if (d.svc.failed != 0 && d.restart_pending) {
+                        blocked = true;
+                    } else if (d.svc.failed != 0) {
                         broken = true;
                     } else {
                         if (d.svc.target != FARO_STARTED) {
@@ -951,7 +944,8 @@ void Manager::advance()
                     }
                     changed = true;
                 }
-                if (d.svc.state != FARO_STARTED && d.svc.failed == 0) {
+                if (d.svc.state != FARO_STARTED &&
+                    (d.svc.failed == 0 || d.restart_pending)) {
                     blocked = true;
                 }
             }
@@ -963,7 +957,9 @@ void Manager::advance()
                     continue;
                 }
                 if (d.svc.state != FARO_STARTED) {
-                    if (d.svc.failed != 0) {
+                    if (d.svc.failed != 0 && d.restart_pending) {
+                        blocked = true;
+                    } else if (d.svc.failed != 0) {
                         broken = true;
                     } else {
                         if (d.svc.state == FARO_STOPPED) {
@@ -989,7 +985,7 @@ void Manager::advance()
                 }
             }
             if (broken) {
-                fail_start(static_cast<int>(i), "required dependency failed");
+                fail_start(static_cast<int>(i), "required dependency failed", false);
                 changed = true;
                 continue;
             }
@@ -1004,6 +1000,7 @@ void Manager::advance()
             break;
         }
     }
+    sweep_failures();
     advance_sockets();
     advance_timers();
     publish_events();

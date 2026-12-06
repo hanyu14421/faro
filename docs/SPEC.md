@@ -67,18 +67,21 @@ still signals the real service.
 Three relationship kinds, all names normalised by dropping `.service`:
 
 - `depends-on` — hard. If a required unit cannot start, the dependent fails;
-  stopping the dependency also stops the dependent.
-- `waits-for` — pull in and wait until the dependency's start attempt finishes
+  stopping the dependency also stops the dependent, recursively. A dependency
+  whose own restart is still pending keeps the dependent blocked rather than
+  failed; only a final failure propagates.
+- `waits-for` — pull in and wait until the dependency's start attempt finishes.
   A scripted unit that has already completed successfully counts as a
   finished start; it is not pulled in again and does not keep the waiter
-  blocked.
-  (success or failure); failure does not fail the dependent.
+  blocked. A dependency that is retrying remains pending for the waiter; a
+  final failure releases the waiter without failing it.
 - `waits-for.d` / `depends-on.d` — expand every regular file or symlink in a
   directory into the corresponding `waits-for` / `depends-on` set, stripping a
   recognised suffix. This is the dinit package-suite convention used by
   Chimera for `boot.d` and package overlays.
 - `depends-ms` — milestone: the dependency must reach `STARTED`; failure fails
-  the dependent. A later stop does not propagate.
+  the dependent. A later stop does not propagate, and a non-smooth restart of
+  the dependency does not stop it.
 - `after` / `before` — ordering only, never activation: a unit waits while an
   ordered dependency is still activating, but an inactive unit is not pulled in.
 - `before` — the reverse ordering; it is resolved into `after` on the target at load time.
@@ -89,6 +92,12 @@ marked as dependency activations and released when their last active dependent
 stops; a unit started explicitly (or from `boot.d`) stays until explicitly
 stopped. This release is recursive, so `app -> cache -> tmpfiles` collapses
 from the leaves when `app` stops.
+
+A failed hard dependency stops and fails its active dependents recursively.
+Failure propagation does not apply this unit's own `restart` policy to those
+dependents, so a permanently failed dependency cannot cause an unbounded retry
+loop. A dependency stop requested by an operator also stops hard dependents
+recursively; `depends-ms` dependents are left alone.
 
 Automatic release is the default for dependency activations. `pin` is the way
 to say "the user, not the graph, decides":
@@ -680,10 +689,20 @@ dinit's three values:
 | `process-fails` (default) | non-zero exit, or a signal other than HUP/INT/TERM/USR1/USR2/KILL |
 
 An operator-initiated stop (`stop`, `restart`, shutdown) is never a failure.
+A service that exits before signalling readiness, or whose `faro-exec-start-post`
+fails, is a failed start: any still-running main process is stopped first, then
+the normal restart policy is applied. A scripted unit whose start fails is
+retried under the same policy and limit.
 Dependency failure propagation is unchanged: a failed `depends-on` still fails
 its dependents. The flag feeds `restart = on-failure` and `is-failed`. A failed
-start (spawn error, failed `faro-exec-start-pre`, `start-timeout` expiry) is retried
-under the same restart policy and limit, not just a failed main process.
+start (spawn error, failed `faro-exec-start-pre`, a main process that exits
+before readiness, failed `faro-exec-start-post`, `start-timeout` expiry) is
+retried under the same restart policy and limit, not just a failed main process.
+
+A restart with `smooth-recovery = no` is a graph-visible stop: hard dependents
+are stopped for the duration and restarted when the dependency is ready again.
+With `smooth-recovery = yes` the dependency is replaced while its dependents
+keep running.
 
 ## 14. Event stream (`subscribe`)
 

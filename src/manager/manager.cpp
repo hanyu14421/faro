@@ -172,7 +172,10 @@ int Manager::index_of(const std::string &name) const
     if (mount >= 0) {
         return mount;
     }
-    return swap;
+    if (swap >= 0) {
+        return swap;
+    }
+    return timer;
 }
 
 bool Manager::load(std::string &err)

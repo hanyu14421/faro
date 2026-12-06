@@ -491,6 +491,19 @@ void Manager::spawn_next(int idx)
         u.step = 0;
     }
     if (u.stage == Stage::Main) {
+        if (u.svc.type == FARO_TYPE_BGPROCESS && !u.file.spec.pid_file.empty()) {
+            /* A pid-file left by the previous run can name an unrelated
+             * process that reused the pid.  Remove it before the launcher
+             * starts, so the stop path can only read a pid published by this
+             * launch. */
+            errno = 0;
+            if (unlink(u.file.spec.pid_file.c_str()) != 0 && errno != ENOENT) {
+                fail_start(idx, "cannot remove stale pid-file: " +
+                                    u.file.spec.pid_file + ": " +
+                                    std::strerror(errno));
+                return;
+            }
+        }
         if (spawn_command(idx, u.file.spec.exec_start, Stage::Main, nullptr) < 0) {
             return;
         }

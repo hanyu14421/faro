@@ -1331,6 +1331,90 @@ int test_control_reply_error_closes_connection()
     return 0;
 }
 
+int test_suffixless_timer_lookup_and_enable()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = process\n"
+                          "command = /bin/true\n"
+                          "restart = no\n"));
+    CHECK(tree.write_unit("once.timer",
+                          "type = timer\n"
+                          "faro-unit = worker.service\n"
+                          "faro-on-active = 3600\n"
+                          "faro-accuracy-sec = 0\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    int timer_index = manager.index_of("once.timer");
+    CHECK(timer_index >= 0);
+    CHECK(manager.index_of("once") == timer_index);
+    CHECK(manager.enable_unit("once", err) == 0);
+    CHECK(manager.stop("once.timer", err) == 0);
+    return 0;
+}
+
+int test_bgprocess_stop_ignores_stale_pid_file()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string pid_file = tree.path + "/daemon.pid";
+
+    pid_t victim = fork();
+    if (victim == 0) {
+        execl("/bin/sleep", "sleep", "60", static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    CHECK(victim > 1);
+    ChildGuard victim_guard{victim, false};
+    {
+        std::ofstream out(pid_file);
+        CHECK(out.good());
+        out << victim << "\n";
+    }
+    CHECK(tree.write_unit("daemon.service",
+                          "type = bgprocess\n"
+                          "command = /bin/sleep 60\n"
+                          "pid-file = " + pid_file + "\n"
+                          "restart = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("daemon.service", err) == 0);
+
+    int index = manager.index_of("daemon.service");
+    CHECK(index >= 0);
+    pid_t launcher = manager.units()[static_cast<size_t>(index)].svc.pid;
+    CHECK(launcher > 1);
+
+    CHECK(manager.stop("daemon.service", err) == 0);
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(launcher, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    CHECK(waited == launcher);
+    manager.handle_child(launcher, status);
+
+    /* The stale pid-file named this unrelated child.  A correct stop path must
+     * not signal it just because the launcher exited before publishing a pid. */
+    int victim_status = 0;
+    pid_t victim_rc = waitpid(victim, &victim_status, WNOHANG);
+    CHECK(victim_rc == 0);
+    CHECK(victim_guard.terminate_and_reap(SIGKILL, victim_status));
+    return 0;
+}
+
 }  // namespace
 
 int main()
@@ -1353,6 +1437,8 @@ int main()
         test_bare_ipv6_listen_is_rejected() != 0 ||
         test_on_unit_inactive_fires_once_per_stop() != 0 ||
         test_control_reply_error_closes_connection() != 0 ||
+        test_suffixless_timer_lookup_and_enable() != 0 ||
+        test_bgprocess_stop_ignores_stale_pid_file() != 0 ||
         test_manual_start_cancels_pending_automatic_restart() != 0) {
         return 1;
     }

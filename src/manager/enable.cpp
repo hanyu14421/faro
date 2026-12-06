@@ -153,6 +153,9 @@ int Manager::enable_unit(const std::string &name, std::string &err)
     std::string link = boot_link(full);
     fs::file_status st = fs::symlink_status(link, ec);
 
+    if (ec == std::errc::no_such_file_or_directory) {
+        ec.clear();
+    }
     if (ec) {
         err = "cannot inspect " + link + ": " + ec.message();
         return -1;

@@ -400,7 +400,9 @@ bool rotate_log_if_needed(const std::string &path, uint64_t max_bytes, int backu
         if (i == backups) {
             struct stat oldest_st;
 
-            if (stat(to.c_str(), &oldest_st) == 0) {
+            /* lstat(), not stat(): rename() replaces the directory entry,
+             * including a dangling symlink whose target does not exist. */
+            if (lstat(to.c_str(), &oldest_st) == 0) {
                 oldest_existed = true;
             } else if (errno != ENOENT) {
                 oldest_unknown = true;

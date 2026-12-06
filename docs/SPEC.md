@@ -528,7 +528,9 @@ Backup shifting is not a multi-file transaction: each older generation is a
 separate `rename()`. If a later shift fails, faro rolls back the shifts it
 already completed where possible and records the rollback result. The oldest
 generation may already have been replaced before the failure; the warning says
-so instead of claiming that all old backups were untouched. If the new `.1`
+so instead of claiming that all old backups were untouched. Existence of the
+oldest entry is checked with `lstat`, so a dangling symlink still counts as an
+entry that `rename()` would replace. If the new `.1`
 was installed but truncating the live file failed, the warning is explicitly
 partial: the backup set advanced, but the live file still contains the old
 content. Copy-truncate can still lose lines appended during the copy window;

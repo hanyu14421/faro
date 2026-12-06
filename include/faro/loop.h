@@ -76,7 +76,8 @@ int faro_loop_del_fd(struct faro_loop *l, int fd);
 FARO_NODISCARD int faro_loop_add_timer(struct faro_loop *l, uint64_t deadline_ns,
                                       faro_timer_cb cb, void *user);
 /* Cancels a timer and returns the user pointer it held (NULL when absent),
- * so the owner can release its tag. */
+ * so the owner can release its tag. A fired one-shot slot is already absent,
+ * so cancelling it afterwards also returns NULL. */
 void *faro_loop_cancel_timer(struct faro_loop *l, int slot);
 
 FARO_NODISCARD int faro_loop_defer(struct faro_loop *l, faro_work_cb cb, void *user);

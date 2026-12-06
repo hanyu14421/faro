@@ -160,6 +160,9 @@ void *faro_loop_cancel_timer(struct faro_loop *l, int slot)
     if (l == NULL || slot < 0 || slot >= FARO_MAX_TIMERS) {
         return NULL;
     }
+    if (l->timers[slot].used == 0) {
+        return NULL;
+    }
     user = l->timers[slot].user;
     memset(&l->timers[slot], 0, sizeof(l->timers[slot]));
     return user;
@@ -300,7 +303,10 @@ static int fire_timers(struct faro_loop *l)
             faro_timer_cb cb = l->timers[best].cb;
             void *user = l->timers[best].user;
 
-            l->timers[best].used = 0;
+            /* A one-shot timer is absent once fired. Clear the payload too,
+             * so a later cancel cannot observe a stale user pointer even if
+             * the slot is not yet reused. */
+            memset(&l->timers[best], 0, sizeof(l->timers[best]));
             cb(user);
         }
         fired++;

@@ -289,6 +289,9 @@ UnitFile parse_unit_file(const std::string &path)
                      key + "= is recognised but only relevant to dinit's own loader");
         } else if (key == "consumer-of") {
             uf.spec.consumer_of = strip_unit_suffix(scalar_value(val));
+            uf.spec.log_to = uf.spec.consumer_of;
+        } else if (key == "faro-log-to") {
+            uf.spec.log_to = strip_unit_suffix(scalar_value(val));
         } else if (key == "ioprio") {
             std::string iop = lower_copy(scalar_value(val));
             if (iop == "none") {

@@ -43,7 +43,7 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
 - Commands: `faro-exec-start-pre`, `faro-exec-start-post`, `faro-exec-reload`,
   `faro-exec-stop-post`; `chain-to`, `always-chain`.
 - Logging: `logfile`, `logfile-uid`, `logfile-gid`, `logfile-permissions`,
-  `log-type = none|file`.
+  `log-type = none|file`; `consumer-of` and `faro-log-to` share a target log.
 - Readiness: `ready-notification = pipefd:N|pipevar:NAME`; `$NOTIFY_SOCKET`
   with `READY=1`, `STATUS=`, `WATCHDOG=1`,
   `RELOADING=`, `STOPPING=`, `MAINPID=`, `ERRNO=`; `faro-notify-access`,
@@ -80,7 +80,7 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
 | directive / feature | current behaviour |
 |---|---|
 | `log-type`, `log-file` | accepted; output is always plain text under `<log-dir>/<unit>.log` |
-| `options` | parsed flags; `kill-all-on-stop` maps to `faro-kill-mode = control-group`; console ownership remains faro-managed |
+| `options` | parsed flags; `kill-all-on-stop` maps to `faro-kill-mode = control-group`; console/log ownership remains faro-managed |
 | `x-systemd.*` fstab options | ignored unless mapped to a real faro key |
 | automount / autofs | not implemented; mount units and fstab only |
 | `fuser -k`-style forced unmount | not built in; shutdown uses normal unmount then `MNT_DETACH` |

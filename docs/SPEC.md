@@ -169,7 +169,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `oom-score-adj =` | supported (`-1000..1000`) |
 | `ioprio = none\|idle\|best-effort:0..7` | supported; `realtime:` is rejected because it can starve other processes |
 | `log-type = none\|file`, `logfile =`, `logfile-uid =`, `logfile-gid =`, `logfile-permissions =` | supported; default `<log-dir>/<unit>.log`, mode 0640 |
-| `consumer-of =` | recognised; unit still logs to its own file |
+| `consumer-of =` | mapped to `faro-log-to`; the unit appends to the target unit's log file |
 
 ### Faro extension keys
 
@@ -195,6 +195,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `faro-failure-conditions = none\|process-stops\|process-fails` | enforced |
 | `faro-kill-mode = control-group\|mixed\|process` | supported |
 | `faro-send-sigkill = yes\|no` | `no` leaves the process alone after the stop timeout |
+| `faro-log-to =` | append this unit's stdout/stderr to another unit's log file; `consumer-of` maps here |
 | `faro-umask =` | applied in the child before exec |
 | `faro-start-limit-burst =` | sliding start limit |
 

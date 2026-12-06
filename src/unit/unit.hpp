@@ -156,6 +156,7 @@ struct ServiceSpec {
     std::string cgroup_path;
     std::string pid_file;
     std::string logfile;
+    std::string log_to;
     int logfile_uid = -1;
     int logfile_gid = -1;
     int logfile_mode = -1;

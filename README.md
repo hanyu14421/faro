@@ -26,7 +26,7 @@ M0 — the kernel of the supervisor is in place:
 - `prepared-by` preparation services and `ready-notification = pipefd:N|pipevar:NAME`
 - dinit dependency directories (`waits-for.d`, `depends-on.d`, `depends-ms.d`)
 - plain-text per-service logs with `logfile`, `logfile-uid`, `logfile-gid` and
-  `logfile-permissions`; `log-type = none|file`
+  `logfile-permissions`; `log-type = none|file`; `faro-log-to` shares a target log
 - Linux I/O priority via `ioprio = none|idle|best-effort:0..7`
 - Unix socket control protocol (line-delimited JSON) with `faro-ctl`, including
   live `reload` on SIGHUP or command

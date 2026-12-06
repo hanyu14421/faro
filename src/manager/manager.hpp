@@ -171,6 +171,7 @@ private:
     };
 
     void resolve_deps(std::string &err);
+    void resolve_log_targets();
     int ensure_local_fs_target();
     int ensure_boot_target(const std::vector<std::string> &names, int local_fs);
     void publish_events();

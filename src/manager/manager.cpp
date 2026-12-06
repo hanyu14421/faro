@@ -252,6 +252,7 @@ bool Manager::load(std::string &err)
     }
 
     resolve_deps(err);
+    resolve_log_targets();
     return true;
 }
 
@@ -397,6 +398,7 @@ bool Manager::reload(std::string &err)
     }
 
     resolve_deps(err);
+    resolve_log_targets();
     if (!fstab_path_.empty()) {
         reloading_ = true;
         (void)load_fstab(fstab_path_, err);
@@ -453,6 +455,35 @@ bool Manager::load_environment(const std::string &path, std::string &err)
         set_env(line.substr(0, eq), line.substr(eq + 1));
     }
     return true;
+}
+
+void Manager::resolve_log_targets()
+{
+    for (size_t i = 0; i < units_.size(); ++i) {
+        Unit &u = units_[i];
+
+        if (u.file.spec.log_to.empty()) {
+            continue;
+        }
+
+        std::string name = u.file.spec.log_to;
+        int target = index_of(name);
+        size_t hops = 0;
+
+        while (target >= 0 && !units_[static_cast<size_t>(target)].file.spec.log_to.empty() &&
+               hops++ < units_.size()) {
+            name = units_[static_cast<size_t>(target)].file.spec.log_to;
+            target = index_of(name);
+        }
+
+        if (target >= 0 && target != static_cast<int>(i) &&
+            hops <= units_.size()) {
+            u.log_path = units_[static_cast<size_t>(target)].log_path;
+        } else {
+            note("W", "faro-log-to: cannot resolve " + u.file.spec.log_to +
+                          " for " + u.file.name + "; keeping own log");
+        }
+    }
 }
 
 void Manager::resolve_deps(std::string &err)

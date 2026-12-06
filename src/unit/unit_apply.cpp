@@ -179,8 +179,7 @@ void apply_ini(UnitFile &uf, const Ini &ini)
                 add_dependency_dir(uf, e.line, key, e.value, uf.spec.milestones_names);
             } else if (key == "consumer-of") {
                 uf.spec.consumer_of = strip_unit_suffix(e.value);
-                add_diag(uf, Severity::Warning, "FARO.W.UNIT.LOG", e.line, key,
-                         "consumer-of is recognised but the unit still logs to its own file");
+                uf.spec.log_to = uf.spec.consumer_of;
             } else if (key == "Options") {
                 for (const auto &opt : split_list(e.value)) {
                     std::string o = opt;

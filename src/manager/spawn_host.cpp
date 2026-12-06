@@ -369,6 +369,7 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
     sp.log_gid = spec.logfile_gid;
     sp.no_new_privs = spec.no_new_privs ? 1 : 0;
     sp.oom_score_adj = spec.oom_score_adj;
+    sp.ioprio_set = spec.ioprio_set ? 1 : 0;
     sp.ioprio_value = spec.ioprio_set
                           ? ((spec.ioprio_class << 13) | spec.ioprio_data)
                           : 0;
@@ -408,7 +409,7 @@ int Manager::spawn_command(int idx, const std::vector<std::string> &cmd, Stage s
         u.aux_pid = pid;
     }
     if (rc < 0) {
-        fail_start(idx, "fork failed: " + std::string(std::strerror(-rc)));
+        fail_start(idx, "cannot spawn: " + std::string(std::strerror(-rc)));
         return rc;
     }
     if (stage == Stage::Main && !pass_fds.empty()) {
@@ -954,6 +955,13 @@ void Manager::handle_stop_timer(int idx)
 
             note("WARN", "unit " + std::string(u.svc.name) + " did not stop in time, killing");
             pid_t pids[3] = {u.main_pid, u.svc.pid, u.aux_pid};
+            bool cgroup_signalled = false;
+
+            if (u.file.spec.kill_mode == KillMode::ControlGroup &&
+                !u.file.spec.cgroup_path.empty()) {
+                cgroup_signalled =
+                    faro_signal_cgroup(u.file.spec.cgroup_path.c_str(), sig) == 0;
+            }
             for (pid_t p : pids) {
                 if (p <= 0) {
                     continue;
@@ -961,7 +969,12 @@ void Manager::handle_stop_timer(int idx)
                 if (u.file.spec.kill_mode == KillMode::Process) {
                     (void)kill(p, sig);
                 } else {
-                    (void)faro_signal_service(p, sig);
+                    /* The cgroup signal covers every member; the process-group
+                     * signal below also reaches any process that outlived its
+                     * cgroup placement or was never placed in it. */
+                    if (!cgroup_signalled || p != u.svc.pid) {
+                        (void)faro_signal_service(p, sig);
+                    }
                 }
             }
         }
@@ -1154,6 +1167,10 @@ void Manager::stop_unit(int idx)
         int sig = u.file.spec.start_interruptible ? SIGINT : stop_signal_of(u);
         int group = u.file.spec.signal_process_only ? 0 : 1;
 
+        if (u.file.spec.kill_mode == KillMode::ControlGroup && group != 0 &&
+            !u.file.spec.cgroup_path.empty()) {
+            (void)faro_signal_cgroup(u.file.spec.cgroup_path.c_str(), sig);
+        }
         if (u.svc.pid > 0) {
             (void)faro_signal_service_mode(u.svc.pid, sig, group);
         }
@@ -1174,20 +1191,30 @@ void Manager::stop_unit(int idx)
     } else if (u.svc.pid > 0 || u.aux_pid > 0) {
         int sig = stop_signal_of(u);
         pid_t pids[2] = {u.svc.pid, u.aux_pid};
+        bool cgroup_signalled = false;
 
+        if (u.file.spec.kill_mode == KillMode::ControlGroup &&
+            !u.file.spec.cgroup_path.empty()) {
+            cgroup_signalled =
+                faro_signal_cgroup(u.file.spec.cgroup_path.c_str(), sig) == 0;
+        }
         for (pid_t p : pids) {
             if (p <= 0 || p == u.main_pid) {
                 continue;
             }
             if (u.file.spec.kill_mode == KillMode::ControlGroup) {
-                (void)faro_signal_service(p, sig);
+                if (!cgroup_signalled || p != u.svc.pid) {
+                    (void)faro_signal_service(p, sig);
+                }
             } else {
                 (void)kill(p, sig);
             }
         }
         if (u.main_pid > 0) {
             if (u.file.spec.kill_mode == KillMode::ControlGroup) {
-                (void)faro_signal_service(u.main_pid, sig);
+                if (!cgroup_signalled || u.main_pid != u.svc.pid) {
+                    (void)faro_signal_service(u.main_pid, sig);
+                }
             } else {
                 (void)kill(u.main_pid, sig);
             }

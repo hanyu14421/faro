@@ -31,7 +31,8 @@ struct faro_spawn_spec {
     int log_gid;               /* -1 = unchanged */
     int no_new_privs;          /* 1 = set PR_SET_NO_NEW_PRIVS */
     int oom_score_adj;         /* 0 = leave unchanged */
-    int ioprio_value;          /* 0 = leave unchanged */
+    int ioprio_set;            /* 1 = call ioprio_set even for class none (0) */
+    int ioprio_value;          /* raw ioprio value when ioprio_set is 1 */
     int log_discard;           /* 1 = send stdout/stderr to /dev/null */
     const char *cgroup_path;   /* NULL = no placement (M0: unused) */
     char *const *envp;         /* NULL = inherit environ */
@@ -63,6 +64,11 @@ int faro_spawn(struct faro_service *svc, const struct faro_spawn_spec *spec,
 /* Sends the stop signal to the service process group. */
 int faro_signal_service(pid_t pid, int signo);
 int faro_signal_service_mode(pid_t pid, int signo, int group);
+
+/* Signals every process in an existing cgroup-v2 leaf. With SIGKILL this uses
+ * cgroup.kill when available, so processes forked during teardown are covered.
+ * Returns 0 if at least one signal was delivered, -ESRCH if the cgroup is empty. */
+int faro_signal_cgroup(const char *cgroup_path, int signo);
 
 #ifdef __cplusplus
 }

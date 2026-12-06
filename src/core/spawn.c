@@ -113,10 +113,14 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
             child_fail(status_fd, 126, errno);
         }
         if (spec->log_mode >= 0) {
-            (void)fchmod(fd, (mode_t)spec->log_mode);
+            if (fchmod(fd, (mode_t)spec->log_mode) != 0) {
+                child_fail(status_fd, 126, errno);
+            }
         }
         if (spec->log_uid >= 0 || spec->log_gid >= 0) {
-            (void)fchown(fd, (uid_t)spec->log_uid, (gid_t)spec->log_gid);
+            if (fchown(fd, (uid_t)spec->log_uid, (gid_t)spec->log_gid) != 0) {
+                child_fail(status_fd, 126, errno);
+            }
         }
         if (dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0) {
             child_fail(status_fd, 126, errno);
@@ -126,7 +130,7 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
         }
     }
 
-    if (spec->ioprio_value > 0) {
+    if (spec->ioprio_set) {
         if (syscall(SYS_ioprio_set, 1 /* IOPRIO_WHO_PROCESS */, 0,
                     spec->ioprio_value) != 0) {
             child_fail(status_fd, 126, errno);
@@ -205,41 +209,95 @@ static _Noreturn void child_run(const struct faro_spawn_spec *spec, int status_f
         char listen_pid[64];
         char ready_env[160];
         int ready_fd = -1;
+        int ready_src = -1;
+        int listen_src[4];
+        int listen_park[4];
+        int listen_n = spec->listen_fd_count;
+        int listen_end = 3 + listen_n;
+        int ready_target = spec->ready_pipe_fd;
+        int park_base = listen_end;
         int env_n = 0;
+
+        if (listen_n < 0 || listen_n > 4) {
+            child_fail(status_fd, 126, EINVAL);
+        }
+        /* Socket activation owns fds 3..3+N-1. An explicitly requested
+         * readiness fd inside that range would be overwritten by the mapping
+         * below, so reject the configuration instead of silently losing it. */
+        if (ready_target >= 0 && (ready_target < 3 || ready_target < listen_end)) {
+            child_fail(status_fd, 126, EINVAL);
+        }
+        if (ready_target >= park_base) {
+            park_base = ready_target + 1;
+        }
+
+        /* Park every listen fd above the target range before any dup2. This
+         * also handles sources that are themselves in the 3.. range or in an
+         * order where one mapping would clobber the next source. */
+        for (int i = 0; i < listen_n; i++) {
+            int src = spec->listen_fds[i];
+
+            if (src < 0) {
+                child_fail(status_fd, 126, EBADF);
+            }
+            listen_src[i] = src;
+            listen_park[i] = fcntl(src, F_DUPFD_CLOEXEC, park_base);
+            if (listen_park[i] < 0) {
+                child_fail(status_fd, 126, errno);
+            }
+        }
 
         if (spec->ready_pipe_read_fd >= 0) {
             (void)close(spec->ready_pipe_read_fd);
         }
         if (spec->ready_pipe_write_fd >= 0) {
-            ready_fd = spec->ready_pipe_write_fd;
+            ready_src = spec->ready_pipe_write_fd;
+            ready_fd = ready_src;
 
-            if (spec->ready_pipe_fd >= 0) {
-                if (ready_fd != spec->ready_pipe_fd &&
-                    dup2(ready_fd, spec->ready_pipe_fd) < 0) {
+            if (ready_target >= 0) {
+                if (ready_fd != ready_target &&
+                    dup2(ready_fd, ready_target) < 0) {
                     child_fail(status_fd, 126, errno);
                 }
-                ready_fd = spec->ready_pipe_fd;
-            } else {
-                int flags = fcntl(ready_fd, F_GETFD);
+                ready_fd = ready_target;
+                if (ready_src != ready_target) {
+                    (void)close(ready_src);
+                }
+            } else if (ready_fd >= 3 && ready_fd < listen_end) {
+                int parked = fcntl(ready_fd, F_DUPFD_CLOEXEC,
+                                   park_base + listen_n);
 
-                if (flags < 0 || fcntl(ready_fd, F_SETFD, flags & ~FD_CLOEXEC) < 0) {
+                if (parked < 0) {
                     child_fail(status_fd, 126, errno);
                 }
+                (void)close(ready_fd);
+                ready_fd = parked;
+            }
+
+            /* dup2 clears CLOEXEC, but keep this for the case where the pipe
+             * write end already sits on the requested target fd. */
+            int flags = fcntl(ready_fd, F_GETFD);
+
+            if (flags < 0 || fcntl(ready_fd, F_SETFD, flags & ~FD_CLOEXEC) < 0) {
+                child_fail(status_fd, 126, errno);
             }
         }
 
-        for (int i = 0; i < spec->listen_fd_count; i++) {
+        for (int i = 0; i < listen_n; i++) {
             int target = 3 + i;
 
-            if (spec->listen_fds[i] < 0) {
-                child_fail(status_fd, 126, EBADF);
+            if (dup2(listen_park[i], target) < 0) {
+                child_fail(status_fd, 126, errno);
             }
-            if (spec->listen_fds[i] != target) {
-                if (dup2(spec->listen_fds[i], target) < 0) {
-                    child_fail(status_fd, 126, errno);
-                }
-                (void)close(spec->listen_fds[i]);
+            (void)close(listen_park[i]);
+        }
+        for (int i = 0; i < listen_n; i++) {
+            int src = listen_src[i];
+
+            if ((src >= 3 && src < listen_end) || src == ready_fd) {
+                continue;
             }
+            (void)close(src);
         }
         if (spec->listen_fd_count > 0 || (ready_fd >= 0 && spec->ready_pipe_var != NULL &&
                                           spec->ready_pipe_var[0] != '\0')) {
@@ -281,6 +339,14 @@ int faro_spawn(struct faro_service *svc, const struct faro_spawn_spec *spec,
 
     if (svc == NULL || spec == NULL || spec->argv == NULL ||
         spec->argv[0] == NULL || out_pid == NULL) {
+        return -EINVAL;
+    }
+    if (spec->listen_fd_count < 0 || spec->listen_fd_count > 4) {
+        return -EINVAL;
+    }
+    if (spec->ready_pipe_fd >= 0 &&
+        (spec->ready_pipe_fd < 3 ||
+         spec->ready_pipe_fd < 3 + spec->listen_fd_count)) {
         return -EINVAL;
     }
     if (pipe2(pfd, O_CLOEXEC) != 0) {
@@ -351,4 +417,64 @@ int faro_signal_service_mode(pid_t pid, int signo, int group)
         return 0;
     }
     return -errno;
+}
+
+int faro_signal_cgroup(const char *cgroup_path, int signo)
+{
+    char procs[512];
+    char kpath[512];
+    FILE *f;
+    int sent = 0;
+    int last_error = 0;
+
+    if (cgroup_path == NULL || cgroup_path[0] == '\0') {
+        return -EINVAL;
+    }
+
+    /* cgroup.kill is atomic and also catches processes forked while the
+     * teardown is in progress. It is only defined for SIGKILL. */
+    if (signo == SIGKILL) {
+        int fd;
+
+        if (snprintf(kpath, sizeof(kpath), "%s/cgroup.kill", cgroup_path) <
+            (int)sizeof(kpath)) {
+            fd = open(kpath, O_WRONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                ssize_t n = write(fd, "1", 1);
+
+                (void)close(fd);
+                if (n == 1) {
+                    return 0;
+                }
+            }
+        }
+    }
+
+    if (snprintf(procs, sizeof(procs), "%s/cgroup.procs", cgroup_path) >=
+        (int)sizeof(procs)) {
+        return -ENAMETOOLONG;
+    }
+    f = fopen(procs, "r");
+    if (f == NULL) {
+        return -errno;
+    }
+    while (fgets(kpath, sizeof(kpath), f) != NULL) {
+        char *end = NULL;
+        long pid = strtol(kpath, &end, 10);
+
+        if (end == kpath || pid <= 1) {
+            continue;
+        }
+        if (kill((pid_t)pid, signo) == 0) {
+            sent++;
+        } else if (errno != ESRCH) {
+            last_error = errno;
+        }
+    }
+    (void)fclose(f);
+
+    if (sent > 0) {
+        return 0;
+    }
+    return last_error != 0 ? -last_error : -ESRCH;
 }

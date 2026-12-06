@@ -167,8 +167,8 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `options =` | parsed flags: `starts-rwfs`, `starts-log`, `runs-on-console`, `starts-on-console`, `shares-console`, `pass-cs-fd`, `start-interruptible`, `skippable`, `signal-process-only`, `kill-all-on-stop`, `no-new-privs`, `unmask-intr`, `always-chain` |
 | `rlimit-*` | supported: `soft[:hard]`, a number or `unlimited`; applied after dropping privileges; `rlimit-addrspace` aliases `rlimit-as` |
 | `oom-score-adj =` | supported (`-1000..1000`) |
-| `ioprio = none\|idle\|best-effort:0..7` | supported; `realtime:` is rejected because it can starve other processes |
-| `log-type = none\|file`, `logfile =`, `logfile-uid =`, `logfile-gid =`, `logfile-permissions =` | supported; default `<log-dir>/<unit>.log`, mode 0640 |
+| `ioprio = none\|idle\|best-effort:0..7` | supported; `none` explicitly resets the inherited I/O priority; `realtime:` is rejected because it can starve other processes |
+| `log-type = none\|file`, `logfile =`, `logfile-uid =`, `logfile-gid =`, `logfile-permissions =` | supported; explicit `fchmod`/`fchown` failures fail the start; default `<log-dir>/<unit>.log`, mode 0640 |
 | `consumer-of =` | mapped to `faro-log-to`; the unit appends to the target unit's log file |
 
 ### Faro extension keys
@@ -193,7 +193,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `faro-kill-signal =` | initial stop signal |
 | `faro-final-kill-signal =` | signal after the stop timeout |
 | `faro-failure-conditions = none\|process-stops\|process-fails` | enforced |
-| `faro-kill-mode = control-group\|mixed\|process` | supported |
+| `faro-kill-mode = control-group\|mixed\|process` | supported; `control-group` signals every member of `run-in-cgroup` when configured, otherwise the service process group |
 | `faro-send-sigkill = yes\|no` | `no` leaves the process alone after the stop timeout |
 | `faro-log-to =` | append this unit's stdout/stderr to another unit's log file; `consumer-of` maps here |
 | `faro-umask =` | applied in the child before exec |
@@ -486,6 +486,11 @@ Placement only, implemented:
 - Never create cgroups, never write `cgroup.procs` into non-leaf groups,
 - never set `MemoryMax`, `CPUQuota`, `TasksMax`, `IOWeight` or any controller
   knob. Those directives are rejected as sandbox keys.
+- `faro-kill-mode = control-group` signals every pid in `cgroup.procs` when the
+  unit was placed in a cgroup (using atomic `cgroup.kill` for SIGKILL). Without
+  `run-in-cgroup`, only the service process group is signalled. Therefore
+  `options = kill-all-on-stop` covers arbitrary `setsid`/double-fork descendants
+  only when a cgroup is configured.
 
 Rationale: resource limits are policy; policy belongs to the container runtime
 or the administrator, not to PID 1 (see dinit's position).

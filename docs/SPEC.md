@@ -783,6 +783,10 @@ start (spawn error, failed `faro-exec-start-pre`, a main process that exits
 before readiness, failed `faro-exec-start-post`, `start-timeout` expiry) is
 retried under the same restart policy and limit, not just a failed main process.
 
+An explicit `start` supersedes a pending automatic retry: it cancels the old
+restart timer and clears both `restart_pending` and its deadline before the
+new attempt is spawned.
+
 A restart with `smooth-recovery = no` is a graph-visible stop: hard dependents
 are stopped for the duration and restarted when the dependency is ready again.
 With `smooth-recovery = yes` the dependency is replaced while its dependents

@@ -24,11 +24,11 @@ int Manager::start_unit(int idx)
 {
     Unit &u = units_[idx];
 
+    /* An explicit start supersedes a delayed automatic retry. */
+    cancel_restart_timer(idx);
     u.completed_one_shot = false;
     u.failure_propagated = false;
     u.stop_propagated = false;
-    u.restart_pending = false;
-    u.restart_deadline_ns = 0;
     u.keep_failed_after_stop = false;
     u.restart_hold = false;
     if (u.file.kind == UnitKind::Target) {

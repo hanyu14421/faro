@@ -218,6 +218,7 @@ private:
     void cancel_restart_timer(int idx);
     void cancel_stop_timer(int idx);
     void arm_stop_timer(int idx, uint64_t delay_ns);
+    void sweep_stop_deadlines();
     int stop_signal_of(const Unit &u) const;
     void release_stopped(int idx, int status);
     void release_dependencies(int idx);

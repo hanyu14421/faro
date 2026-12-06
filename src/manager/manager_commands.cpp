@@ -263,8 +263,29 @@ void Manager::shutdown(ShutdownAction action)
     advance_shutdown();
 }
 
+void Manager::sweep_stop_deadlines()
+{
+    uint64_t now = faro_now_ns();
+
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
+        if (u.svc.state != FARO_STOPPING || u.stop_timer >= 0) {
+            continue;
+        }
+        /* The stop path always records a deadline before arming the timer.
+         * If the timer table was full, the saved deadline is the fallback:
+         * the manager tick escalates instead of leaving the unit STOPPING
+         * forever. A zero deadline means the deadline already expired. */
+        if (u.stop_deadline_ns == 0 || now >= u.stop_deadline_ns) {
+            handle_stop_timer(static_cast<int>(i));
+        }
+    }
+}
+
 void Manager::advance_shutdown()
 {
+    sweep_stop_deadlines();
     for (int iter = 0; iter < 64; iter++) {
         bool running = false;
         bool progress = false;
@@ -344,6 +365,7 @@ bool Manager::finished() const
 
 void Manager::advance()
 {
+    sweep_stop_deadlines();
     if (shutting_down_) {
         advance_shutdown();
         publish_events();

@@ -346,6 +346,9 @@ void Manager::arm_stop_timer(int idx, uint64_t delay_ns)
                                        detail::stop_timer_cb, tag);
     if (u.stop_timer < 0) {
         delete tag;
+        note("ERR", "unit " + std::string(u.svc.name) +
+                         ": no timer slot for stop timeout; "
+                         "manager tick will enforce the deadline");
     }
 }
 

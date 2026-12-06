@@ -457,6 +457,70 @@ int test_reload_preserves_pending_restart()
 
 
 
+int test_stop_timeout_survives_timer_exhaustion()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service", kTermIgnoringService));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+
+    int index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    pid_t pid = manager.units()[static_cast<size_t>(index)].svc.pid;
+    CHECK(pid > 1);
+    ChildGuard child{pid, false};
+    CHECK(wait_for_comm(pid, "sleep"));
+
+    /* Exhaust the one-shot timer table before stop arms its timeout. */
+    TimerFlag long_lived;
+    for (int i = 0; i < FARO_MAX_TIMERS; i++) {
+        int slot = faro_loop_add_timer(&loop.loop,
+                                       faro_now_ns() + 3600ull * 1000000000ull,
+                                       mark_timer_fired, &long_lived);
+        CHECK(slot >= 0);
+    }
+
+    CHECK(manager.stop("worker.service", err) == 0);
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPING);
+    CHECK(manager.units()[static_cast<size_t>(index)].stop_timer < 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].stop_deadline_ns != 0);
+
+    /* The manager tick must enforce the saved deadline without a timer slot. */
+    int status = 0;
+    pid_t reaped = 0;
+    for (int attempt = 0; attempt < 40 && reaped == 0; attempt++) {
+        manager.advance();
+        pid_t result;
+        do {
+            result = waitpid(pid, &status, WNOHANG);
+        } while (result < 0 && errno == EINTR);
+        if (result == pid) {
+            reaped = pid;
+        } else {
+            usleep(100000);
+        }
+    }
+    CHECK(reaped == pid);
+    child.reaped = true;
+    manager.handle_child(pid, status);
+    manager.advance();
+
+    index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.pid == 0);
+    return 0;
+}
+
 int test_manual_start_cancels_pending_automatic_restart()
 {
     TempTree tree;
@@ -539,6 +603,7 @@ int main()
         test_restart_waits_for_old_child_before_new_instance() != 0 ||
         test_reload_preserves_stop_timeout_escalation() != 0 ||
         test_reload_preserves_pending_restart() != 0 ||
+        test_stop_timeout_survives_timer_exhaustion() != 0 ||
         test_manual_start_cancels_pending_automatic_restart() != 0) {
         return 1;
     }

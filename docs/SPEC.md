@@ -79,6 +79,11 @@ process runs `stop-command` instead of signalling. Hook failure or a hook
 that cannot be spawned is a warning; it never marks a running service as
 failed to start and never aborts the stop path.
 
+Lifecycle timers are one-shot event-loop slots. If the timer table is full when
+a stop timeout is armed, faro logs an error and does not depend on the missing
+timer: the manager tick still observes the saved stop deadline and escalates
+then. Timer exhaustion therefore cannot leave a unit `STOPPING` forever.
+
 `ExecStop` and `ExecStopPost` are sequential. `ExecStopPost` gets its own
 bounded timer: the same `stop-timeout` is restarted when the hook is spawned,
 with a one-second floor so `stop-timeout = 0` does not kill a normal post hook

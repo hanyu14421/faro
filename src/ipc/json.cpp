@@ -222,6 +222,123 @@ bool valid_scalar(std::string_view v)
     return i == v.size();
 }
 
+/* Strict recursive value validation.  It accepts every JSON value form so
+ * an array's contents cannot hide a malformed token behind bracket-depth
+ * scanning.  The depth bound keeps a hostile request from exhausting the
+ * parser stack. */
+bool skip_value(std::string_view line, size_t &i, int depth);
+
+bool skip_object(std::string_view line, size_t &i, int depth)
+{
+    if (i >= line.size() || line[i] != '{') {
+        return false;
+    }
+    i++;
+    skip_ws(line, i);
+    if (i < line.size() && line[i] == '}') {
+        i++;
+        return true;
+    }
+    for (;;) {
+        std::string key;
+
+        skip_ws(line, i);
+        if (!read_string(line, i, key)) {
+            return false;
+        }
+        skip_ws(line, i);
+        if (i >= line.size() || line[i] != ':') {
+            return false;
+        }
+        i++;
+        if (!skip_value(line, i, depth + 1)) {
+            return false;
+        }
+        skip_ws(line, i);
+        if (i >= line.size()) {
+            return false;
+        }
+        if (line[i] == ',') {
+            i++;
+            skip_ws(line, i);
+            if (i < line.size() && line[i] == '}') {
+                return false;   /* trailing comma */
+            }
+            continue;
+        }
+        if (line[i] == '}') {
+            i++;
+            return true;
+        }
+        return false;
+    }
+}
+
+bool skip_array(std::string_view line, size_t &i, int depth)
+{
+    if (i >= line.size() || line[i] != '[') {
+        return false;
+    }
+    i++;
+    skip_ws(line, i);
+    if (i < line.size() && line[i] == ']') {
+        i++;
+        return true;
+    }
+    for (;;) {
+        if (!skip_value(line, i, depth + 1)) {
+            return false;
+        }
+        skip_ws(line, i);
+        if (i >= line.size()) {
+            return false;
+        }
+        if (line[i] == ',') {
+            i++;
+            skip_ws(line, i);
+            if (i < line.size() && line[i] == ']') {
+                return false;   /* trailing comma */
+            }
+            continue;
+        }
+        if (line[i] == ']') {
+            i++;
+            return true;
+        }
+        return false;
+    }
+}
+
+bool skip_value(std::string_view line, size_t &i, int depth)
+{
+    if (depth > 64) {
+        return false;
+    }
+    skip_ws(line, i);
+    if (i >= line.size()) {
+        return false;
+    }
+    if (line[i] == '"') {
+        std::string ignored;
+
+        return read_string(line, i, ignored);
+    }
+    if (line[i] == '[') {
+        return skip_array(line, i, depth);
+    }
+    if (line[i] == '{') {
+        return skip_object(line, i, depth);
+    }
+    size_t start = i;
+
+    while (i < line.size() && line[i] != ',' && line[i] != ']' &&
+           line[i] != '}' && line[i] != ' ' && line[i] != '\t' &&
+           line[i] != '\r' && line[i] != '\n') {
+        i++;
+    }
+    return valid_scalar(line.substr(start, i - start));
+}
+
 }  // namespace
 
 bool parse_object(std::string_view line, Fields &out)
@@ -261,66 +378,16 @@ bool parse_object(std::string_view line, Fields &out)
             if (!read_string(line, i, value)) {
                 return false;
             }
-        } else if (line[i] == '[') {
-            size_t start = i;
-            int depth = 0;
-            bool in_str = false;
-
-            while (i < line.size()) {
-                char c = line[i];
-
-                if (in_str) {
-                    if (c == '\\') {
-                        if (i + 1 >= line.size()) {
-                            return false;
-                        }
-                        i += 2;
-                        continue;
-                    }
-                    if (c == '"') {
-                        in_str = false;
-                    }
-                } else if (c == '"') {
-                    in_str = true;
-                } else if (c == '[') {
-                    depth++;
-                } else if (c == ']') {
-                    depth--;
-                    if (depth == 0) {
-                        i++;
-                        break;
-                    }
-                }
-                i++;
-            }
-            if (depth != 0 || in_str) {
-                return false;
-            }
-            /* i already points past the closing bracket. */
-            size_t tail = (i > start) ? i - 1 : i;
-
-            while (tail > start &&
-                   (line[tail - 1] == ' ' || line[tail - 1] == '\t' ||
-                    line[tail - 1] == '\r' || line[tail - 1] == '\n')) {
-                tail--;
-            }
-            if (tail > start && line[tail - 1] == ',') {
-                return false;   /* trailing comma inside an array */
-            }
-            value.assign(line.substr(start, i - start));
         } else {
+            /* Arrays, nested objects and scalars are all checked by the
+             * recursive validator, so malformed content inside an array is
+             * rejected instead of copied verbatim. */
             size_t start = i;
-            while (i < line.size() && line[i] != ',' && line[i] != '}') {
-                i++;
-            }
-            value.assign(line.substr(start, i - start));
-            while (!value.empty() && (value.back() == ' ' || value.back() == '\t' ||
-                                      value.back() == '\r' || value.back() == '\n')) {
-                value.pop_back();
-            }
-            if (!valid_scalar(value)) {
+
+            if (!skip_value(line, i, 0)) {
                 return false;
             }
+            value.assign(line.substr(start, i - start));
         }
         if (value.empty() && line[i - 1] != '"') {
             return false;

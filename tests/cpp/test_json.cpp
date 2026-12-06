@@ -52,6 +52,10 @@ void test_valid_edge_cases()
      * would make the decoded text invalid UTF-8 and reject valid JSON. */
     CHECK(faro::parse_object("{\"emoji\":\"\\uD83D\\uDE00\"}", fields));
     CHECK(fields["emoji"] == "\xF0\x9F\x98\x80");
+    CHECK(faro::parse_object("{\"v\":[{\"a\":[1,true,null]}]}", fields));
+    CHECK(fields["v"] == "[{\"a\":[1,true,null]}]");
+    CHECK(faro::parse_object("{\"v\":{\"a\":1}}", fields));
+    CHECK(fields["v"] == "{\"a\":1}");
 }
 
 void test_invalid_objects()
@@ -74,6 +78,11 @@ void test_invalid_objects()
     CHECK(!faro::parse_object("{\"emoji\":\"\\uD83D\"}", fields));
     CHECK(!faro::parse_object("{\"emoji\":\"\\uDE00\"}", fields));
     CHECK(!faro::parse_object("{\"emoji\":\"\\uD83D\\u0041\"}", fields));
+    CHECK(!faro::parse_object("{\"v\":[1,,2]}", fields));
+    CHECK(!faro::parse_object("{\"v\":[\"\\q\"]}", fields));
+    CHECK(!faro::parse_object("{\"v\":[{\"a\":}]}", fields));
+    CHECK(!faro::parse_object("{\"v\":[1 2]}", fields));
+    CHECK(!faro::parse_object("{\"v\":[{\"a\":1,}]}", fields));
     CHECK(faro::parse_object("{\"key\":1,\n\"arr\":[1,2]}\n", fields));
 }
 

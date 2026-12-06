@@ -20,6 +20,21 @@
 #include "ipc/json.hpp"
 
 namespace faro {
+namespace {
+
+/* Remove the control socket only if the path still names a socket.  A
+ * plain unlink() after lstat() can delete a regular file swapped in during
+ * the window. */
+void unlink_control_socket(const std::string &path)
+{
+    struct stat st {};
+
+    if (lstat(path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode)) {
+        (void)unlink(path.c_str());
+    }
+}
+
+}  // namespace
 
 using detail::action_from;
 using detail::is_read_only;
@@ -60,12 +75,19 @@ bool Control::listen(std::string &err)
         return false;
     }
     struct stat old {};
+    int probe = lstat(path_.c_str(), &old);
 
-    if (lstat(path_.c_str(), &old) == 0 && !S_ISSOCK(old.st_mode)) {
-        err = "refusing to replace non-socket control path: " + path_;
+    if (probe == 0) {
+        if (!S_ISSOCK(old.st_mode)) {
+            err = "refusing to replace non-socket control path: " + path_;
+            return false;
+        }
+        unlink_control_socket(path_);
+    } else if (errno != ENOENT) {
+        err = "cannot inspect control socket path " + path_ + ": " +
+              std::string(std::strerror(errno));
         return false;
     }
-    (void)unlink(path_.c_str());
 
     fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) {
@@ -81,23 +103,25 @@ bool Control::listen(std::string &err)
         (void)close(fd);
         return false;
     }
-    if (chmod(path_.c_str(), 0660) != 0) {
-        err = "chmod(" + path_ + "): " + std::string(std::strerror(errno));
+    /* Apply the mode to the bound inode itself; chmod() by path would follow
+     * a symlink planted between bind() and this call. */
+    if (fchmod(fd, 0660) != 0) {
+        err = "fchmod(" + path_ + "): " + std::string(std::strerror(errno));
         (void)close(fd);
-        (void)unlink(path_.c_str());
+        unlink_control_socket(path_);
         return false;
     }
     if (::listen(fd, 64) != 0) {
         err = "listen(): " + std::string(std::strerror(errno));
         (void)close(fd);
-        (void)unlink(path_.c_str());
+        unlink_control_socket(path_);
         return false;
     }
     listen_fd_ = fd;
     if (faro_loop_add_fd(loop_, fd, FARO_EV_READ, on_accept, this) < 0) {
         err = "cannot register control socket with event loop";
         (void)close(fd);
-        (void)unlink(path_.c_str());
+        unlink_control_socket(path_);
         listen_fd_ = -1;
         return false;
     }

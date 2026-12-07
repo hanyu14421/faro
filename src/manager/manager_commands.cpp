@@ -425,6 +425,16 @@ void Manager::sweep_lifecycle_deadlines()
 void Manager::advance_shutdown()
 {
     sweep_lifecycle_deadlines();
+    /* PID 1 must not wait forever on a superseded main whose unit already
+     * reached STOPPED.  The normal stop fast path is skipped for stopped
+     * units here, so explicitly reap retired children before deciding that
+     * shutdown is complete. */
+    for (size_t i = 0; i < units_.size(); i++) {
+        if (has_retired_children(static_cast<int>(i))) {
+            signal_retired_children(static_cast<int>(i), SIGKILL,
+                                    units_[i].file.spec.kill_mode != KillMode::Process);
+        }
+    }
     for (int iter = 0; iter < 64; iter++) {
         bool running = false;
         bool progress = false;

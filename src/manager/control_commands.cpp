@@ -47,6 +47,11 @@ void Control::reply(int fd, const std::string &body)
     std::string out = body;
 
     out.push_back('\n');
+    reply_raw(fd, out);
+}
+
+void Control::reply_raw(int fd, const std::string &out)
+{
     for (auto &c : conns_) {
         if (c.fd != fd) {
             continue;

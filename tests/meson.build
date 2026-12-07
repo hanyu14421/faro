@@ -74,6 +74,7 @@ manager_test_sources = files(
   '../src/env/detect.cpp',
   '../src/manager/control.cpp',
   '../src/manager/control_commands.cpp',
+  '../src/manager/control_binary.cpp',
 )
 
 test_manager_child_tracking = executable(

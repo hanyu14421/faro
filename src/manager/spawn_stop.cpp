@@ -315,6 +315,41 @@ void Manager::signal_retired_children(int idx, int signo, bool group)
     }
 }
 
+
+void Manager::transition_main_exit(Unit &u, int status)
+{
+    int signaled = WIFSIGNALED(status) ? 1 : 0;
+    int signo = signaled ? WTERMSIG(status) : 0;
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+
+    u.svc.pid = 0;
+    u.svc.last_status = status;
+
+    if (u.svc.state == FARO_STARTING) {
+        if (!signaled && code == 0) {
+            u.svc.state = FARO_STARTED;
+            if (u.svc.target != FARO_STOPPED) {
+                u.svc.target = FARO_STARTED;
+            }
+            u.svc.failed = 0;
+        } else {
+            u.svc.state = FARO_STOPPED;
+            u.svc.failed = 1;
+        }
+        return;
+    }
+
+    u.svc.state = FARO_STOPPED;
+    if (u.svc.target == FARO_STOPPED) {
+        u.svc.failed = 0;
+    } else if (signaled != 0) {
+        u.svc.failed = !(signo == SIGHUP || signo == SIGINT || signo == SIGTERM ||
+                         signo == SIGUSR1 || signo == SIGUSR2);
+    } else {
+        u.svc.failed = code != 0 ? 1 : 0;
+    }
+}
+
 void Manager::handle_child(pid_t pid, int status)
 {
     for (size_t i = 0; i < units_.size(); i++) {
@@ -409,7 +444,7 @@ void Manager::handle_child(pid_t pid, int status)
         stop_post(idx);
         return;
     }
-    if (u.svc.target == FARO_STOPPED && stage != Stage::Post) {
+    if (u.svc.target == FARO_STOPPED) {
         if (u.svc.state == FARO_STOPPED) {
             // Already finalised (e.g. a start timeout or spawn failure). Reaping
             // the killed child must not clear the recorded failure flag.
@@ -426,12 +461,13 @@ void Manager::handle_child(pid_t pid, int status)
             }
             return;
         }
-        /* For a scripted service the main process may exit after its
-         * successful ExecStart while the stop request is already pending.
-         * That exit must not jump straight to ExecStopPost: the requested
-         * stop still owns an ExecStop phase. */
+        /* ExecStop belongs to a service whose ExecStart actually ran.  A stop
+         * requested during ExecStartPre has no service instance to tear down
+         * yet, so it must go straight to ExecStopPost.  Stage::Post still owns
+         * an ExecStop phase: ExecStart has completed and only a post hook is
+         * running. */
         if (u.svc.type == FARO_TYPE_SCRIPTED && !u.file.spec.exec_stop.empty() &&
-            u.stage != Stage::Stop && u.stage != Stage::StopPost) {
+            (u.stage == Stage::Main || u.stage == Stage::Post)) {
             u.svc.state = FARO_STOPPING;
             u.stage = Stage::Stop;
             if (spawn_command(idx, u.file.spec.exec_stop, Stage::Stop, nullptr) < 0) {
@@ -471,6 +507,14 @@ void Manager::handle_child(pid_t pid, int status)
         close_ready(idx);
     }
     if (stage == Stage::Pre) {
+        if (u.svc.target == FARO_STOPPED) {
+            /* Stop interrupted ExecStartPre before ExecStart ever ran.  This
+             * is a normal cancelled start, not a start failure, and there is
+             * no service instance that ExecStop could tear down. */
+            u.stage = Stage::None;
+            stop_post(idx);
+            return;
+        }
         if (!ok) {
             fail_start(idx, "ExecStartPre failed");
             return;
@@ -511,7 +555,7 @@ void Manager::handle_child(pid_t pid, int status)
         return;
     }
 
-    faro_service_on_exit(&u.svc, status);
+    transition_main_exit(u, status);
     u.svc.failed = detail::exit_is_failure(u.file.spec, status) ? 1 : 0;
     bool want_restart = detail::restart_wanted(u.file.spec, u.svc.failed != 0, status);
 

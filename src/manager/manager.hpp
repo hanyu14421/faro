@@ -137,6 +137,11 @@ public:
     int index_of(const std::string &name) const;
     int index_of_id(uint64_t id) const;
     const std::vector<Unit> &units() const { return units_; }
+    const std::string &units_dir() const { return units_dir_; }
+    const std::vector<std::pair<std::string, std::string>> &environment() const
+    {
+        return env_;
+    }
 
     int start(const std::string &name, std::string &err,
               bool explicit_activation = true);
@@ -267,6 +272,7 @@ private:
     void finalize_bgprocess(int idx, int status);
     void chain_after_exit(int idx);
     void stop_unit(int idx);
+    void transition_main_exit(Unit &u, int status);
     void stop_post(int idx);
     void fail_start(int idx, const std::string &why, bool allow_restart = true);
     void propagate_hard_stop(int idx);

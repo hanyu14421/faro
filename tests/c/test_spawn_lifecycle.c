@@ -85,6 +85,46 @@ static void init_spawn_spec(struct faro_spawn_spec *spec, char *const argv[])
     spec->ready_pipe_write_fd = -1;
 }
 
+
+/* The production state machine lives in Manager.  These local helpers give the
+ * spawn tests the same pre/post conditions without exposing a second lifecycle
+ * entry point from faro_service. */
+static int test_service_start(struct faro_service *svc)
+{
+    svc->state = FARO_STARTING;
+    svc->target = FARO_STARTED;
+    svc->failed = 0;
+    svc->generation++;
+    return 0;
+}
+
+static void test_service_spawned(struct faro_service *svc, pid_t pid)
+{
+    svc->pid = pid;
+    if (svc->type == FARO_TYPE_PROCESS && svc->state == FARO_STARTING) {
+        svc->state = FARO_STARTED;
+    }
+}
+
+static void test_service_exit(struct faro_service *svc, int status)
+{
+    int signaled = WIFSIGNALED(status) ? 1 : 0;
+    int signo = signaled ? WTERMSIG(status) : 0;
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+
+    svc->pid = 0;
+    svc->last_status = status;
+    svc->state = FARO_STOPPED;
+    if (svc->target == FARO_STOPPED) {
+        svc->failed = 0;
+    } else if (signaled != 0) {
+        svc->failed = !(signo == SIGHUP || signo == SIGINT || signo == SIGTERM ||
+                        signo == SIGUSR1 || signo == SIGUSR2);
+    } else {
+        svc->failed = code != 0 ? 1 : 0;
+    }
+}
+
 static int test_spawn_argument_validation(void)
 {
     struct faro_service svc;
@@ -153,19 +193,19 @@ static int test_spawn_exit_statuses(void)
     char *bad_argv[] = {sh_arg, dash_c_arg, bad_cmd, NULL};
 
     faro_service_init(&svc, "spawn-exit", FARO_TYPE_PROCESS);
-    CHECK(faro_service_request_start(&svc) == 0);
+    CHECK(test_service_start(&svc) == 0);
     init_spawn_spec(&spec, ok_argv);
     CHECK(faro_spawn(&svc, &spec, &pid) == 0);
     CHECK(pid > 1);
     CHECK(svc.pid == pid);
-    faro_service_on_spawned(&svc, pid);
+    test_service_spawned(&svc, pid);
     CHECK(svc.state == FARO_STARTED);
     CHECK(reap_until(&records, 1) == 0);
     index = find_child(&records, pid);
     CHECK(index >= 0);
     CHECK(WIFEXITED(records.statuses[index]));
     CHECK(WEXITSTATUS(records.statuses[index]) == 0);
-    faro_service_on_exit(&svc, records.statuses[index]);
+    test_service_exit(&svc, records.statuses[index]);
     CHECK(svc.pid == 0);
     CHECK(svc.last_status == records.statuses[index]);
     CHECK(svc.failed == 0);
@@ -173,16 +213,16 @@ static int test_spawn_exit_statuses(void)
     CHECK(errno == ECHILD);
 
     faro_service_init(&svc, "spawn-nonzero", FARO_TYPE_PROCESS);
-    CHECK(faro_service_request_start(&svc) == 0);
+    CHECK(test_service_start(&svc) == 0);
     init_spawn_spec(&spec, bad_argv);
     CHECK(faro_spawn(&svc, &spec, &pid) == 0);
-    faro_service_on_spawned(&svc, pid);
+    test_service_spawned(&svc, pid);
     CHECK(reap_until(&records, 2) == 0);
     index = find_child(&records, pid);
     CHECK(index >= 0);
     CHECK(WIFEXITED(records.statuses[index]));
     CHECK(WEXITSTATUS(records.statuses[index]) == 23);
-    faro_service_on_exit(&svc, records.statuses[index]);
+    test_service_exit(&svc, records.statuses[index]);
     CHECK(svc.pid == 0);
     CHECK(svc.failed == 1);
     return 0;
@@ -208,14 +248,14 @@ static int test_spawn_signal_exit(void)
     CHECK(sigprocmask(SIG_BLOCK, &blocked, &old_mask) == 0);
 
     faro_service_init(&svc, "spawn-signal", FARO_TYPE_PROCESS);
-    CHECK(faro_service_request_start(&svc) == 0);
+    CHECK(test_service_start(&svc) == 0);
     init_spawn_spec(&spec, argv);
     if (faro_spawn(&svc, &spec, &pid) != 0) {
         (void)sigprocmask(SIG_SETMASK, &old_mask, NULL);
         fprintf(stderr, "faro_spawn failed in signal test\n");
         return 1;
     }
-    faro_service_on_spawned(&svc, pid);
+    test_service_spawned(&svc, pid);
     if (faro_signal_service(pid, SIGTERM) != 0) {
         (void)kill(pid, SIGKILL);
         (void)reap_until(&records, 1);
@@ -236,7 +276,7 @@ static int test_spawn_signal_exit(void)
     CHECK(index >= 0);
     CHECK(WIFSIGNALED(records.statuses[index]));
     CHECK(WTERMSIG(records.statuses[index]) == SIGTERM);
-    faro_service_on_exit(&svc, records.statuses[index]);
+    test_service_exit(&svc, records.statuses[index]);
     CHECK(svc.pid == 0);
     CHECK(svc.failed == 0);
     return 0;

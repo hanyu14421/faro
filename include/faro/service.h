@@ -52,17 +52,9 @@ struct faro_service {
 void faro_service_init(struct faro_service *svc, const char *name,
                        enum faro_type type);
 
-/* Return codes: 0 started/stopped now, 1 already in that state,
- * 2 in progress, 3 target changed, negative errno on refusal. */
-int faro_service_request_start(struct faro_service *svc);
-int faro_service_request_stop(struct faro_service *svc);
-
-/* Called by the manager right after a successful fork/exec. */
-void faro_service_on_spawned(struct faro_service *svc, pid_t pid);
-
-/* Called on child exit. Fills *want_restart when the policy layer should
- * schedule a restart (the manager still applies its own policy and limits). */
-void faro_service_on_exit(struct faro_service *svc, int status);
+/* Faro has exactly one state-machine owner: Manager.  This C module only
+ * describes service state and exposes pure predicates/names used by both the
+ * manager and the control plane.  Do not add start/stop transitions here. */
 
 int faro_service_is_active(const struct faro_service *svc);
 

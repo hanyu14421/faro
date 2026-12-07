@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -1598,6 +1599,87 @@ std::string control_read_line(int fd)
     return nl == std::string::npos ? out : out.substr(0, nl);
 }
 
+std::string control_read_exact(int fd, size_t need)
+{
+    std::string out;
+    char buf[1024];
+
+    while (out.size() < need) {
+        ssize_t n = read(fd, buf, std::min(sizeof(buf), need - out.size()));
+        if (n <= 0) {
+            break;
+        }
+        out.append(buf, static_cast<size_t>(n));
+    }
+    return out;
+}
+
+bool control_write_bytes(int fd, const std::string &bytes)
+{
+    size_t sent = 0;
+
+    while (sent < bytes.size()) {
+        ssize_t n = write(fd, bytes.data() + sent, bytes.size() - sent);
+        if (n <= 0) {
+            return false;
+        }
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+/* Read one dinit binary packet, skipping service-event packets.  Returns the
+ * reply type byte, or 0 on EOF.  Event packets are counted in *events. */
+int control_read_reply(int fd, size_t &events)
+{
+    for (;;) {
+        std::string first = control_read_exact(fd, 1);
+        if (first.size() != 1) {
+            return 0;
+        }
+        unsigned char type = static_cast<unsigned char>(first[0]);
+
+        if (type == 100 || type == 101) {
+            std::string second = control_read_exact(fd, 1);
+            if (second.size() != 1) {
+                return 0;
+            }
+            unsigned char len = static_cast<unsigned char>(second[0]);
+            if (len < 2) {
+                return 0;
+            }
+            std::string rest = control_read_exact(fd, static_cast<size_t>(len - 2));
+            if (rest.size() != static_cast<size_t>(len - 2)) {
+                return 0;
+            }
+            events++;
+            continue;
+        }
+        return type;
+    }
+}
+
+std::string dinit_name_packet(unsigned char cmd, const std::string &name)
+{
+    std::string out;
+
+    out.push_back(static_cast<char>(cmd));
+    uint16_t len = static_cast<uint16_t>(name.size());
+    out.append(reinterpret_cast<const char *>(&len), sizeof(len));
+    out += name;
+    return out;
+}
+
+std::string dinit_handle_packet(unsigned char cmd, uint8_t flags, uint32_t handle)
+{
+    std::string out;
+
+    out.push_back(static_cast<char>(cmd));
+    out.push_back(static_cast<char>(flags));
+    out.append(reinterpret_cast<const char *>(&handle), sizeof(handle));
+    return out;
+}
+
 int test_bare_ipv6_listen_is_rejected()
 {
     TempTree tree;
@@ -2007,16 +2089,8 @@ int test_scripted_start_exit_runs_stop_hooks()
     int idx = manager.index_of("script.service");
     CHECK(idx >= 0);
     CHECK(manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STARTING);
-    pid_t pid = manager.units()[static_cast<size_t>(idx)].main_pid;
-    CHECK(pid > 0);
-    (void)kill(pid, SIGKILL);
-    int status = 0;
-    CHECK(waitpid(pid, &status, 0) == pid);
-    faro::Unit &u = const_cast<faro::Unit &>(manager.units()[static_cast<size_t>(idx)]);
-    u.svc.target = FARO_STOPPED;
-    u.stop_deadline_ns = faro_now_ns() + 5000000000ull;
-    u.stop_final_sent = false;
-    manager.handle_child(pid, status);
+    CHECK(manager.units()[static_cast<size_t>(idx)].stage == faro::Stage::Post);
+    CHECK(manager.stop("script.service", err) == 0);
 
     bool stopped = false;
     for (int attempt = 0; attempt < 500 && !stopped; attempt++) {
@@ -2040,6 +2114,192 @@ int test_scripted_start_exit_runs_stop_hooks()
     CHECK(second == "post");
     std::string extra;
     CHECK(!std::getline(in, extra));
+    return 0;
+}
+
+int test_stop_during_start_pre_skips_exec_stop()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string order = tree.path + "/order";
+    CHECK(tree.write_unit("script.service",
+                          "type = scripted\n"
+                          "faro-exec-start-pre = /bin/sleep 5\n"
+                          "command = /bin/sleep 5\n"
+                          "stop-command = /bin/sh -c 'echo stop >> " + order + "'\n"
+                          "faro-exec-stop-post = /bin/sh -c 'echo post >> " + order + "'\n"
+                          "stop-timeout = 2\n"
+                          "restart = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("script.service", err) == 0);
+    int idx = manager.index_of("script.service");
+    CHECK(idx >= 0);
+    CHECK(manager.units()[static_cast<size_t>(idx)].stage == faro::Stage::Pre);
+    CHECK(manager.units()[static_cast<size_t>(idx)].aux_pid > 0);
+    CHECK(manager.stop("script.service", err) == 0);
+
+    bool stopped = false;
+    for (int attempt = 0; attempt < 500 && !stopped; attempt++) {
+        if (faro_loop_run_once(&loop.loop, 16) < 0) {
+            break;
+        }
+        manager.on_sigchld();
+        manager.advance();
+        stopped = manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STOPPED;
+        if (!stopped) {
+            usleep(2000);
+        }
+    }
+    CHECK(stopped);
+    CHECK(manager.units()[static_cast<size_t>(idx)].svc.failed == 0);
+
+    std::ifstream in(order);
+    std::string line;
+    bool saw_stop = false;
+    bool saw_post = false;
+    while (std::getline(in, line)) {
+        if (line == "stop") {
+            saw_stop = true;
+        } else if (line == "post") {
+            saw_post = true;
+        }
+    }
+    CHECK(!saw_stop);
+    CHECK(saw_post);
+    return 0;
+}
+
+int test_stop_during_start_post_runs_exec_stop()
+{
+    if (access("/usr/bin/python3", X_OK) != 0) {
+        return 0;
+    }
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string order = tree.path + "/order";
+    const std::string hook = tree.path + "/post.py";
+    {
+        std::ofstream out(hook);
+        out << "import time\n"
+               "time.sleep(5)\n";
+        CHECK(out.good());
+    }
+    CHECK(chmod(hook.c_str(), 0755) == 0);
+    CHECK(tree.write_unit("script.service",
+                          "type = scripted\n"
+                          "command = /bin/sh -c 'echo main >> " + order + "'\n"
+                          "faro-exec-start-post = /usr/bin/python3 " + hook + "\n"
+                          "stop-command = /bin/sh -c 'echo stop >> " + order + "'\n"
+                          "faro-exec-stop-post = /bin/sh -c 'echo stoppost >> " + order + "'\n"
+                          "stop-timeout = 2\n"
+                          "restart = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("script.service", err) == 0);
+    int idx = manager.index_of("script.service");
+    CHECK(idx >= 0);
+
+    bool post_running = false;
+    for (int attempt = 0; attempt < 500 && !post_running; attempt++) {
+        if (faro_loop_run_once(&loop.loop, 16) < 0) {
+            break;
+        }
+        manager.on_sigchld();
+        manager.advance();
+        post_running = manager.units()[static_cast<size_t>(idx)].stage == faro::Stage::Post &&
+                       manager.units()[static_cast<size_t>(idx)].aux_pid > 0 &&
+                       manager.units()[static_cast<size_t>(idx)].main_pid == 0;
+        if (!post_running) {
+            usleep(2000);
+        }
+    }
+    CHECK(post_running);
+    CHECK(manager.stop("script.service", err) == 0);
+
+    bool stopped = false;
+    for (int attempt = 0; attempt < 500 && !stopped; attempt++) {
+        if (faro_loop_run_once(&loop.loop, 16) < 0) {
+            break;
+        }
+        manager.on_sigchld();
+        manager.advance();
+        stopped = manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STOPPED;
+        if (!stopped) {
+            usleep(2000);
+        }
+    }
+    CHECK(stopped);
+
+    std::ifstream in(order);
+    std::string first, second, third;
+    CHECK(static_cast<bool>(std::getline(in, first)));
+    CHECK(first == "main");
+    CHECK(static_cast<bool>(std::getline(in, second)));
+    CHECK(second == "stop");
+    CHECK(static_cast<bool>(std::getline(in, third)));
+    CHECK(third == "stoppost");
+    std::string extra;
+    CHECK(!std::getline(in, extra));
+    return 0;
+}
+
+int test_reload_clears_missing_hard_dependency()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 2\n"
+                          "restart = no\n"
+                          "depends-on = ghost.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    int app = manager.index_of("app.service");
+    CHECK(app >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].missing_reqs.size() == 1);
+    CHECK(manager.start("app.service", err) != 0);
+    CHECK(err.find("missing required dependency: ghost") != std::string::npos);
+
+    CHECK(tree.write_unit("ghost.service",
+                          "type = process\n"
+                          "command = /bin/sleep 2\n"
+                          "restart = no\n"));
+    CHECK(manager.reload_one_unit("ghost.service", err) == 0);
+    app = manager.index_of("app.service");
+    CHECK(app >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].missing_reqs.empty());
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    int ghost = manager.index_of("ghost.service");
+    CHECK(ghost >= 0);
+    pid_t ghost_pid = manager.units()[static_cast<size_t>(ghost)].main_pid;
+    CHECK(app_pid > 0 && ghost_pid > 0);
+
+    CHECK(manager.stop("app.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STOPPED);
+    CHECK(manager.stop("ghost.service", err) == 0);
+    CHECK(waitpid(ghost_pid, &status, 0) == ghost_pid);
+    manager.handle_child(ghost_pid, status);
     return 0;
 }
 
@@ -4543,6 +4803,104 @@ int test_reload_rebuilds_active_template_instance()
     return 0;
 }
 
+
+int test_dinit_binary_control_protocol()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("sleeper.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "restart = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    const std::string path = tree.path + "/control.sock";
+    faro::Control control(&loop.loop, manager, path);
+    CHECK(control.listen(err));
+    manager.set_event_sink([&control](const std::string &line) { control.publish(line); });
+
+    int client = control_connect(path);
+    CHECK(client >= 0);
+
+    /* QUERYVERSION: reply 58, min version 1, server version 6. */
+    CHECK(control_write_bytes(client, std::string(1, static_cast<char>(0))));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    std::string reply = control_read_exact(client, 5);
+    CHECK(reply.size() == 5);
+    CHECK(static_cast<unsigned char>(reply[0]) == 58);
+    CHECK(static_cast<unsigned char>(reply[3]) == 6);
+
+    /* LOADSERVICE: 59, state, handle, target. */
+    CHECK(control_write_bytes(client, dinit_name_packet(2, "sleeper.service")));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_exact(client, 7);
+    CHECK(reply.size() == 7);
+    CHECK(static_cast<unsigned char>(reply[0]) == 59);
+    CHECK(static_cast<unsigned char>(reply[1]) == FARO_STOPPED);
+    uint32_t handle = 0;
+    std::memcpy(&handle, reply.data() + 2, sizeof(handle));
+    CHECK(handle == 0);
+
+    /* SERVICESTATUS6: 70, reserved byte, status buffer (30 bytes). */
+    std::string status = std::string(1, static_cast<char>(28));
+    status.append(reinterpret_cast<const char *>(&handle), sizeof(handle));
+    CHECK(control_write_bytes(client, status));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_exact(client, 32);
+    CHECK(reply.size() == 32);
+    CHECK(static_cast<unsigned char>(reply[0]) == 70);
+    CHECK(reply[1] == '\0');
+    CHECK(static_cast<unsigned char>(reply[2]) == FARO_STOPPED);
+
+    /* STARTSERVICE: PREACK not requested.  A STARTED event may arrive before
+     * the ACK; the reply reader skips events the same way dinitctl does. */
+    size_t events = 0;
+    CHECK(control_write_bytes(client, dinit_handle_packet(3, 0, handle)));
+    CHECK(run_loop_for(&loop.loop, 300ull * 1000000ull));
+    int type = control_read_reply(client, events);
+    CHECK(type == 50 || type == 61);
+    CHECK(events >= 1);
+    int idx = manager.index_of("sleeper.service");
+    CHECK(idx >= 0);
+    CHECK(manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STARTED);
+
+    /* Binary status sees the same live process. */
+    CHECK(control_write_bytes(client, status));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_exact(client, 32);
+    CHECK(reply.size() == 32);
+    CHECK(static_cast<unsigned char>(reply[0]) == 70);
+    CHECK(static_cast<unsigned char>(reply[2]) == FARO_STARTED);
+
+    /* STOPSERVICE with the gentle flag. */
+    CHECK(control_write_bytes(client, dinit_handle_packet(4, 2, handle)));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    type = control_read_reply(client, events);
+    CHECK(type == 50 || type == 61 || type == 68);
+    pid_t pid = manager.units()[static_cast<size_t>(idx)].main_pid;
+    CHECK(pid > 1);
+    int wait_status = 0;
+    CHECK(waitpid(pid, &wait_status, 0) == pid);
+    manager.handle_child(pid, wait_status);
+    CHECK(manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STOPPED);
+
+    /* UNLOADSERVICE: 5-byte packet, ACK. */
+    std::string unload = std::string(1, static_cast<char>(9));
+    unload.append(reinterpret_cast<const char *>(&handle), sizeof(handle));
+    CHECK(control_write_bytes(client, unload));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    type = control_read_reply(client, events);
+    CHECK(type == 50);
+    CHECK(manager.index_of("sleeper.service") < 0);
+
+    (void)close(client);
+    return 0;
+}
 }  // namespace
 
 int main()
@@ -4613,6 +4971,7 @@ int main()
         test_control_named_reload_and_environment_events() != 0 ||
         test_on_unit_inactive_fires_once_per_stop() != 0 ||
         test_control_reply_error_closes_connection() != 0 ||
+        test_dinit_binary_control_protocol() != 0 ||
         test_suffixless_timer_lookup_and_enable() != 0 ||
         test_bgprocess_stop_ignores_stale_pid_file() != 0 ||
         test_manual_start_cancels_pending_automatic_restart() != 0 ||
@@ -4622,6 +4981,9 @@ int main()
         test_missing_hard_dependency_fails_start() != 0 ||
         test_self_hard_dependency_is_a_cycle() != 0 ||
         test_scripted_start_exit_runs_stop_hooks() != 0 ||
+        test_stop_during_start_pre_skips_exec_stop() != 0 ||
+        test_stop_during_start_post_runs_exec_stop() != 0 ||
+        test_reload_clears_missing_hard_dependency() != 0 ||
         test_retired_main_does_not_outlive_new_main() != 0 ||
         test_sigkill_is_failure() != 0) {
         return 1;

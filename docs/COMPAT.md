@@ -71,7 +71,9 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
   with `READY=1`, `STATUS=`, `WATCHDOG=1`,
   `RELOADING=`, `STOPPING=`, `MAINPID=`, `ERRNO=`; `faro-notify-access`,
   `faro-watchdog-sec`; no libsystemd link.
-- Control: `faro-ctl` over line-delimited JSON; `hello`, `ping`, `version`,
+- Control: `faro-ctl` over line-delimited JSON and dinit control-protocol v6
+  binary packets on the same socket (auto-detected by the first byte);
+  `hello`, `ping`, `version`,
   `help`, `status`, `list`, `is-started`, `is-failed`, `catlog`, `environment`,
   `reload`, `exec-reload`, `query-load-mech`, `start`, `stop`, `restart`,
   `release`, `wake`, `pin`, `unpin`,

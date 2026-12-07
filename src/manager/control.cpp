@@ -257,10 +257,11 @@ void Control::flush_conn(Conn &c)
 
 void Control::publish(const std::string &line)
 {
+    publish_binary_event(line);
     std::vector<int> dead;
 
     for (auto &c : conns_) {
-        if (!c.subscriber || c.fd < 0) {
+        if (!c.subscriber || c.fd < 0 || c.mode == Mode::Binary) {
             continue;
         }
         c.outbuf += line;
@@ -291,10 +292,11 @@ void Control::publish(const std::string &line)
 
 void Control::publish_env(const std::string &line)
 {
+    publish_binary_env(line);
     std::vector<int> dead;
 
     for (auto &c : conns_) {
-        if (!c.env_subscriber || c.fd < 0) {
+        if (!c.env_subscriber || c.fd < 0 || c.mode == Mode::Binary) {
             continue;
         }
         c.outbuf += line;
@@ -364,6 +366,41 @@ void Control::read_ready(int fd)
             c->buf.append(buf, static_cast<size_t>(n));
             if (c->buf.size() > 65536) {
                 goto drop;
+            }
+            if (c->mode == Mode::Undecided && !c->buf.empty()) {
+                unsigned char first = static_cast<unsigned char>(c->buf[0]);
+
+                /* dinit control packets start with a command byte below 31;
+                 * Faro's line protocol starts with the JSON object brace. */
+                c->mode = first <= 30 ? Mode::Binary : Mode::Json;
+            }
+            if (c->mode == Mode::Binary) {
+                for (;;) {
+                    size_t need = 0;
+                    BinaryRead state = binary_packet_length(c->buf, need);
+
+                    if (state == BinaryRead::NeedMore) {
+                        break;
+                    }
+                    if (state == BinaryRead::Bad) {
+                        reply_raw(fd, std::string(1, static_cast<char>(52)));
+                        goto drop;
+                    }
+                    std::string packet = c->buf.substr(0, need);
+                    c->buf.erase(0, need);
+                    handle_binary_packet(fd, packet);
+                    c = nullptr;
+                    for (auto &item : conns_) {
+                        if (item.fd == fd) {
+                            c = &item;
+                            break;
+                        }
+                    }
+                    if (c == nullptr) {
+                        goto drop;
+                    }
+                }
+                continue;
             }
             for (;;) {
                 size_t nl = c->buf.find('\n');

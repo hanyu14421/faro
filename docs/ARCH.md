@@ -30,7 +30,7 @@
  src/env/        host/container/cgroup detection
  src/ipc/        flat-JSON encode/decode for the control protocol
  src/log/        text log writer
- src/core/       service state machine (C), spawn/signal (C)
+ src/core/       service descriptor, spawn/signal (C)
  src/event/      event loop (C), child reaping (C)
 ```
 
@@ -63,8 +63,11 @@ and up to 64 deferred jobs.
 ## Manager
 
 `Manager` owns the vector of `Unit`, the environment, and the run state. It is
-the only code that changes `faro_service` fields, other than the service
-functions in `src/core/service.c` which implement the documented transitions.
+the **only** state-machine owner: every transition of `faro_service` fields is
+performed by `Manager` (including `transition_main_exit`). `src/core/service.c`
+is deliberately a descriptor plus pure helpers (`faro_service_init`,
+`faro_state_name`, `faro_service_is_active`); it has no second start/stop entry
+point.
 
 Ordering of a start:
 
@@ -72,8 +75,8 @@ Ordering of a start:
 2. `advance()` resolves requirements: start hard deps first, mark broken chains;
 3. `start_unit()` sets `STARTING`, then `spawn_stage()` forks `ExecStartPre`
    or the main command;
-4. child exit → `handle_child()` walks the pre/main chain, then hands the
-   status to `faro_service_on_exit()` for failure classification;
+4. child exit → `handle_child()` walks the pre/main chain, then
+   `Manager::transition_main_exit()` records the status and failure class;
 5. restart is a timer, never a busy loop.
 
 Async objects (timers, notify fds, socket watches) never store a vector index.

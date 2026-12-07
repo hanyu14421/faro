@@ -114,8 +114,12 @@ exactly once, and publish `STOPPED`. A one-shot `scripted` unit that has no
 process runs `stop-command` instead of signalling. If a scripted `ExecStart`
 process exits while a stop request is already pending, the stop path still
 runs its `ExecStop`/`stop-command` phase before `ExecStopPost`; it does not
-jump directly to `ExecStopPost`. Hook failure or a hook
-that cannot be spawned is a warning; it never marks a running service as
+jump directly to `ExecStopPost`. `ExecStop` is eligible only after `ExecStart`
+has actually spawned (the main/post stage). A stop that cancels
+`ExecStartPre`, or a start whose `ExecStartPre` failed while a stop was
+pending, has no service instance to tear down: it skips `ExecStop` and
+proceeds to `ExecStopPost` without marking the unit failed. Hook failure or a
+hook that cannot be spawned is a warning; it never marks a running service as
 failed to start and never aborts the stop path.
 
 Lifecycle timers are one-shot event-loop slots. Stop, start and mount timeouts
@@ -133,6 +137,8 @@ sent the final signal and reaped; a later `stop` on an already-`STOPPED` unit
 also cleans up any retired main instead of returning early. `finished()` and
 PID 1 shutdown wait for every tracked child, including retired mains, so a
 unit cannot publish a fully stopped state while the old main is still alive.
+Shutdown also sweeps retired mains on units that are already `STOPPED`; the
+normal stopped fast path is otherwise skipped and would leave PID 1 waiting.
 
 `ExecStop` and `ExecStopPost` are sequential. `ExecStopPost` gets its own
 bounded timer: the same `stop-timeout` is restarted when the hook is spawned,
@@ -282,6 +288,10 @@ to say "the user, not the graph, decides":
   cannot be started, automatically or explicitly, until unpinned; a hard
   dependent pulling it in does not override the pin, so that dependent stays
   blocked. A pin-started unit whose start fails has its pin removed.
+  This follows dinit's `failed_to_start()`: it clears `pinned_started`, drops
+  explicit activation and sets the desired state to STOPPED before deciding on
+  a restart. Faro therefore also suppresses an automatic restart in the same
+  failure path that removed the pin; a later explicit start can retry cleanly.
   A start pin propagates through the hard graph: every hard dependency becomes
   dept-pinned and cannot be stopped or restarted while the pin holds.  The
   derived flags are recomputed after pin/unpin, runtime `add-dep`/`rm-dep`,
@@ -991,6 +1001,27 @@ is the only command whose reply is not a single object.
   state source (child exit, timer, socket, control command) is covered without
   scattering emit calls through the state machine.
 - `unsubscribe` does not exist: close the connection.
+
+### dinit binary protocol
+
+The same control socket also accepts dinit control-protocol v6 packets. A
+connection is classified by its first byte: `<= 30` is a dinit command, `{` is
+Faro line-JSON. Handles are connection-local and map to stable unit ids, so
+reload cannot invalidate an outstanding client references.
+
+Implemented commands: `QUERYVERSION`, `FINDSERVICE`, `LOADSERVICE`,
+`STARTSERVICE`, `STOPSERVICE`, `WAKESERVICE`, `RELEASESERVICE`, `UNPINSERVICE`,
+`LISTSERVICES(5)`, `UNLOADSERVICE`, `SHUTDOWN`, `ADD_DEP`/`REM_DEP`,
+`ENABLESERVICE`, `QUERY_LOAD_MECH`, `QUERYSERVICENAME`, `RELOADSERVICE`,
+`SETENV`, `SERVICESTATUS(5/6)`, `SETTRIGGER`, `CATLOG`, `SIGNAL`,
+`QUERYSERVICEDSCDIR`, `CLOSEHANDLE`, `GETALLENV`, `LISTENENV`.
+
+Status buffers carry the real pid and file mtime so `dinitctl status/start`
+does not warn about a stale service description. Service events are emitted as
+both `SERVICEEVENT5` and legacy `SERVICEEVENT`; restart synthesizes the
+`STOPPED` transition when a synchronous restart would otherwise skip it.
+`SHUTDOWN` uses dinit's `shutdown_type_t` values: 2 halt, 3 poweroff, 4 reboot.
+REMAIN, SOFTREBOOT and KEXEC are refused with `NAK` without stopping services.
 
 ## 15. M0 scope
 

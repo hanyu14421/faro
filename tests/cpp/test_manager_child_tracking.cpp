@@ -3418,6 +3418,67 @@ int test_persistent_timer_consumes_missed_event_when_target_active()
     return 0;
 }
 
+int test_template_dynamic_dependencies_and_validation()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string mount_point = tree.path + "/mountpoint";
+    CHECK(tree.write_unit("data.mount",
+                          "type = mount\n"
+                          "what = none\n"
+                          "where = " + mount_point + "\n"
+                          "fstype = tmpfs\n"));
+    CHECK(tree.write_unit("sink.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("waiter.service",
+                          "type = internal\n"));
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "before = waiter\n"
+                          "faro-requires-mounts-for = " + mount_point + "\n"
+                          "faro-log-to = sink.service\n"));
+    CHECK(tree.write_unit("bad.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = ghost@$1.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.ensure_instance("app@one", err) == 0);
+    int app = manager.index_of("app@one.service");
+    int waiter = manager.index_of("waiter");
+    int mount = manager.index_of("data.mount");
+    int sink = manager.index_of("sink.service");
+    CHECK(app >= 0 && waiter >= 0 && mount >= 0 && sink >= 0);
+
+    const faro::Unit &app_unit = manager.units()[static_cast<size_t>(app)];
+    CHECK(std::find(app_unit.reqs.begin(), app_unit.reqs.end(), mount) !=
+          app_unit.reqs.end());
+    CHECK(std::find(manager.units()[static_cast<size_t>(waiter)].after.begin(),
+                    manager.units()[static_cast<size_t>(waiter)].after.end(),
+                    app) != manager.units()[static_cast<size_t>(waiter)].after.end());
+    CHECK(app_unit.log_path ==
+          manager.units()[static_cast<size_t>(sink)].log_path);
+
+    /* Invalid template names never reach a path join. */
+    CHECK(manager.ensure_instance("../outside@x", err) != 0);
+    CHECK(err.find("invalid template instance name") != std::string::npos);
+    CHECK(manager.ensure_instance("app@one/extra", err) != 0);
+    CHECK(err.find("invalid template instance name") != std::string::npos);
+
+    /* A failed recursive instantiation rolls back every unit it created. */
+    size_t before = manager.units().size();
+    CHECK(manager.ensure_instance("bad@one", err) != 0);
+    CHECK(manager.units().size() == before);
+    return 0;
+}
+
 int test_template_instance_enable_and_boot()
 {
     TempTree tree;
@@ -3541,6 +3602,7 @@ int main()
         test_removed_live_service_is_not_replaced_by_same_name_target() != 0 ||
         test_restart_waits_for_old_child_before_new_instance() != 0 ||
         test_template_instances_expand_arguments() != 0 ||
+        test_template_dynamic_dependencies_and_validation() != 0 ||
         test_template_instance_enable_and_boot() != 0 ||
         test_reload_rebuilds_active_template_instance() != 0 ||
         test_reload_refuses_identity_change_while_running() != 0 ||

@@ -182,6 +182,11 @@ the backing template file, and `start_boot` resolves that link before building
 the boot gate.  A stopped instance may be dropped by a later reload and recreated
 on demand.  A running instance is re-expanded from the current template on
 reload, subject to the same identity checks as an ordinary running service.
+Template expansion covers `Before=` ordering, `RequiresMountsFor=` mount
+wiring, and `faro-log-to` resolution, not only command/env substitution.
+Instance names are unit names: path separators and `.`/`..` are rejected before
+the template base is joined into the units directory.  A failed recursive
+instantiation rolls back every unit created for that request.
 Service templates are limited to `type = service` definitions.
 
 A hard dependency graph (`depends-on` plus `depends-ms`) must be acyclic. A

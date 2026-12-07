@@ -24,7 +24,10 @@ These are design decisions, not missing features.
 - Service templates are supported for `base@argument` service instances.  Other
   unit kinds cannot be parameterised.  `start`, `stop`, `restart`, `status`,
   `enable`, and boot links instantiate on demand; `list` can only show instances
-  that already exist because it does not enumerate possible arguments.
+  that already exist because it does not enumerate possible arguments.  Template
+  `Before=`, `RequiresMountsFor=`, and log targets are resolved on instantiation;
+  invalid instance names and failed recursive instantiations are rejected without
+  leaving partial units behind.
 
 ## Supported now
 

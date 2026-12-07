@@ -246,8 +246,12 @@ int Manager::template_instance_file(const std::string &name, UnitFile &tmpl,
     std::string norm = strip_unit_suffix(name);
     size_t at = norm.rfind('@');
 
-    if (at == std::string::npos || at == 0 || at + 1 == norm.size()) {
-        err = "not a template instance: " + name;
+    /* The instance name is a unit name, not a path.  Reject separators and
+     * dot components before the base is joined into the units directory. */
+    if (norm.find('/') != std::string::npos ||
+        norm.find('\0') != std::string::npos || norm == "." || norm == ".." ||
+        at == std::string::npos || at == 0 || at + 1 == norm.size()) {
+        err = "invalid template instance name: " + name;
         return -1;
     }
     std::string base = norm.substr(0, at);
@@ -288,8 +292,10 @@ int Manager::instantiate(const std::string &name, std::string &err)
     std::string norm = strip_unit_suffix(name);
     size_t at = norm.rfind('@');
 
-    if (at == std::string::npos || at == 0 || at + 1 == norm.size()) {
-        err = "not a template instance: " + name;
+    if (norm.find('/') != std::string::npos ||
+        norm.find('\0') != std::string::npos || norm == "." || norm == ".." ||
+        at == std::string::npos || at == 0 || at + 1 == norm.size()) {
+        err = "invalid template instance name: " + name;
         return -1;
     }
     if (std::find(instantiate_stack_.begin(), instantiate_stack_.end(), norm) !=
@@ -301,6 +307,7 @@ int Manager::instantiate(const std::string &name, std::string &err)
     if (template_instance_file(norm, tmpl, err) != 0) {
         return -1;
     }
+    size_t start_size = units_.size();
     Unit u;
     u.id = next_id_++;
     u.key = norm + ".service";
@@ -314,43 +321,40 @@ int Manager::instantiate(const std::string &name, std::string &err)
                     ? log_dir_ + "/" + norm + ".log"
                     : u.file.spec.logfile;
 
+    /* Resolve every parameterised dependency before publishing this unit so a
+     * failed instantiation does not leave a half-built graph behind. */
     instantiate_stack_.push_back(norm);
     bool deps_ok = true;
-    auto resolve = [&](const std::vector<std::string> &names,
-                       std::vector<int> &out) {
-        for (const auto &dep_name : names) {
-            int idx = index_of(dep_name);
-
-            if (idx < 0 && dep_name.find('@') != std::string::npos) {
-                if (instantiate(dep_name, err) != 0) {
-                    deps_ok = false;
-                    continue;
-                }
-                idx = index_of(dep_name);
-            }
-            if (idx < 0) {
-                note("ERR", "unit " + norm + ": dependency not found: " + dep_name);
-                continue;
-            }
-            if (std::find(out.begin(), out.end(), idx) == out.end()) {
-                out.push_back(idx);
+    const std::vector<std::string> *dep_lists[] = {
+        &u.file.spec.requires_names,   &u.file.spec.wants_names,
+        &u.file.spec.milestones_names, &u.file.spec.after_names,
+        &u.file.spec.before_names,     &u.file.spec.prepared_names,
+    };
+    for (const auto *names : dep_lists) {
+        for (const auto &dep_name : *names) {
+            if (index_of(dep_name) < 0 &&
+                dep_name.find('@') != std::string::npos &&
+                instantiate(dep_name, err) != 0) {
+                deps_ok = false;
             }
         }
-    };
-
-    resolve(u.file.spec.requires_names, u.reqs);
-    resolve(u.file.spec.wants_names, u.wants);
-    resolve(u.file.spec.milestones_names, u.milestones);
-    resolve(u.file.spec.after_names, u.after);
+    }
     instantiate_stack_.pop_back();
     if (!deps_ok) {
+        units_.resize(start_size);
+        refresh_pin_propagation();
         return -1;
     }
     units_.push_back(std::move(u));
-    std::string cycle;
+    std::string ignored;
 
+    resolve_deps(ignored);
+    resolve_log_targets();
+    std::string cycle;
     if (!hard_dependency_cycle(cycle)) {
-        units_.pop_back();
+        units_.resize(start_size);
+        resolve_deps(ignored);
+        resolve_log_targets();
         err = cycle;
         return -1;
     }

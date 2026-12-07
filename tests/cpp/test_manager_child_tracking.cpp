@@ -2761,6 +2761,68 @@ int test_prepared_by_waits_for_target_and_hard_dependents()
     return 0;
 }
 
+int test_dependency_failure_retry_then_exhausts_limit()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("db.service",
+                          "type = scripted\n"
+                          "command = /bin/false\n"
+                          "restart = no\n"));
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"
+                          "restart = always\n"
+                          "restart-delay = 0\n"
+                          "restart-limit-count = 2\n"
+                          "restart-limit-interval = 3600\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    (void)manager.start("app.service", err);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int db = manager.index_of("db.service");
+    CHECK(app >= 0 && db >= 0);
+
+    int status = 0;
+    for (int round = 0; round < 100 && manager.units()[static_cast<size_t>(db)].main_pid > 0;
+         round++) {
+        pid_t pid = manager.units()[static_cast<size_t>(db)].main_pid;
+        pid_t reaped = waitpid(pid, &status, WNOHANG);
+
+        if (reaped > 0) {
+            manager.handle_child(reaped, status);
+        }
+        manager.advance();
+        usleep(1000);
+    }
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.failed == 1);
+    CHECK(manager.units()[static_cast<size_t>(app)].restart_count == 1);
+    CHECK(manager.units()[static_cast<size_t>(app)].restart_pending);
+    CHECK(manager.units()[static_cast<size_t>(app)].restart_timer >= 0);
+
+    /* The first retry is allowed, but it fails again on the same dead
+     * dependency and consumes the second start-limit slot. */
+    CHECK(run_loop_for(&loop.loop, 50ull * 1000000ull));
+    manager.advance();
+    const faro::Unit &u = manager.units()[static_cast<size_t>(app)];
+    CHECK(u.svc.state == FARO_STOPPED);
+    CHECK(u.svc.target == FARO_STOPPED);
+    CHECK(u.svc.failed == 1);
+    CHECK(u.restart_count == 1);
+    CHECK(!u.restart_pending);
+    CHECK(u.restart_timer < 0);
+    CHECK(u.main_pid == 0);
+    return 0;
+}
+
 int test_reload_keeps_prepared_wait_across_index_reorder()
 {
     TempTree tree;
@@ -3069,6 +3131,7 @@ int main()
         test_start_cancels_deferred_restart_intent() != 0 ||
         test_prepared_by_waits_for_target_and_hard_dependents() != 0 ||
         test_reload_keeps_prepared_wait_across_index_reorder() != 0 ||
+        test_dependency_failure_retry_then_exhausts_limit() != 0 ||
         test_shared_dependency_keeps_running_when_one_edge_is_removed() != 0 ||
         test_permanent_dependency_failure_stops_all_dependents_without_retries() != 0 ||
         test_pin_started_keeps_service_running() != 0 ||

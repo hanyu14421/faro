@@ -263,6 +263,18 @@ void Manager::fail_start(int idx, const std::string &why, bool allow_restart)
 {
     Unit &u = units_[idx];
 
+    /* Several paths can report the same failed attempt (advance sees the
+     * broken dependency, then sweep_failures propagates it).  A retry that is
+     * already scheduled or a restart already waiting for the old process must
+     * not be replaced by a second one, or the limit is consumed twice and two
+     * restart timers are created. */
+    if (u.restart_pending || u.restart_after_stop) {
+        if (u.main_pid > 0 || u.svc.pid > 0 || u.aux_pid > 0) {
+            u.svc.target = FARO_STOPPED;
+            stop_unit(idx);
+        }
+        return;
+    }
     if (u.svc.pinned == 2) {
         /* dinit clears a start pin when the pinned service fails to start,
          * whichever path detected the failure. */

@@ -29,12 +29,18 @@ void Manager::handle_restart_timer(int idx)
 
     u.restart_timer = -1;
     u.restart_deadline_ns = 0;
+    u.restart_pending = false;
     if (shutting_down_ || u.svc.target != FARO_STARTED ||
         (u.svc.state != FARO_STOPPED && !(u.smooth_restarting && u.svc.state == FARO_STARTING))) {
-        u.restart_pending = false;
         return;
     }
-    (void)start_unit(idx);
+    /* Do not call start_unit directly: that would bypass the dependency gate.
+     * A retry whose hard dependency is still failed must fail through
+     * advance()/fail_start() and consume the next start-limit slot, not spawn
+     * anyway. */
+    u.start_attempt_recorded = false;
+    u.svc.failed = 0;
+    u.failure_propagated = false;
     advance();
 }
 

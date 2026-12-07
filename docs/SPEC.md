@@ -196,7 +196,10 @@ Each dependent then applies its own `restart` policy, bounded by its
 `restart-limit-count` / `restart-limit-interval` window. A dependent that
 never spawned because a hard dependency failed still consumes one start-limit
 slot, so dependency failures cannot retry forever with an empty start history.
-A permanently
+A repeated report of the same failed attempt does not create a second retry
+timer or consume another slot. When a scheduled automatic retry fires it is
+re-checked through the dependency gate first: a still-failed hard dependency
+consumes the next slot instead of letting the service spawn anyway. A permanently
 failed dependency cannot retry forever.  This matches dinit 0.23 rather than
 silently suppressing the dependent's policy. A forced operator stop also stops hard dependents recursively; the
 dependency waits until those dependents have actually reached `STOPPED`

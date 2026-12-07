@@ -315,7 +315,8 @@ is updated and any one-shot completion marker from the old definition is
 discarded. A running timer is rearmed from the new definition, so changes to
 `faro-on-calendar`, `faro-on-boot`, or intervals take effect immediately;
 its last nominal onset is preserved to avoid replaying an already-fired
-calendar slot.
+calendar slot, and `faro-on-active` keeps counting from the original timer
+activation instead of restarting its clock on every reload.
 
 Unit identity during reload is the full key including its suffix. A newly
 loaded `worker.target` therefore does not stand in for a removed

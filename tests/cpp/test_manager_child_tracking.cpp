@@ -1561,6 +1561,49 @@ int test_reload_rearms_running_timer()
     return 0;
 }
 
+
+int test_reload_preserves_on_active_baseline()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("tick.timer",
+                          "type = timer\n"
+                          "faro-on-active = 2\n"
+                          "faro-unit = worker.service\n"));
+    CHECK(tree.write_unit("worker.service",
+                          "type = scripted\n"
+                          "command = /bin/true\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("tick.timer", err) == 0);
+    int index = manager.index_of("tick.timer");
+    CHECK(index >= 0);
+    const uint64_t started = manager.units()[static_cast<size_t>(index)].timer_started_ns;
+    const uint64_t old_next = manager.units()[static_cast<size_t>(index)].timer_next_ns;
+    CHECK(started != 0);
+    CHECK(old_next > faro_now_ns());
+
+    /* Simulate part of the activation interval elapsing.  Reload must keep
+     * the original activation baseline, not restart the two-second clock. */
+    usleep(800 * 1000);
+    CHECK(manager.reload(err));
+
+    index = manager.index_of("tick.timer");
+    CHECK(index >= 0);
+    const faro::Unit &new_unit = manager.units()[static_cast<size_t>(index)];
+    CHECK(new_unit.timer_started_ns == started);
+    CHECK(new_unit.timer_next_ns > faro_now_ns());
+    CHECK(new_unit.timer_next_ns < old_next + 200ull * 1000000ull);
+
+    CHECK(manager.stop("tick.timer", err) == 0);
+    return 0;
+}
+
 int test_persistent_timer_consumes_missed_event_when_target_active()
 {
     TempTree tree;
@@ -1628,6 +1671,7 @@ int main()
         test_restart_timer_survives_timer_exhaustion() != 0 ||
         test_timer_unit_rearms_after_slot_exhaustion() != 0 ||
         test_reload_rearms_running_timer() != 0 ||
+        test_reload_preserves_on_active_baseline() != 0 ||
         test_persistent_timer_consumes_missed_event_when_target_active() != 0 ||
         test_timer_natural_end_releases_dependencies() != 0 ||
         test_on_unit_active_fires_once_per_activation() != 0 ||

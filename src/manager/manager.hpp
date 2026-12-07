@@ -40,6 +40,7 @@ struct Unit {
     int timer_id = -1;
     bool timer_arm_failed = false;
     uint64_t timer_last_ns = 0;
+    uint64_t timer_started_ns = 0;   // timer activation baseline for OnActiveSec
     time_t timer_last_wall = 0;      // last nominal onset, wall clock
     time_t timer_next_wall = 0;      // nominal onset of the armed trigger
     uint64_t timer_next_ns = 0;      // monotonic deadline (before accuracy jitter)

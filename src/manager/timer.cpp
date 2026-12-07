@@ -76,9 +76,9 @@ struct NextFire {
 };
 
 NextFire next_fire(const TimerSpec &spec, uint64_t mono_now, uint64_t boot_ns,
-                   uint64_t last_mono, time_t last_wall, bool active_ok,
-                   uint64_t active_since, bool inactive_ok, uint64_t inactive_since,
-                   std::string &err)
+                   uint64_t started_ns, uint64_t last_mono, time_t last_wall,
+                   bool active_ok, uint64_t active_since, bool inactive_ok,
+                   uint64_t inactive_since, std::string &err)
 {
     NextFire best;
     auto consider = [&](int64_t mono, time_t wall, bool allow_elapsed) {
@@ -114,8 +114,11 @@ NextFire next_fire(const TimerSpec &spec, uint64_t mono_now, uint64_t boot_ns,
     }
     if (last_mono == 0 && spec.on_active_sec >= 0) {
         int64_t offset = seconds_to_ns(spec.on_active_sec);
+        /* OnActiveSec is measured from when the Timer Unit itself was
+         * started, not from the latest reload/rearm. */
+        uint64_t base = started_ns != 0 ? started_ns : mono_now;
 
-        consider(static_cast<int64_t>(mono_now) + offset,
+        consider(static_cast<int64_t>(base) + offset,
                  wall_now + static_cast<time_t>(spec.on_active_sec), true);
     }
     if (active_ok && spec.on_unit_active_sec >= 0 && active_since != 0) {
@@ -286,6 +289,7 @@ int Manager::start_timer(int idx)
     u.svc.generation++;
     u.svc.failed = 0;
     u.timer_last_ns = 0;
+    u.timer_started_ns = faro_now_ns();
     u.timer_last_wall = 0;
     u.timer_active_since_ns = 0;
     u.timer_inactive_since_ns = 0;
@@ -456,8 +460,9 @@ void Manager::handle_timer_unit(int idx)
     write_timer_state(idx);
 
     std::string err;
-    NextFire nf = next_fire(u.file.timer, faro_now_ns(), boot_ns_, u.timer_last_ns,
-                            u.timer_last_wall, false, 0, false, 0, err);
+    NextFire nf = next_fire(u.file.timer, faro_now_ns(), boot_ns_, u.timer_started_ns,
+                            u.timer_last_ns, u.timer_last_wall, false, 0, false, 0,
+                            err);
 
     if (!err.empty()) {
         note("ERR", "timer " + u.file.name + ": " + err);
@@ -503,9 +508,10 @@ void Manager::arm_timer(int idx)
         inactive_since = u.timer_inactive_since_ns;
     }
     std::string err;
-    NextFire nf = next_fire(u.file.timer, faro_now_ns(), boot_ns_, u.timer_last_ns,
-                            u.timer_last_wall, target_active, u.timer_active_since_ns,
-                            !target_active, inactive_since, err);
+    NextFire nf = next_fire(u.file.timer, faro_now_ns(), boot_ns_, u.timer_started_ns,
+                            u.timer_last_ns, u.timer_last_wall, target_active,
+                            u.timer_active_since_ns, !target_active, inactive_since,
+                            err);
 
     if (!err.empty()) {
         note("ERR", "timer " + u.file.name + ": " + err);

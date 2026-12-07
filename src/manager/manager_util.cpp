@@ -602,7 +602,14 @@ int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, st
         err = "unknown dependency kind: " + kind;
         return -1;
     }
-    list->erase(std::remove(list->begin(), list->end(), dep_idx), list->end());
+    std::vector<int>::iterator it =
+        std::find(list->begin(), list->end(), dep_idx);
+
+    if (it == list->end()) {
+        err = "dependency not found: " + kind + " " + dep;
+        return -1;
+    }
+    list->erase(it);
     Unit &d = units_[static_cast<size_t>(dep_idx)];
 
     /* Removing the last activation edge releases a dependency-only unit, as a

@@ -2351,6 +2351,10 @@ int test_runtime_dep_edit_aligns_with_dinit_states()
     CHECK(manager.units()[static_cast<size_t>(c)].svc.state == FARO_STOPPED);
     CHECK(manager.rm_dep(a, "waits-for", "c.service", err) == 0);
 
+    /* dinit refuses to remove an edge that is not present. */
+    CHECK(manager.rm_dep(a, "wants", "c.service", err) != 0);
+    CHECK(err.find("dependency not found") != std::string::npos);
+
     /* It can gain one that is already started, matching dinit's state rule. */
     CHECK(manager.start("d.service", err) == 0);
     manager.advance();

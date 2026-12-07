@@ -454,12 +454,10 @@ void Control::handle_binary_packet(int fd, const std::string &packet)
             drop_fd(fd);
             return;
         }
-        std::string err;
-        std::string key = mgr_.units()[static_cast<size_t>(idx)].key;
         std::uint64_t id = mgr_.units()[static_cast<size_t>(idx)].id;
-        int rc = mgr_.unload_unit(key, err);
+        ControlOutcome out = do_unload_unit(idx);
 
-        if (rc == 0) {
+        if (out.rc == 0) {
             /* unload_unit may compact the unit vector; never index it again
              * after the call using the old position. */
             conn->handles.erase(h);
@@ -492,7 +490,7 @@ void Control::handle_binary_packet(int fd, const std::string &packet)
             drop_fd(fd);
             return;
         }
-        mgr_.shutdown(action);
+        (void)do_shutdown_action(action);
         reply_raw(fd, std::string(1, static_cast<char>(kAck)));
         return;
     }
@@ -540,10 +538,10 @@ void Control::handle_binary_packet(int fd, const std::string &packet)
             drop_fd(fd);
             return;
         }
-        std::string err;
-        int rc = mgr_.reload_one_unit(mgr_.units()[static_cast<size_t>(idx)].key, err);
+        ControlOutcome out = do_reload_unit(idx);
 
-        reply_raw(fd, std::string(1, static_cast<char>(rc == 0 ? kAck : kNak)));
+        reply_raw(fd, std::string(1, static_cast<char>(
+            out.rc == 0 ? kAck : kNak)));
         return;
     }
     case 17: {  // SETENV
@@ -566,11 +564,10 @@ void Control::handle_binary_packet(int fd, const std::string &packet)
             reply_raw(fd, std::string(1, static_cast<char>(kNak)));
             return;
         }
-        std::string err;
-        int rc = mgr_.trigger_unit(mgr_.units()[static_cast<size_t>(idx)].key,
-                                   value != 0, err);
+        ControlOutcome out = do_trigger_unit(idx, value != 0);
 
-        reply_raw(fd, std::string(1, static_cast<char>(rc == 0 ? kAck : kNak)));
+        reply_raw(fd, std::string(1, static_cast<char>(
+            out.rc == 0 ? kAck : kNak)));
         return;
     }
     case 20:
@@ -1017,23 +1014,19 @@ void Control::binary_signal(int fd, int signo, uint32_t handle)
         reply_raw(fd, std::string(1, static_cast<char>(kNak)));
         return;
     }
-    const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
-
     if (signo <= 0 || signo > 64) {
         reply_raw(fd, std::string(1, static_cast<char>(kSignalBadSig)));
         return;
     }
-    std::string err;
-    int rc = mgr_.signal_unit(u.key, signo, err);
+    ControlOutcome out = do_signal_unit(idx, signo);
 
-    if (rc == 0) {
+    if (out.rc == 0) {
         reply_raw(fd, std::string(1, static_cast<char>(kAck)));
         return;
     }
     reply_raw(fd, std::string(1, static_cast<char>(
-        mgr_.last_operation_error() == OperationError::SignalNoPid
-            ? kSignalNoPid
-            : kSignalKillErr)));
+        out.error == OperationError::SignalNoPid ? kSignalNoPid
+                                                 : kSignalKillErr)));
 }
 
 void Control::binary_catlog(int fd, uint32_t handle)

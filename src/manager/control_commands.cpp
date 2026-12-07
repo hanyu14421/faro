@@ -213,6 +213,96 @@ Control::ControlOutcome Control::do_remove_dep(int from, const std::string &kind
     return out;
 }
 
+Control::ControlOutcome Control::do_shutdown_action(ShutdownAction action)
+{
+    ControlOutcome out;
+
+    mgr_.reset_operation_error();
+    mgr_.shutdown(action);
+    return out;
+}
+
+Control::ControlOutcome Control::do_reload_unit(int idx)
+{
+    ControlOutcome out;
+
+    if (idx < 0 || idx >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    mgr_.reset_operation_error();
+    out.rc = mgr_.reload_one_unit(mgr_.units()[static_cast<size_t>(idx)].key,
+                                  out.message);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_reload_named(const std::string &name)
+{
+    ControlOutcome out;
+
+    mgr_.reset_operation_error();
+    out.rc = mgr_.reload_one_unit(name, out.message);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_reload_all()
+{
+    ControlOutcome out;
+
+    mgr_.reset_operation_error();
+    if (!mgr_.reload(out.message)) {
+        out.rc = -1;
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_trigger_unit(int idx, bool on)
+{
+    ControlOutcome out;
+
+    if (idx < 0 || idx >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    mgr_.reset_operation_error();
+    out.rc = mgr_.trigger_unit(mgr_.units()[static_cast<size_t>(idx)].key, on,
+                               out.message);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_unload_unit(int idx)
+{
+    ControlOutcome out;
+
+    if (idx < 0 || idx >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    mgr_.reset_operation_error();
+    const std::string key = mgr_.units()[static_cast<size_t>(idx)].key;
+    out.rc = mgr_.unload_unit(key, out.message);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
 bool Control::allowed_mutation(int fd) const
 {
     struct ucred cred;
@@ -410,18 +500,15 @@ void Control::handle_line(int fd, const std::string &line)
         return;
     }
     if (cmd == "reload") {
-        std::string err;
+        ControlOutcome out;
 
         if (f.count("name") != 0) {
-            if (mgr_.reload_one_unit(f.at("name"), err) != 0) {
-                reply_operation_error(fd, req, cmd, err);
-            } else {
-                reply_ok(fd, req);
-            }
-            return;
+            out = do_reload_named(f.at("name"));
+        } else {
+            out = do_reload_all();
         }
-        if (!mgr_.reload(err)) {
-            reply_operation_error(fd, req, cmd, err);
+        if (out.rc != 0) {
+            reply_operation_error(fd, req, cmd, out.message, out.error);
         } else {
             reply_ok(fd, req);
         }
@@ -494,7 +581,7 @@ void Control::handle_line(int fd, const std::string &line)
                         "shutdown action must be reboot, halt, poweroff or shutdown");
             return;
         }
-        mgr_.shutdown(action);
+        (void)do_shutdown_action(action);
         reply_ok(fd, req);
         return;
     }
@@ -718,8 +805,10 @@ void Control::handle_line(int fd, const std::string &line)
         if (cmd == "unsettrigger") {
             on = false;
         }
-        if (mgr_.trigger_unit(name, on, err) != 0) {
-            reply_operation_error(fd, req, cmd, err);
+        ControlOutcome out = do_trigger_unit(idx, on);
+
+        if (out.rc != 0) {
+            reply_operation_error(fd, req, cmd, out.message, out.error);
         } else {
             reply_ok(fd, req);
         }
@@ -781,7 +870,15 @@ void Control::handle_line(int fd, const std::string &line)
         } else if (cmd == "unmask") {
             rc = mgr_.unmask_unit(name, err);
         } else {
-            rc = mgr_.unload_unit(name, err);
+            ControlOutcome out = do_unload_unit(idx);
+
+            rc = out.rc;
+            if (rc != 0) {
+                reply_operation_error(fd, req, cmd, out.message, out.error);
+            } else {
+                reply_ok(fd, req);
+            }
+            return;
         }
         if (rc != 0) {
             reply_operation_error(fd, req, cmd, err);

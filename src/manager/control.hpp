@@ -89,6 +89,12 @@ private:
                                   const std::string &dep, bool activate);
     ControlOutcome do_remove_dep(int from, const std::string &kind,
                                  const std::string &dep);
+    ControlOutcome do_shutdown_action(ShutdownAction action);
+    ControlOutcome do_reload_unit(int idx);
+    ControlOutcome do_reload_named(const std::string &name);
+    ControlOutcome do_reload_all();
+    ControlOutcome do_trigger_unit(int idx, bool on);
+    ControlOutcome do_unload_unit(int idx);
 
     /* dinit control protocol (binary frames). */
     enum class BinaryRead { NeedMore, Bad, Complete };

@@ -232,8 +232,10 @@ to say "the user, not the graph, decides":
   active unit depends on it, otherwise it stays and is released when the last
   dependent stops.
 - `start --pin UNIT` / `stop --pin UNIT` — request the transition and pin it
-  in that state, mirroring dinit. The pin takes effect while the unit is still
-  `STARTING` or `STOPPING`, so it is not inferred from the current state.
+  in that state, mirroring dinit. The pin is applied before the transition, so
+  a `start --pin` also covers the `STARTING` interval. A start-pinned unit that
+  is still stopped may subsequently be started; only `pinned-stopped` blocks
+  `start`, as in dinit.
 - `pin UNIT started|stopped` — pin an already stable unit in the named state.
   A pin-started unit cannot be stopped or restarted, including by dependency
   cascades; `stop` is rejected and `release` is the command that drops its

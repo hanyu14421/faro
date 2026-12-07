@@ -232,6 +232,14 @@ int Manager::index_of(const std::string &name) const
     return timer;
 }
 
+int Manager::ensure_instance(const std::string &name, std::string &err)
+{
+    if (index_of(name) >= 0) {
+        return 0;
+    }
+    return instantiate(name, err);
+}
+
 int Manager::instantiate(const std::string &name, std::string &err)
 {
     if (index_of(name) >= 0) {

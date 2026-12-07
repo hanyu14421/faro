@@ -254,6 +254,13 @@ void Control::handle_line(int fd, const std::string &line)
     bool name_only_cmd = (cmd == "enable" || cmd == "disable" || cmd == "mask" ||
                           cmd == "unmask" || cmd == "unload");
 
+    if (idx < 0 && !name_only_cmd && name.find('@') != std::string::npos) {
+        std::string instance_err;
+
+        if (mgr_.ensure_instance(name, instance_err) == 0) {
+            idx = mgr_.index_of(name);
+        }
+    }
     if (idx < 0 && !name_only_cmd) {
         reply_error(fd, req, "FARO.E.IPC.NOT_FOUND", "unit not found: " + name);
         return;
@@ -306,17 +313,26 @@ void Control::handle_line(int fd, const std::string &line)
 
     bool pin_requested = f.count("pin") != 0 && truthy(f.at("pin"));
 
+    if (cmd == "start" && pin_requested) {
+        /* dinit pins before it requests the start, so the pin covers the
+         * STARTING transition as well. */
+        if (mgr_.pin_unit(idx, 2, err) != 0) {
+            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            return;
+        }
+        if (mgr_.start(name, err, true) != 0) {
+            mgr_.set_pinned(idx, false);
+            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            return;
+        }
+        reply_ok(fd, req);
+        return;
+    }
     if (cmd == "start" || cmd == "wake") {
         bool explicit_activation = cmd == "start";
 
         if (mgr_.start(name, err, explicit_activation) != 0) {
             reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
-        } else if (pin_requested) {
-            if (mgr_.pin_unit(idx, 2, err) != 0) {
-                reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
-                return;
-            }
-            reply_ok(fd, req);
         } else {
             reply_ok(fd, req);
         }

@@ -425,6 +425,13 @@ int test_template_instances_expand_arguments()
     CHECK(manager.start("missing@x", err) != 0);
     CHECK(err.find("template not found") != std::string::npos);
 
+    /* Control commands resolve template instances before the command runs. */
+    CHECK(manager.ensure_instance("app@three", err) == 0);
+    int app3 = manager.index_of("app@three.service");
+    int worker3 = manager.index_of("worker@three.service");
+    CHECK(app3 >= 0 && worker3 >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app3)].svc.state == FARO_STOPPED);
+
     CHECK(manager.stop("app@one.service", err) == 0);
     CHECK(manager.stop("app@two.service", err) == 0);
     int status = 0;
@@ -2703,6 +2710,44 @@ int test_pin_started_keeps_service_running()
     return 0;
 }
 
+int test_start_under_start_pin_starts_service()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    int worker = manager.index_of("worker.service");
+    CHECK(worker >= 0);
+
+    /* dinit's start() only refuses pinned_stopped; a start pin may be set
+     * before the service is requested to start. */
+    CHECK(manager.pin_unit(worker, 2, err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.pinned == 2);
+    CHECK(manager.start("worker.service", err) == 0);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STARTED);
+    pid_t pid = manager.units()[static_cast<size_t>(worker)].main_pid;
+    CHECK(pid > 0);
+    CHECK(manager.stop("worker.service", err) != 0);
+    CHECK(err.find("pinned-started") != std::string::npos);
+
+    manager.set_pinned(worker, false);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STARTED);
+    CHECK(manager.stop("worker.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    return 0;
+}
+
 int test_start_pin_propagates_through_hard_dependencies()
 {
     TempTree tree;
@@ -3416,6 +3461,7 @@ int main()
         test_shared_dependency_keeps_running_when_one_edge_is_removed() != 0 ||
         test_permanent_dependency_failure_stops_all_dependents_without_retries() != 0 ||
         test_pin_started_keeps_service_running() != 0 ||
+        test_start_under_start_pin_starts_service() != 0 ||
         test_start_pin_propagates_through_hard_dependencies() != 0 ||
         test_unpin_releases_non_explicit_started_unit() != 0 ||
         test_pinned_stopped_dependency_blocks_dependent_start() != 0 ||

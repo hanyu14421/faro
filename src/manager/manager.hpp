@@ -187,6 +187,7 @@ public:
     void handle_watchdog(int idx);
     int open_notify(int idx);
     int reload_unit(const std::string &name, std::string &err);
+    int ensure_instance(const std::string &name, std::string &err);
     int trigger_unit(const std::string &name, bool on, std::string &err);
     int release_unit(const std::string &name, std::string &err);
 

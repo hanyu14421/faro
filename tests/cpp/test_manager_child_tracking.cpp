@@ -362,6 +362,51 @@ const char *kTermIgnoringService =
     "stop-timeout = 1\n"
     "restart = no\n";
 
+int test_reload_refuses_identity_change_while_running()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    int app = manager.index_of("app.service");
+    CHECK(app >= 0);
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    pid_t pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    CHECK(pid > 0);
+
+    /* dinit rejects a Type= change on a running service and leaves the service
+     * on its old definition. */
+    CHECK(tree.write_unit("app.service",
+                          "type = scripted\n"
+                          "command = /bin/true\n"));
+    CHECK(!manager.reload(err));
+    CHECK(err.find("cannot change Type") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(app)].file.spec.type ==
+          faro::SvcType::Process);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].main_pid == pid);
+
+    CHECK(manager.stop("app.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+
+    /* Once stopped the same edit is accepted. */
+    CHECK(manager.reload(err));
+    CHECK(manager.units()[static_cast<size_t>(app)].file.spec.type ==
+          faro::SvcType::Scripted);
+    return 0;
+}
+
 int test_reload_preserves_stop_timeout_escalation()
 {
     TempTree tree;
@@ -3258,6 +3303,7 @@ int main()
     if (test_live_child_survives_index_reordering() != 0 ||
         test_removed_live_service_is_not_replaced_by_same_name_target() != 0 ||
         test_restart_waits_for_old_child_before_new_instance() != 0 ||
+        test_reload_refuses_identity_change_while_running() != 0 ||
         test_reload_preserves_stop_timeout_escalation() != 0 ||
         test_reload_preserves_pending_restart() != 0 ||
         test_stop_timeout_survives_timer_exhaustion() != 0 ||

@@ -399,7 +399,9 @@ and are preserved across `reload`, so a reload does not silently drop the
 boot barrier or the mounts already attached to it.
 A stopped service may change its `type` on reload; the runtime service type
 is updated and any one-shot completion marker from the old definition is
-discarded. A running timer is rearmed from the new definition, so changes to
+discarded. A running service cannot change `type`, `pid-file`, or the console
+flags: matching dinit, reload is refused before the unit table is rebuilt, so
+the rejected edit is atomic and the old definition keeps running. A running timer is rearmed from the new definition, so changes to
 `faro-on-calendar`, `faro-on-boot`, or intervals take effect immediately;
 its last nominal onset is preserved to avoid replaying an already-fired
 calendar slot, and `faro-on-active` keeps counting from the original timer

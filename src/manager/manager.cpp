@@ -274,6 +274,41 @@ bool Manager::reload(std::string &err)
         return false;
     }
 
+    /* dinit refuses a reload that would change identity-bearing settings on a
+     * running service, and leaves the service untouched.  Validate before
+     * moving the old unit table so a rejected reload is atomic. */
+    for (const auto &path : paths) {
+        if (is_masked(base_name(path))) {
+            continue;
+        }
+        UnitFile incoming = parse_unit_file(path);
+
+        if (!incoming.ok()) {
+            continue;
+        }
+        std::string key = incoming.name + kind_suffix(incoming.kind);
+        auto old_it = std::find_if(units_.begin(), units_.end(),
+                                   [&](const Unit &o) { return o.key == key; });
+
+        if (old_it == units_.end() || old_it->svc.state == FARO_STOPPED) {
+            continue;
+        }
+        if (old_it->file.spec.type != incoming.spec.type) {
+            err = "reload refused: cannot change Type= while running: " + key;
+            return false;
+        }
+        if (old_it->file.spec.pid_file != incoming.spec.pid_file) {
+            err = "reload refused: cannot change PIDFile= while running: " + key;
+            return false;
+        }
+        if (old_it->file.spec.runs_on_console != incoming.spec.runs_on_console ||
+            old_it->file.spec.starts_on_console != incoming.spec.starts_on_console ||
+            old_it->file.spec.shares_console != incoming.spec.shares_console) {
+            err = "reload refused: cannot change console flags while running: " + key;
+            return false;
+        }
+    }
+
     std::vector<Unit> old = std::move(units_);
     std::vector<std::string> old_keys;
     for (auto &u : old) {

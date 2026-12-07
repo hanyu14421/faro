@@ -87,6 +87,12 @@ int Manager::start(const std::string &name, std::string &err,
 {
     int idx = index_of(name);
 
+    if (idx < 0 && name.find('@') != std::string::npos) {
+        if (instantiate(name, err) != 0) {
+            return -1;
+        }
+        idx = index_of(name);
+    }
     if (idx < 0) {
         err = "unit not found: " + name;
         return -1;

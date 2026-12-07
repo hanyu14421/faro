@@ -21,15 +21,16 @@ These are design decisions, not missing features.
 
 ## Explicit limits
 
-- dinit `$1` service arguments are not implemented. `$1` in a command expands to
-  the empty string; `faro-ctl start` does not accept per-start arguments. Do not
-  rely on `$1` until argument passing exists.
+- Service templates are supported for `base@argument` service instances.  Other
+  unit kinds cannot be parameterised, and an instance is created on first
+  start rather than being preloaded by `list`/`status`.
 
 ## Supported now
 
 The runtime is dinit syntax, not a systemd INI compatibility layer.
 
 - Service types: `process`, `scripted`, `bgprocess`, `triggered`, `internal`;
+  `base@argument` service templates with `$1` substitution;
   `type = notify` waits for `READY=1`.
 - Process control: `command`, `stop-command`, `working-dir`, `run-as`,
   `faro-group`, `env-file`, `faro-environment`, `nice`, `ioprio`, `rlimit-*`,

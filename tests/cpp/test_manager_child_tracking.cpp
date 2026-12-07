@@ -362,6 +362,83 @@ const char *kTermIgnoringService =
     "stop-timeout = 1\n"
     "restart = no\n";
 
+int test_template_instances_expand_arguments()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "faro-environment = TAG=$1\n"));
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "faro-environment = TAG=app-$1\n"
+                          "depends-on = worker@$1.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app@one", err) == 0);
+    manager.advance();
+    int app1 = manager.index_of("app@one.service");
+    int worker1 = manager.index_of("worker@one.service");
+    CHECK(app1 >= 0 && worker1 >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app1)].key == "app@one.service");
+    CHECK(manager.units()[static_cast<size_t>(worker1)].key == "worker@one.service");
+    CHECK(manager.units()[static_cast<size_t>(app1)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(worker1)].svc.state == FARO_STARTED);
+
+    bool tag_ok = false;
+    for (const auto &entry : manager.units()[static_cast<size_t>(app1)].file.spec.env) {
+        if (entry.first == "TAG" && entry.second == "app-one") {
+            tag_ok = true;
+        }
+    }
+    CHECK(tag_ok);
+    tag_ok = false;
+    for (const auto &entry : manager.units()[static_cast<size_t>(worker1)].file.spec.env) {
+        if (entry.first == "TAG" && entry.second == "one") {
+            tag_ok = true;
+        }
+    }
+    CHECK(tag_ok);
+    pid_t app1_pid = manager.units()[static_cast<size_t>(app1)].main_pid;
+    pid_t worker1_pid = manager.units()[static_cast<size_t>(worker1)].main_pid;
+    CHECK(app1_pid > 0 && worker1_pid > 0);
+
+    /* A second argument creates an independent instance and dependency. */
+    CHECK(manager.start("app@two", err) == 0);
+    manager.advance();
+    int app2 = manager.index_of("app@two.service");
+    int worker2 = manager.index_of("worker@two.service");
+    CHECK(app2 >= 0 && worker2 >= 0);
+    CHECK(manager.units()[static_cast<size_t>(worker2)].key == "worker@two.service");
+    pid_t app2_pid = manager.units()[static_cast<size_t>(app2)].main_pid;
+    pid_t worker2_pid = manager.units()[static_cast<size_t>(worker2)].main_pid;
+    CHECK(app2_pid > 0 && worker2_pid > 0);
+    CHECK(app2_pid != app1_pid && worker2_pid != worker1_pid);
+
+    CHECK(manager.start("missing@x", err) != 0);
+    CHECK(err.find("template not found") != std::string::npos);
+
+    CHECK(manager.stop("app@one.service", err) == 0);
+    CHECK(manager.stop("app@two.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(app1_pid, &status, 0) == app1_pid);
+    manager.handle_child(app1_pid, status);
+    CHECK(waitpid(worker1_pid, &status, 0) == worker1_pid);
+    manager.handle_child(worker1_pid, status);
+    CHECK(waitpid(app2_pid, &status, 0) == app2_pid);
+    manager.handle_child(app2_pid, status);
+    CHECK(waitpid(worker2_pid, &status, 0) == worker2_pid);
+    manager.handle_child(worker2_pid, status);
+    return 0;
+}
+
 int test_reload_refuses_identity_change_while_running()
 {
     TempTree tree;
@@ -3303,6 +3380,7 @@ int main()
     if (test_live_child_survives_index_reordering() != 0 ||
         test_removed_live_service_is_not_replaced_by_same_name_target() != 0 ||
         test_restart_waits_for_old_child_before_new_instance() != 0 ||
+        test_template_instances_expand_arguments() != 0 ||
         test_reload_refuses_identity_change_while_running() != 0 ||
         test_reload_preserves_stop_timeout_escalation() != 0 ||
         test_reload_preserves_pending_restart() != 0 ||

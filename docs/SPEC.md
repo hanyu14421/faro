@@ -167,6 +167,16 @@ Three relationship kinds, all names normalised by dropping `.service`:
 - `after` / `before` — ordering only, never activation: a unit waits while an
   ordered dependency is still activating, but an inactive unit is not pulled in.
 
+Service templates follow dinit's `base@argument` form.  A service file
+`base.service` (or extensionless `base`) is instantiated on first start as
+`base@argument.service`; `$1` in commands, environment values, paths, and
+dependency names is replaced with the argument.  Each argument creates an
+independent unit and child, and template dependencies such as
+`depends-on = worker@$1.service` recursively instantiate their own instances.
+Instantiation happens lazily when a manager start is the first reference; a
+stopped instance may be dropped by a later reload and recreated on demand.
+Service templates are limited to `type = service` definitions.
+
 A hard dependency graph (`depends-on` plus `depends-ms`) must be acyclic. A
 cycle is a load error, not a runtime deadlock: loading the unit set fails with
 the cycle path, and a dynamic cycle introduced after load also makes `start`

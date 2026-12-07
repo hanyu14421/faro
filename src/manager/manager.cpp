@@ -24,6 +24,59 @@ extern char **environ;
 
 namespace faro {
 
+namespace {
+
+void replace_arg(std::string &value, const std::string &arg)
+{
+    size_t pos = 0;
+
+    while ((pos = value.find("$1", pos)) != std::string::npos) {
+        value.replace(pos, 2, arg);
+        pos += arg.size();
+    }
+}
+
+void replace_arg(std::vector<std::string> &values, const std::string &arg)
+{
+    for (auto &value : values) {
+        replace_arg(value, arg);
+    }
+}
+
+void expand_template(ServiceSpec &spec, const std::string &arg)
+{
+    replace_arg(spec.description, arg);
+    replace_arg(spec.exec_start, arg);
+    replace_arg(spec.exec_start_pre, arg);
+    replace_arg(spec.exec_start_post, arg);
+    replace_arg(spec.exec_stop, arg);
+    replace_arg(spec.exec_stop_post, arg);
+    replace_arg(spec.exec_reload, arg);
+    replace_arg(spec.working_dir, arg);
+    replace_arg(spec.user, arg);
+    replace_arg(spec.group, arg);
+    replace_arg(spec.env_files, arg);
+    for (auto &entry : spec.env) {
+        replace_arg(entry.second, arg);
+    }
+    replace_arg(spec.requires_names, arg);
+    replace_arg(spec.requires_mounts_for, arg);
+    replace_arg(spec.wants_names, arg);
+    replace_arg(spec.milestones_names, arg);
+    replace_arg(spec.prepared_names, arg);
+    replace_arg(spec.after_names, arg);
+    replace_arg(spec.before_names, arg);
+    replace_arg(spec.cgroup_path, arg);
+    replace_arg(spec.pid_file, arg);
+    replace_arg(spec.logfile, arg);
+    replace_arg(spec.log_to, arg);
+    replace_arg(spec.ready_pipe_var, arg);
+    replace_arg(spec.chain_to, arg);
+    replace_arg(spec.consumer_of, arg);
+    replace_arg(spec.install_wanted_by, arg);
+}
+
+}  // namespace
 
 Manager::Manager(faro_loop *loop, std::string units_dir, std::string log_dir,
                  std::string state_dir)
@@ -177,6 +230,110 @@ int Manager::index_of(const std::string &name) const
         return swap;
     }
     return timer;
+}
+
+int Manager::instantiate(const std::string &name, std::string &err)
+{
+    if (index_of(name) >= 0) {
+        return 0;
+    }
+    std::string norm = strip_unit_suffix(name);
+    size_t at = norm.rfind('@');
+
+    if (at == std::string::npos || at == 0 || at + 1 == norm.size()) {
+        err = "not a template instance: " + name;
+        return -1;
+    }
+    std::string base = norm.substr(0, at);
+    std::string arg = norm.substr(at + 1);
+
+    if (std::find(instantiate_stack_.begin(), instantiate_stack_.end(), norm) !=
+        instantiate_stack_.end()) {
+        err = "template instantiation cycle: " + norm;
+        return -1;
+    }
+    std::error_code ec;
+    std::string path;
+
+    for (const std::string &candidate :
+         {units_dir_ + "/" + base + ".service", units_dir_ + "/" + base}) {
+        if (std::filesystem::is_regular_file(candidate, ec)) {
+            path = candidate;
+            break;
+        }
+        ec.clear();
+    }
+    if (path.empty()) {
+        err = "template not found: " + base;
+        return -1;
+    }
+    UnitFile tmpl = parse_unit_file(path);
+
+    if (!tmpl.ok() || tmpl.kind != UnitKind::Service) {
+        err = "template is not a valid service: " + base;
+        return -1;
+    }
+    expand_template(tmpl.spec, arg);
+    tmpl.name = norm;
+    tmpl.spec.name = norm;
+    tmpl.path = path;
+    tmpl.diags.clear();
+
+    Unit u;
+    u.id = next_id_++;
+    u.key = norm + ".service";
+    u.file = std::move(tmpl);
+    faro_service_init(&u.svc, u.file.name.c_str(),
+                      u.file.spec.type == SvcType::Scripted ? FARO_TYPE_SCRIPTED
+                      : u.file.spec.type == SvcType::BgProcess ? FARO_TYPE_BGPROCESS
+                      : u.file.spec.type == SvcType::Triggered ? FARO_TYPE_TRIGGERED
+                                                               : FARO_TYPE_PROCESS);
+    u.log_path = u.file.spec.logfile.empty()
+                    ? log_dir_ + "/" + norm + ".log"
+                    : u.file.spec.logfile;
+
+    instantiate_stack_.push_back(norm);
+    bool deps_ok = true;
+    auto resolve = [&](const std::vector<std::string> &names,
+                       std::vector<int> &out) {
+        for (const auto &dep_name : names) {
+            int idx = index_of(dep_name);
+
+            if (idx < 0 && dep_name.find('@') != std::string::npos) {
+                if (instantiate(dep_name, err) != 0) {
+                    deps_ok = false;
+                    continue;
+                }
+                idx = index_of(dep_name);
+            }
+            if (idx < 0) {
+                note("ERR", "unit " + norm + ": dependency not found: " + dep_name);
+                continue;
+            }
+            if (std::find(out.begin(), out.end(), idx) == out.end()) {
+                out.push_back(idx);
+            }
+        }
+    };
+
+    resolve(u.file.spec.requires_names, u.reqs);
+    resolve(u.file.spec.wants_names, u.wants);
+    resolve(u.file.spec.milestones_names, u.milestones);
+    resolve(u.file.spec.after_names, u.after);
+    instantiate_stack_.pop_back();
+    if (!deps_ok) {
+        return -1;
+    }
+    units_.push_back(std::move(u));
+    std::string cycle;
+
+    if (!hard_dependency_cycle(cycle)) {
+        units_.pop_back();
+        err = cycle;
+        return -1;
+    }
+    refresh_pin_propagation();
+    return 0;
 }
 
 bool Manager::load(std::string &err)

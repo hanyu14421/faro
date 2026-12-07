@@ -4,6 +4,7 @@
 
 #include "ipc/json.hpp"
 
+#include <algorithm>
 #include <string>
 
 namespace faro {

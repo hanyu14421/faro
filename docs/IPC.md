@@ -97,7 +97,7 @@ and control commands all appear without scattered emit calls.
 | `signal` | mutate | `signal` is a number or a name (`TERM`, `SIGKILL`, …) |
 | `setenv`, `unsetenv` | mutate | manager environment for future starts |
 | `getallenv` | read | returns `environment` as `NAME=value` strings (dinit `ALLENV`, reply 78) |
-| `listenenv` | read | subscribes the connection to environment changes; initial reply carries the current `environment` and later `setenv`/`unsetenv` calls emit `{"event":"env","type":102,"op":…}` (dinit `LISTENENV`/`ENVEVENT`) |
+| `listenenv` | read | subscribes the connection to environment changes; dinit-style `ACK` (50) with the current `environment` as a Faro extension; later `setenv`/`unsetenv` calls emit `{"event":"env","type":102,"op":…}` (dinit `LISTENENV`/`ENVEVENT`) |
 | `settrigger`, `unsettrigger` | mutate | dinit spellings; `settrigger` accepts `value` `on`/`off`; `trigger`/`untrigger` remain aliases |
 | `shutdown` | mutate | stops everything, manager exits when idle; optional `action` is `poweroff` (default), `halt` or `reboot` |
 | `add-dep`, `rm-dep` | mutate | in-memory graph edit; `kind` is `requires`/`wants`/`milestone`/`after` (or the dinitctl aliases `need`/`regular`, `waits-for`, `depends-ms`), `dep` is a unit name |

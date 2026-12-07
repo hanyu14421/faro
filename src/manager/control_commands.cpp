@@ -255,8 +255,10 @@ void Control::handle_line(int fd, const std::string &line)
             }
         }
         std::string env = mgr_.environment_json();
+        /* dinit answers LISTENENV with a plain ACK; the environment snapshot
+         * is a Faro extension carried in the same reply. */
         reply(fd, "{\"req\":" + quote(req) +
-                      ",\"ok\":\"true\",\"dinit_reply\":78,\"event\":\"listenenv\"," +
+                      ",\"ok\":\"true\",\"dinit_reply\":50,\"event\":\"listenenv\"," +
                       env.substr(1));
         return;
     }

@@ -1557,6 +1557,46 @@ int test_on_unit_inactive_fires_once_per_stop()
     return 0;
 }
 
+int control_connect(const std::string &path)
+{
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    struct sockaddr_un addr {};
+    addr.sun_family = AF_UNIX;
+    std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path.c_str());
+    if (connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
+        (void)close(fd);
+        return -1;
+    }
+    struct timeval tv {2, 0};
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    return fd;
+}
+
+bool control_send(int fd, const std::string &request)
+{
+    std::string line = request + "\n";
+    return write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size());
+}
+
+std::string control_read_line(int fd)
+{
+    std::string out;
+    char buf[4096];
+
+    while (out.find('\n') == std::string::npos) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+        out.append(buf, static_cast<size_t>(n));
+    }
+    size_t nl = out.find('\n');
+    return nl == std::string::npos ? out : out.substr(0, nl);
+}
+
 int test_bare_ipv6_listen_is_rejected()
 {
     TempTree tree;
@@ -1572,6 +1612,75 @@ int test_bare_ipv6_listen_is_rejected()
     std::string err;
     CHECK(manager.load(err));
     CHECK(manager.start("bad.socket", err) != 0);
+    return 0;
+}
+
+int test_control_named_reload_and_environment_events()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    std::string marker = tree.path + "/control-exec-reload";
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "faro-exec-reload = /bin/touch " + marker + "\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    const std::string path = tree.path + "/control.sock";
+    faro::Control control(&loop.loop, manager, path);
+    CHECK(control.listen(err));
+
+    int client = control_connect(path);
+    CHECK(client >= 0);
+    CHECK(control_send(client, "{\"req\":\"1\",\"cmd\":\"query-load-mech\",\"name\":\"app.service\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    std::string reply = control_read_line(client);
+    CHECK(reply.find("\"dinit_reply\":64") != std::string::npos);
+    CHECK(reply.find("\"mechanism\":\"file\"") != std::string::npos);
+
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 31\n"
+                          "faro-exec-reload = /bin/touch " + marker + "\n"));
+    CHECK(control_send(client, "{\"req\":\"2\",\"cmd\":\"reload\",\"name\":\"app.service\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"ok\":\"true\"") != std::string::npos);
+    int app = manager.index_of("app.service");
+    CHECK(app >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].file.spec.exec_start.back() == "31");
+    CHECK(!std::filesystem::exists(marker));
+
+    int listener = control_connect(path);
+    CHECK(listener >= 0);
+    CHECK(control_send(listener, "{\"req\":\"3\",\"cmd\":\"listenenv\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(listener);
+    CHECK(reply.find("\"dinit_reply\":50") != std::string::npos);
+
+    CHECK(control_send(client, "{\"req\":\"4\",\"cmd\":\"setenv\",\"name\":\"FARO_TEST\",\"value\":\"yes\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"ok\":\"true\"") != std::string::npos);
+    reply = control_read_line(listener);
+    CHECK(reply.find("\"event\":\"env\"") != std::string::npos);
+    CHECK(reply.find("\"op\":\"set\"") != std::string::npos);
+    CHECK(reply.find("\"FARO_TEST\"") != std::string::npos);
+
+    CHECK(control_send(client, "{\"req\":\"5\",\"cmd\":\"unsetenv\",\"name\":\"FARO_TEST\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"ok\":\"true\"") != std::string::npos);
+    reply = control_read_line(listener);
+    CHECK(reply.find("\"op\":\"unset\"") != std::string::npos);
+
+    (void)close(client);
+    (void)close(listener);
     return 0;
 }
 
@@ -4028,6 +4137,7 @@ int main()
         test_timer_natural_end_releases_dependencies() != 0 ||
         test_on_unit_active_fires_once_per_activation() != 0 ||
         test_bare_ipv6_listen_is_rejected() != 0 ||
+        test_control_named_reload_and_environment_events() != 0 ||
         test_on_unit_inactive_fires_once_per_stop() != 0 ||
         test_control_reply_error_closes_connection() != 0 ||
         test_suffixless_timer_lookup_and_enable() != 0 ||

@@ -2621,6 +2621,146 @@ int test_stop_waits_for_hard_dependent_exit()
     return 0;
 }
 
+int test_start_cancels_deferred_restart_intent()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int db = manager.index_of("db.service");
+    CHECK(app >= 0 && db >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(app_pid > 0 && db_pid > 0);
+
+    /* The restart is held until app actually exits. */
+    CHECK(manager.restart_service("db.service", err, true) == 0);
+    CHECK(manager.units()[static_cast<size_t>(db)].stop_deferred);
+    CHECK(manager.units()[static_cast<size_t>(db)].restart_after_stop);
+
+    /* An explicit start cancels the pending stop and the restart it was
+     * deferred for. */
+    CHECK(manager.start("db.service", err) == 0);
+    CHECK(!manager.units()[static_cast<size_t>(db)].restart_after_stop);
+    CHECK(!manager.units()[static_cast<size_t>(db)].stop_deferred);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(db)].main_pid == db_pid);
+
+    CHECK(manager.stop("app.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].main_pid == db_pid);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+
+    /* A later ordinary stop must not resurrect a cancelled restart intent. */
+    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.target == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.pid == 0);
+    return 0;
+}
+
+int test_prepared_by_waits_for_target_and_hard_dependents()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("prep.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "prepared-by = prep.service\n"));
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int db = manager.index_of("db.service");
+    int prep = manager.index_of("prep.service");
+    CHECK(app >= 0 && db >= 0 && prep >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    pid_t prep_pid = manager.units()[static_cast<size_t>(prep)].main_pid;
+    CHECK(app_pid > 0 && db_pid > 0 && prep_pid > 0);
+
+    /* db is held because app has not exited; the preparation unit must stay
+     * running while db itself is still alive. */
+    CHECK(manager.restart_service("db.service", err, true) == 0);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(db)].stop_deferred);
+    CHECK(manager.units()[static_cast<size_t>(prep)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(prep)].main_pid == prep_pid);
+
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPING);
+    CHECK(manager.units()[static_cast<size_t>(prep)].svc.state == FARO_STARTED);
+
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    /* db exits first; only then is prep stopped, and db waits for it. */
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(db)].restart_waiting_prepared);
+    CHECK(manager.units()[static_cast<size_t>(prep)].svc.state == FARO_STOPPING);
+
+    CHECK(waitpid(prep_pid, &status, 0) == prep_pid);
+    manager.handle_child(prep_pid, status);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(prep)].svc.state == FARO_STARTED);
+    pid_t new_db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    pid_t new_prep_pid = manager.units()[static_cast<size_t>(prep)].main_pid;
+    CHECK(new_db_pid > 0 && new_db_pid != db_pid);
+    CHECK(new_prep_pid > 0 && new_prep_pid != prep_pid);
+
+    CHECK(manager.stop("app.service", err, true) == 0);
+    pid_t new_app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    if (new_app_pid > 0) {
+        CHECK(waitpid(new_app_pid, &status, 0) == new_app_pid);
+        manager.handle_child(new_app_pid, status);
+    }
+    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(waitpid(new_db_pid, &status, 0) == new_db_pid);
+    manager.handle_child(new_db_pid, status);
+    manager.advance();
+    pid_t remaining_prep = manager.units()[static_cast<size_t>(prep)].main_pid;
+    if (remaining_prep > 0) {
+        CHECK(waitpid(remaining_prep, &status, 0) == remaining_prep);
+        manager.handle_child(remaining_prep, status);
+    }
+    return 0;
+}
+
 int test_persistent_timer_consumes_missed_event_when_target_active()
 {
     TempTree tree;
@@ -2704,6 +2844,8 @@ int main()
         test_pin_started_failure_removes_pin() != 0 ||
         test_pin_started_takes_effect_while_stopping() != 0 ||
         test_restart_requires_started_state() != 0 ||
+        test_start_cancels_deferred_restart_intent() != 0 ||
+        test_prepared_by_waits_for_target_and_hard_dependents() != 0 ||
         test_pin_started_keeps_service_running() != 0 ||
         test_unpin_releases_non_explicit_started_unit() != 0 ||
         test_start_cancels_deferred_dependency_stop() != 0 ||

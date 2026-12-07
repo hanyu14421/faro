@@ -76,6 +76,8 @@ struct Unit {
     int restart_count = 0;
     std::vector<uint64_t> start_times;
     bool restart_after_stop = false;
+    bool restart_waiting_prepared = false;  // target stopped; waiting for prepared-by units
+    std::vector<int> restart_prepared_pending;  // prepared units still stopping
     bool restart_pending = false;      // a restart is scheduled and final failure is not decided
     bool failure_propagated = false;   // failed dependents have already been notified
     bool stop_propagated = false;      // dependents have already been stopped
@@ -232,6 +234,9 @@ private:
     void propagate_hard_stop(int idx);
     void hold_restart_subtree(int idx);
     void stop_dependents_for_restart(int idx);
+    void begin_restart_after_stop(int idx);
+    void finish_restart_after_stop(int idx);
+    void resume_restarts_after_prepared();
     void sweep_failures();
     void arm_restart(int idx);
     void arm_restart_at(int idx, uint64_t deadline_ns);

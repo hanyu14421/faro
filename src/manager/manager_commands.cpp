@@ -124,6 +124,10 @@ int Manager::start(const std::string &name, std::string &err,
              * still cancel the pending stop and keep the unit running. */
             u.stop_deferred = false;
             u.stop_propagated = false;
+            /* Cancelling the pending stop also cancels the restart it was
+             * deferred for; otherwise a later ordinary stop would see a
+             * stale restart intent and resurrect the service. */
+            u.restart_after_stop = false;
             u.svc.target = FARO_STARTED;
         }
         /* Otherwise this is a no-op.  Resetting the failure counters here
@@ -139,6 +143,11 @@ int Manager::start(const std::string &name, std::string &err,
     }
     u.svc.target = FARO_STARTED;
     u.auto_pulled = !explicit_activation;
+    /* An explicit start supersedes any restart that was held waiting for
+     * preparation units to stop. */
+    u.restart_after_stop = false;
+    u.restart_waiting_prepared = false;
+    u.restart_prepared_pending.clear();
     u.svc.failed = 0;
     u.restart_count = 0;
     u.start_times.clear();
@@ -177,6 +186,12 @@ int Manager::stop(const std::string &name, std::string &err, bool force)
     /* dinit's stop also drops explicit activation. */
     u.auto_pulled = true;
     stop_unit(idx);
+    /* A stop that lands while the target is held at STOPPED for preparation
+     * units must cancel that restart rather than resume it later. */
+    if (units_[idx].svc.state == FARO_STOPPED && units_[idx].restart_waiting_prepared) {
+        units_[idx].restart_waiting_prepared = false;
+        units_[idx].restart_prepared_pending.clear();
+    }
     if (units_[idx].svc.state == FARO_STARTED && units_[idx].svc.failed != 0) {
         err = std::string(units_[idx].svc.name) + " is still active after stop";
         return -1;
@@ -277,16 +292,6 @@ int Manager::restart_service(const std::string &name, std::string &err, bool for
         hold_restart_subtree(idx);
         stop_dependents_for_restart(idx);
     }
-    /* dinit prepared-by: restarting the dependent also restarts its
-     * preparation service.  Stopping it here makes the activation pass that
-     * follows restart it before the dependent comes back. */
-    for (const auto &prep_name : units_[idx].file.spec.prepared_names) {
-        int prep = index_of(prep_name);
-
-        if (prep >= 0 && prep != idx) {
-            stop_unit(prep);
-        }
-    }
     if (has_live_hard_dependent(idx)) {
         /* The dependents have been asked to stop, not necessarily reaped.
          * Keep the dependency running until they actually leave, then let
@@ -297,23 +302,7 @@ int Manager::restart_service(const std::string &name, std::string &err, bool for
     }
     stop_unit(idx);
     if (units_[idx].svc.state == FARO_STOPPED) {
-        units_[idx].restart_after_stop = false;
-        for (const auto &prep_name : units_[idx].file.spec.prepared_names) {
-            int prep = index_of(prep_name);
-
-            if (prep < 0 || prep == idx) {
-                continue;
-            }
-            Unit &p = units_[static_cast<size_t>(prep)];
-
-            if (p.svc.state == FARO_STOPPED) {
-                p.completed_one_shot = false;
-                p.svc.target = FARO_STARTED;
-                (void)start_unit(prep);
-            }
-        }
-        units_[idx].svc.target = FARO_STARTED;
-        (void)start_unit(idx);
+        begin_restart_after_stop(idx);
         advance();
     }
     return 0;

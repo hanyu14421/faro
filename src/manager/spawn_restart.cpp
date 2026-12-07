@@ -220,32 +220,104 @@ void Manager::release_stopped(int idx, int status)
     u.aux_pid = 0;
     cancel_stop_timer(idx);
     if (u.restart_after_stop) {
-        u.restart_after_stop = false;
-        for (const auto &prep_name : u.file.spec.prepared_names) {
-            int prep = index_of(prep_name);
-
-            if (prep < 0 || prep == idx) {
-                continue;
-            }
-            Unit &p = units_[static_cast<size_t>(prep)];
-
-            if (p.svc.state == FARO_STOPPED) {
-                p.completed_one_shot = false;
-                p.svc.target = FARO_STARTED;
-                (void)start_unit(prep);
-            }
-        }
-        u.svc.target = FARO_STARTED;
-        (void)start_unit(idx);
-        advance();
+        begin_restart_after_stop(idx);
         return;
     }
     if (u.svc.target == FARO_STOPPED) {
         release_dependencies(idx);
     }
+    /* A prepared-by unit may have been the last blocker of a restart. */
+    resume_restarts_after_prepared();
     /* A restart-held dependent reaches STOPPED with target STARTED; the
      * dependency it was holding deferred must still be released. */
     resume_deferred_stops();
+}
+
+/* The target has actually reached STOPPED.  dinit prepared-by units are
+ * rerun as part of the dependent's restart, but they must not be stopped
+ * while the target is still alive waiting for hard dependents.  Stop them
+ * now and hold the target at STOPPED until their old instances are gone. */
+void Manager::begin_restart_after_stop(int idx)
+{
+    Unit &u = units_[idx];
+
+    u.restart_after_stop = false;
+    u.restart_prepared_pending.clear();
+    for (const auto &prep_name : u.file.spec.prepared_names) {
+        int prep = index_of(prep_name);
+
+        if (prep < 0 || prep == idx) {
+            continue;
+        }
+        Unit &p = units_[static_cast<size_t>(prep)];
+
+        /* A preparation unit shared with another live consumer must keep
+         * running; only the exclusive ones are recycled for this restart. */
+        if (p.svc.state == FARO_STOPPED || has_active_dependent(prep)) {
+            continue;
+        }
+        p.svc.target = FARO_STOPPED;
+        stop_unit(prep);
+        if (p.svc.state != FARO_STOPPED) {
+            u.restart_prepared_pending.push_back(prep);
+        }
+    }
+    if (!u.restart_prepared_pending.empty()) {
+        u.restart_waiting_prepared = true;
+        return;
+    }
+    finish_restart_after_stop(idx);
+}
+
+void Manager::finish_restart_after_stop(int idx)
+{
+    Unit &u = units_[idx];
+
+    u.restart_waiting_prepared = false;
+    u.restart_prepared_pending.clear();
+    for (const auto &prep_name : u.file.spec.prepared_names) {
+        int prep = index_of(prep_name);
+
+        if (prep < 0 || prep == idx) {
+            continue;
+        }
+        Unit &p = units_[static_cast<size_t>(prep)];
+
+        if (p.svc.state != FARO_STOPPED) {
+            continue;
+        }
+        p.completed_one_shot = false;
+        p.svc.target = FARO_STARTED;
+        (void)start_unit(prep);
+    }
+    u.svc.target = FARO_STARTED;
+    (void)start_unit(idx);
+    advance();
+}
+
+void Manager::resume_restarts_after_prepared()
+{
+    for (size_t i = 0; i < units_.size(); i++) {
+        Unit &u = units_[i];
+
+        if (!u.restart_waiting_prepared) {
+            continue;
+        }
+        auto &pending = u.restart_prepared_pending;
+
+        pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                     [&](int prep) {
+                                         return prep < 0 ||
+                                                prep >= static_cast<int>(units_.size()) ||
+                                                units_[static_cast<size_t>(prep)].svc.state ==
+                                                    FARO_STOPPED;
+                                     }),
+                      pending.end());
+        if (!pending.empty()) {
+            continue;
+        }
+        finish_restart_after_stop(static_cast<int>(i));
+    }
 }
 
 bool Manager::has_active_dependent(int idx) const

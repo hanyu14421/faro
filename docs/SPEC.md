@@ -93,7 +93,11 @@ fails unless `--force` is given. `--force` stops and restarts those dependents,
 including when the target itself uses `smooth-recovery`; a manual force restart
 is not silently downgraded to smooth recovery. The target keeps running until
 every hard dependent has actually reached `STOPPED`, not merely until its stop
-was requested; only then is the target signalled and restarted. If any hard dependent is
+was requested; only then is the target signalled and restarted. Preparation
+units named by `prepared-by` are not stopped while the target is still alive
+waiting for dependents: the target exits first, then the old preparation
+instances are stopped, and only after they are gone are the preparation units
+and the target started again in that order. If any hard dependent is
 pin-started, both `stop --force` and `restart --force` are refused until that
 dependent is unpinned, because the dependency cannot be stopped. Without
 `--force` a unit with no active hard dependents is restarted in place.
@@ -192,7 +196,8 @@ failed dependency cannot retry forever.  This matches dinit 0.23 rather than
 silently suppressing the dependent's policy. A forced operator stop also stops hard dependents recursively; the
 dependency waits until those dependents have actually reached `STOPPED`
 before signalling its own process. While it is waiting, an explicit `start`
-of the dependency cancels the deferred stop and leaves the process running.
+of the dependency cancels both the deferred stop and the restart intent that
+caused it, so a later ordinary stop cannot resurrect the service.
 `depends-ms` dependents are left alone by a stop.
 
 Automatic release is the default for dependency activations. `pin` is the way

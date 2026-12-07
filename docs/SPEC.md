@@ -179,9 +179,12 @@ units, so it only shows instances after such a reference or after a boot link
 has activated one; it cannot enumerate possible arguments.  An enabled
 instance is stored as a boot link named `base@argument.service` whose target is
 the backing template file, and `start_boot` resolves that link before building
-the boot gate.  A stopped instance may be dropped by a later reload and recreated
-on demand.  A running instance is re-expanded from the current template on
-reload, subject to the same identity checks as an ordinary running service.
+the boot gate.  A stopped instance with no remaining references is dropped by
+a later reload and recreated on demand; a stopped instance still named through
+a running unit's hard/ordering/prepared dependency lists is reinstantiated so
+those edges survive the rebuild.  A running instance is re-expanded from the
+current template on reload, subject to the same identity checks as an ordinary
+running service.
 Template expansion covers `Before=` ordering, `RequiresMountsFor=` mount
 wiring, and `faro-log-to` resolution, not only command/env substitution.
 Instance names are unit names: path separators and `.`/`..` are rejected before

@@ -3491,6 +3491,71 @@ int test_template_dynamic_dependencies_and_validation()
     return 0;
 }
 
+int test_reload_recreates_stopped_instance_ordering_deps()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("order.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("later.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("prep.service",
+                          "type = scripted\n"
+                          "command = /bin/true\n"));
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app@one", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app@one.service");
+    CHECK(app >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    pid_t pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    CHECK(pid > 0);
+
+    /* Create stopped ordering instances, then change the template so the
+     * running instance references them through After=/Before=/prepared-by. */
+    CHECK(manager.ensure_instance("order@one", err) == 0);
+    CHECK(manager.ensure_instance("later@one", err) == 0);
+    CHECK(manager.ensure_instance("prep@one", err) == 0);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "after = order@$1.service\n"
+                          "before = later@$1.service\n"
+                          "prepared-by = prep@$1.service\n"));
+
+    CHECK(manager.reload(err));
+    app = manager.index_of("app@one.service");
+    int order = manager.index_of("order@one.service");
+    int later = manager.index_of("later@one.service");
+    int prep = manager.index_of("prep@one.service");
+    CHECK(app >= 0 && order >= 0 && later >= 0 && prep >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].main_pid == pid);
+    CHECK(std::find(manager.units()[static_cast<size_t>(app)].after.begin(),
+                    manager.units()[static_cast<size_t>(app)].after.end(),
+                    order) != manager.units()[static_cast<size_t>(app)].after.end());
+    CHECK(std::find(manager.units()[static_cast<size_t>(later)].after.begin(),
+                    manager.units()[static_cast<size_t>(later)].after.end(),
+                    app) != manager.units()[static_cast<size_t>(later)].after.end());
+
+    CHECK(manager.stop("app@one.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    return 0;
+}
+
 int test_template_instance_enable_and_boot()
 {
     TempTree tree;
@@ -3614,6 +3679,7 @@ int main()
         test_removed_live_service_is_not_replaced_by_same_name_target() != 0 ||
         test_restart_waits_for_old_child_before_new_instance() != 0 ||
         test_template_instances_expand_arguments() != 0 ||
+        test_reload_recreates_stopped_instance_ordering_deps() != 0 ||
         test_template_dynamic_dependencies_and_validation() != 0 ||
         test_template_instance_enable_and_boot() != 0 ||
         test_reload_rebuilds_active_template_instance() != 0 ||

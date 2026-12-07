@@ -745,16 +745,18 @@ bool Manager::reload(std::string &err)
      * graph is rebuilt from names. */
     std::vector<std::string> instance_deps;
     for (const auto &u : units_) {
-        bool template_instance =
-            u.file.name.find('@') != std::string::npos &&
-            strip_unit_suffix(base_name(u.file.path)) != u.file.name;
-
-        if (!template_instance || u.svc.state == FARO_STOPPED) {
+        /* Any active unit can name an instance, not only a template instance
+         * itself.  A stopped instance referenced only through After=/Before=/
+         * prepared-by would otherwise disappear during the rebuild. */
+        if (u.svc.state == FARO_STOPPED) {
             continue;
         }
         for (const auto *names : {&u.file.spec.requires_names,
                                   &u.file.spec.wants_names,
-                                  &u.file.spec.milestones_names}) {
+                                  &u.file.spec.milestones_names,
+                                  &u.file.spec.after_names,
+                                  &u.file.spec.before_names,
+                                  &u.file.spec.prepared_names}) {
             for (const auto &name : *names) {
                 if (name.find('@') != std::string::npos &&
                     name.find('$') == std::string::npos) {

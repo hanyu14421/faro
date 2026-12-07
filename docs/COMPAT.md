@@ -155,7 +155,10 @@ systemd-style unit file; it is not a second accepted syntax.
 - A `waits-for` dependency that fails does not fail the dependent; the
   dependent still starts when the attempt finishes.
 - `reload` is definition-only: it imports new fstab entries and units but does
-  not mount or start them. A removed entry is not unmounted.
+  not mount or start them. A removed entry is not unmounted. Reload still
+  reinstantiates stopped template instances that remain referenced by an
+  active unit's dependency and ordering lists, so those references are not
+  silently lost.
 - Mount failure policy has no `ignore`: `continue` records the failure and lets
   boot proceed, while `emergency` fails the boot transaction and enters
   recovery. An invalid policy value fails closed as `emergency`.

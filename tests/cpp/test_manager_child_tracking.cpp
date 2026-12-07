@@ -535,6 +535,22 @@ int test_reload_single_unit_is_definition_only()
     CHECK(manager.units()[static_cast<size_t>(other)].main_pid == other_pid);
     CHECK(!std::filesystem::exists(marker));
 
+    /* The single-unit path applies the same running identity checks as a
+     * full reload and leaves the live process untouched when it refuses. */
+    CHECK(tree.write_unit("app.service",
+                          "type = scripted\n"
+                          "command = /bin/true\n"));
+    CHECK(manager.reload_one_unit("app.service", err) != 0);
+    CHECK(err.find("cannot change Type") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].main_pid == app_pid);
+    CHECK(manager.units()[static_cast<size_t>(app)].file.spec.type ==
+          faro::SvcType::Process);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 31\n"
+                          "faro-exec-reload = /bin/touch " + marker + "\n"));
+
     /* dinit loads an unloaded service when asked to reload it. */
     CHECK(tree.write_unit("later.service",
                           "type = process\n"
@@ -588,6 +604,15 @@ int test_reload_single_unit_is_definition_only()
     int child = manager.index_of("child@9");
     CHECK(child >= 0);
     CHECK(manager.units()[static_cast<size_t>(child)].file.spec.exec_start.back() == "9");
+
+    /* An invalid timer is refused before it enters the unit table. */
+    CHECK(tree.write_unit("bad.timer",
+                          "type = timer\n"
+                          "faro-unit = app.service\n"
+                          "faro-on-calendar = nonsense\n"));
+    CHECK(manager.reload_one_unit("bad.timer", err) != 0);
+    CHECK(err.find("invalid timer") != std::string::npos);
+    CHECK(manager.index_of("bad.timer") < 0);
 
     CHECK(manager.stop("app.service", err, true) == 0);
     CHECK(manager.stop("other.service", err, true) == 0);

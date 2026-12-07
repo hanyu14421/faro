@@ -695,6 +695,11 @@ int Manager::reload_one_unit(const std::string &name, std::string &err)
             err = "invalid unit file: " + base_name(selected);
             return -1;
         }
+        std::string timer_err;
+        if (file.kind == UnitKind::Timer && !timer_file_ok(file, timer_err)) {
+            err = "invalid timer " + base_name(selected) + ": " + timer_err;
+            return -1;
+        }
         Unit u;
         u.id = next_id_++;
         u.key = file.name + kind_suffix(file.kind);
@@ -765,6 +770,11 @@ int Manager::reload_one_unit(const std::string &name, std::string &err)
             err = "invalid unit file: " + base_name(u.file.path);
             return -1;
         }
+    }
+    std::string timer_err;
+    if (incoming.kind == UnitKind::Timer && !timer_file_ok(incoming, timer_err)) {
+        err = "invalid timer " + name + ": " + timer_err;
+        return -1;
     }
     if (u.svc.state != FARO_STOPPED) {
         std::string identity = unit_identity_error(u, incoming);

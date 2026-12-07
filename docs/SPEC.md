@@ -150,8 +150,9 @@ Failure propagation does not apply this unit's own `restart` policy to those
 dependents, so a permanently failed dependency cannot cause an unbounded retry
 loop. A dependency stop requested by an operator also stops hard dependents
 recursively; the dependency waits until those dependents have actually reached
-`STOPPED` before signalling its own process. `depends-ms` dependents are left
-alone.
+`STOPPED` before signalling its own process. While it is waiting, an explicit
+`start` of the dependency cancels the deferred stop and leaves the process running.
+`depends-ms` dependents are left alone.
 
 Automatic release is the default for dependency activations. `pin` is the way
 to say "the user, not the graph, decides":

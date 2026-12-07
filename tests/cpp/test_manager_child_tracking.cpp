@@ -1749,6 +1749,54 @@ int test_explicit_start_promotes_auto_pulled_unit()
     return 0;
 }
 
+
+int test_start_cancels_deferred_dependency_stop()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int db = manager.index_of("db.service");
+    CHECK(app >= 0 && db >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(app_pid > 0 && db_pid > 0);
+
+    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(db)].stop_deferred);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.target == FARO_STOPPED);
+
+    CHECK(manager.start("db.service", err) == 0);
+    CHECK(!manager.units()[static_cast<size_t>(db)].stop_deferred);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.target == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+
+    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    return 0;
+}
+
 int test_stop_waits_for_hard_dependent_exit()
 {
     TempTree tree;
@@ -1867,6 +1915,7 @@ int main()
         test_reload_preserves_on_unit_inactive_baseline() != 0 ||
         test_explicit_start_promotes_auto_pulled_unit() != 0 ||
         test_stop_waits_for_hard_dependent_exit() != 0 ||
+        test_start_cancels_deferred_dependency_stop() != 0 ||
         test_persistent_timer_consumes_missed_event_when_target_active() != 0 ||
         test_timer_natural_end_releases_dependencies() != 0 ||
         test_on_unit_active_fires_once_per_activation() != 0 ||

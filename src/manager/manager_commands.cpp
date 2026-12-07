@@ -105,6 +105,13 @@ int Manager::start(const std::string &name, std::string &err)
          * dependency.  Without this it would be released when its old
          * dependent stops, despite the operator asking for it directly. */
         u.auto_pulled = false;
+        if (u.stop_deferred) {
+            /* The process has not been signalled yet.  An explicit start can
+             * still cancel the pending stop and keep the unit running. */
+            u.stop_deferred = false;
+            u.stop_propagated = false;
+            u.svc.target = FARO_STARTED;
+        }
         /* Otherwise this is a no-op.  Resetting the failure counters here
          * would let a caller clear the start-limit history without ever
          * stopping the service. */

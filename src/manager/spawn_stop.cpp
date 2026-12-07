@@ -99,6 +99,7 @@ void Manager::stop_unit(int idx)
             u.triggered = false;
         }
         release_dependencies(idx);
+        resume_deferred_stops();
         return;
     }
     if (u.file.kind == UnitKind::Timer) {

@@ -82,6 +82,7 @@ struct Unit {
     bool restart_pending = false;      // a restart is scheduled and final failure is not decided
     bool failure_propagated = false;   // failed dependents have already been notified
     bool stop_propagated = false;      // dependents have already been stopped
+    bool dept_pinned_started = false;  // kept started because a start-pinned hard dependent needs it
     bool keep_failed_after_stop = false;  // failed=1 must survive the stop path
     bool restart_hold = false;          // stopped only because a hard dependency is restarting
     bool triggered = false;
@@ -165,6 +166,8 @@ public:
     bool hard_dependency_cycle(std::string &err) const;
     bool has_live_hard_dependent(int idx) const;
     bool has_pinned_started_hard_dependent(int idx) const;
+    bool is_start_pinned(const Unit &u) const;
+    void refresh_pin_propagation();
     void resume_deferred_stops();
     void socket_watch(int idx);
     void socket_unwatch(int idx);

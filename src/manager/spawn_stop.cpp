@@ -68,7 +68,7 @@ bool Manager::has_pinned_started_hard_dependent(int idx) const
                 continue;
             }
             seen[j] = true;
-            if (other.svc.pinned == 2 && other.svc.state != FARO_STOPPED) {
+            if (is_start_pinned(other) && other.svc.state != FARO_STOPPED) {
                 return true;
             }
             queue.push_back(static_cast<int>(j));
@@ -93,7 +93,7 @@ void Manager::stop_unit(int idx)
 {
     Unit &u = units_[idx];
 
-    if (u.svc.pinned == 2) {
+    if (is_start_pinned(u)) {
         /* A start-pinned service ignores stop cascades and explicit stops. */
         u.stop_deferred = false;
         u.stop_propagated = false;

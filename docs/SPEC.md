@@ -231,6 +231,11 @@ to say "the user, not the graph, decides":
   cannot be started, automatically or explicitly, until unpinned; a hard
   dependent pulling it in does not override the pin, so that dependent stays
   blocked. A pin-started unit whose start fails has its pin removed.
+  A start pin propagates through the hard graph: every hard dependency becomes
+  dept-pinned and cannot be stopped or restarted while the pin holds.  The
+  derived flags are recomputed after pin/unpin, runtime `add-dep`/`rm-dep`,
+  and reload, matching dinit's `pinned_started` / `dept_pinned_started`
+  propagation.  `status` exposes the derived flag as `dept_pinned`.
 - `unpin UNIT` — remove the pin. A pin-started unit that is no longer explicitly
   activated and has no active dependents now stops.
 - `wake UNIT` — clear the "stopped because of failure" state and try again

@@ -666,6 +666,9 @@ void Manager::resolve_deps(std::string &err)
             }
         }
     }
+    /* Reload keeps unit objects and their pins; rebuild derived dept pins
+     * against the newly resolved hard graph. */
+    refresh_pin_propagation();
 }
 
 

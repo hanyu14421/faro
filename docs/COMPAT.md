@@ -51,6 +51,9 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
   milestone additions are cycle-checked and the last activation edge releases
   a dependency-only service; `need`/`regular`, `waits-for`, and
   `milestone` aliases are accepted).
+- Pins: `start --pin` / `stop --pin`, `pin UNIT started|stopped`; a start pin
+  propagates `dept_pinned` through hard dependencies and the derived flags are
+  rebuilt after graph edits and reload, as in dinit.
 - dinit filenames: extensionless service files are loaded as services;
   `type = internal` makes a target. `.service`/`.target` suffixes remain valid.
 - Commands: `faro-exec-start-pre`, `faro-exec-start-post`, `faro-exec-reload`,

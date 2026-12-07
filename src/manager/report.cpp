@@ -21,6 +21,7 @@ std::string Manager::status_json(int idx) const
     out += "\"target\":" + quote(faro_state_name(u.svc.target)) + ",";
     out += "\"failed\":" + std::string(u.svc.failed != 0 ? "true" : "false") + ",";
     out += "\"pinned\":" + std::string(u.svc.pinned != 0 ? "true" : "false") + ",";
+    out += "\"dept_pinned\":" + std::string(u.dept_pinned_started ? "true" : "false") + ",";
     out += "\"pid\":\"" + std::to_string(u.svc.pid) + "\",";
     out += "\"generation\":\"" + std::to_string(u.svc.generation) + "\",";
     out += "\"last_status\":\"" + std::to_string(u.svc.last_status) + "\",";
@@ -66,11 +67,13 @@ void Manager::set_pinned(int idx, bool on)
         } else {
             u.svc.pinned = 1;
         }
+        refresh_pin_propagation();
         return;
     }
     int was_pinned = u.svc.pinned;
 
     u.svc.pinned = 0;
+    refresh_pin_propagation();
     if (was_pinned == 2 && u.auto_pulled && u.svc.state != FARO_STOPPED &&
         !has_active_dependent(idx)) {
         u.svc.target = FARO_STOPPED;
@@ -103,7 +106,43 @@ int Manager::pin_unit(int idx, int pin_state, std::string &err)
             u.restart_after_stop = true;
         }
     }
+    refresh_pin_propagation();
     return 0;
+}
+
+bool Manager::is_start_pinned(const Unit &u) const
+{
+    return u.svc.pinned == 2 || u.dept_pinned_started;
+}
+
+void Manager::refresh_pin_propagation()
+{
+    /* dinit's pin_start() marks each hard dependency as dept-pinned and
+     * repeats that through the hard graph.  Recompute to a fixpoint so the
+     * result is stable after pins, unpins, and runtime graph edits. */
+    bool changed = true;
+
+    while (changed) {
+        changed = false;
+        for (size_t i = 0; i < units_.size(); i++) {
+            Unit &u = units_[i];
+            bool dept = false;
+
+            for (size_t j = 0; j < units_.size() && !dept; j++) {
+                const Unit &other = units_[j];
+
+                if (is_start_pinned(other) &&
+                    std::find(other.reqs.begin(), other.reqs.end(),
+                              static_cast<int>(i)) != other.reqs.end()) {
+                    dept = true;
+                }
+            }
+            if (dept != u.dept_pinned_started) {
+                u.dept_pinned_started = dept;
+                changed = true;
+            }
+        }
+    }
 }
 
 void Manager::set_default_cgroup(const std::string &path)

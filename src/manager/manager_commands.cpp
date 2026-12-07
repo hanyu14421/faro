@@ -171,7 +171,7 @@ int Manager::stop(const std::string &name, std::string &err, bool force)
     }
     Unit &u = units_[idx];
 
-    if (u.svc.pinned == 2 && u.svc.state != FARO_STOPPED) {
+    if (is_start_pinned(u) && u.svc.state != FARO_STOPPED) {
         /* Upstream dinit control rejects this with PINNEDSTARTED before it
          * touches activation; release is the path that drops activation. */
         err = "unit is pinned-started: " + name;
@@ -268,6 +268,10 @@ int Manager::restart_service(const std::string &name, std::string &err, bool for
     }
     Unit &u = units_[idx];
 
+    if (is_start_pinned(u)) {
+        err = "unit is pinned-started: " + name;
+        return -1;
+    }
     if (u.svc.pinned != 0) {
         err = "unit is pinned: " + name;
         return -1;

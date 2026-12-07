@@ -570,6 +570,7 @@ int Manager::add_dep(int idx, const std::string &kind, const std::string &dep, s
             return -1;
         }
     }
+    refresh_pin_propagation();
     return 0;
 }
 
@@ -620,6 +621,7 @@ int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, st
 
         (void)release_unit(std::string(d.svc.name), release_err);
     }
+    refresh_pin_propagation();
     return 0;
 }
 

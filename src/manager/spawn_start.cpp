@@ -285,6 +285,7 @@ void Manager::fail_start(int idx, const std::string &why, bool allow_restart)
         /* dinit clears a start pin when the pinned service fails to start,
          * whichever path detected the failure. */
         u.svc.pinned = 0;
+        refresh_pin_propagation();
         note("INFO", "unit " + std::string(u.svc.name) +
                          ": pin removed after failed start");
     }

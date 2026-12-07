@@ -2581,6 +2581,67 @@ int test_pin_started_keeps_service_running()
     return 0;
 }
 
+int test_start_pin_propagates_through_hard_dependencies()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("a.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = b.service\n"));
+    CHECK(tree.write_unit("b.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = c.service\n"));
+    CHECK(tree.write_unit("c.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    int a = manager.index_of("a.service");
+    int b = manager.index_of("b.service");
+    int c = manager.index_of("c.service");
+    CHECK(a >= 0 && b >= 0 && c >= 0);
+    CHECK(manager.start("a.service", err) == 0);
+    manager.advance();
+    pid_t apid = manager.units()[static_cast<size_t>(a)].main_pid;
+    pid_t bpid = manager.units()[static_cast<size_t>(b)].main_pid;
+    pid_t cpid = manager.units()[static_cast<size_t>(c)].main_pid;
+    CHECK(apid > 0 && bpid > 0 && cpid > 0);
+
+    /* dinit pin_start marks every hard dependency dept-pinned, recursively. */
+    CHECK(manager.pin_unit(a, 2, err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(a)].dept_pinned_started == false);
+    CHECK(manager.units()[static_cast<size_t>(b)].dept_pinned_started);
+    CHECK(manager.units()[static_cast<size_t>(c)].dept_pinned_started);
+    CHECK(manager.stop("b.service", err) != 0);
+    CHECK(err.find("pinned-started") != std::string::npos);
+    CHECK(manager.stop("c.service", err, true) != 0);
+    CHECK(err.find("pinned-started") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(b)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(c)].svc.state == FARO_STARTED);
+
+    CHECK(manager.pin_unit(a, 0, err) != 0);
+    manager.set_pinned(a, false);
+    CHECK(!manager.units()[static_cast<size_t>(b)].dept_pinned_started);
+    CHECK(!manager.units()[static_cast<size_t>(c)].dept_pinned_started);
+
+    CHECK(manager.stop("a.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(apid, &status, 0) == apid);
+    manager.handle_child(apid, status);
+    CHECK(waitpid(bpid, &status, 0) == bpid);
+    manager.handle_child(bpid, status);
+    CHECK(waitpid(cpid, &status, 0) == cpid);
+    manager.handle_child(cpid, status);
+    return 0;
+}
+
 int test_pinned_stopped_dependency_blocks_dependent_start()
 {
     TempTree tree;
@@ -3231,6 +3292,7 @@ int main()
         test_shared_dependency_keeps_running_when_one_edge_is_removed() != 0 ||
         test_permanent_dependency_failure_stops_all_dependents_without_retries() != 0 ||
         test_pin_started_keeps_service_running() != 0 ||
+        test_start_pin_propagates_through_hard_dependencies() != 0 ||
         test_unpin_releases_non_explicit_started_unit() != 0 ||
         test_pinned_stopped_dependency_blocks_dependent_start() != 0 ||
         test_start_cancels_deferred_dependency_stop() != 0 ||

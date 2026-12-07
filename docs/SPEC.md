@@ -708,7 +708,8 @@ faro-persistent = yes               # catch up a missed calendar run (calendar o
 - `faro-on-calendar` grammar: `[Weekday] [YYYY-MM-DD] HH:MM[:SS]`, where each field
   accepts `*`, lists (`1,15`), ranges (`1..15`, `Mon..Fri`), and steps (`*/5`,
   `0/15`). Weekday names are `Mon`..`Sun` (or `1`..`7`, Monday first). The
-  special day token `last` means the last day of the month. Aliases
+  special day token `last` means the last day of the month and may appear in
+  a list (`last,1`). Weekday names must be the three-letter abbreviations. Aliases
   `minutely`, `hourly`, `daily`/`midnight`, `weekly` (Monday 00:00),
   `monthly` (1st, 00:00), `yearly`/`annually` expand to the same grammar.
   Bad expressions are a load error (`FARO.E.TIMER.CALENDAR`), visible in

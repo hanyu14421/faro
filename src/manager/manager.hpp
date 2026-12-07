@@ -19,6 +19,19 @@ namespace faro {
 enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4, Reload = 5, StopPost = 6 };
 enum class ShutdownAction { PowerOff, Halt, Reboot };
 
+/* Classification of operation failures for protocol replies.  Message text is
+ * for humans; reply codes must not depend on it. */
+enum class OperationError {
+    Generic,
+    NotFound,
+    Dependents,
+    PinnedStopped,
+    PinnedStarted,
+    ShuttingDown,
+    SignalNoPid,
+    SignalFailed
+};
+
 struct Unit {
     uint64_t id = 0;      // stable across reloads; async tags hold this, not an index
     UnitFile file;
@@ -195,6 +208,8 @@ public:
     std::string status_json(int idx) const;
     std::string list_json(bool include_templates = false) const;
     std::string environment_json() const;
+    OperationError last_operation_error() const { return operation_error_; }
+    void reset_operation_error() { operation_error_ = OperationError::Generic; }
 
     void note(const char *level, const std::string &msg);
 
@@ -205,6 +220,7 @@ private:
         bool ignored = false;
     };
 
+    int fail(OperationError kind, const std::string &message, std::string &err);
     int index_of_key(const std::string &key) const;
     int instantiate(const std::string &name, std::string &err);
     int template_instance_file(const std::string &name, UnitFile &file,
@@ -299,6 +315,7 @@ private:
     std::vector<int> release_queue_;
     ShutdownAction shutdown_action_ = ShutdownAction::PowerOff;
     uint64_t next_id_ = 1;
+    OperationError operation_error_ = OperationError::Generic;
 };
 
 }  // namespace faro

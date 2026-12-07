@@ -49,7 +49,9 @@ Failure:
 `60` NOSERVICE, `62` SVCINFO,
 `63` LISTDONE, `65` DEPENDENTS, `67` PINNEDSTOPPED, `68` PINNEDSTARTED,
 `69` SHUTTINGDOWN, `70` SERVICESTATUS, `73` SERVICE_LOG, `74` SIGNAL_NOPID,
-`75` SIGNAL_BADSIG and `76` SIGNAL_KILLERR.  The JSON `code` remains the stable
+`75` SIGNAL_BADSIG and `76` SIGNAL_KILLERR.  Operation failures carry an
+internal classification, so reply numbers do not depend on message wording.
+The JSON `code` remains the stable
 Faro error identifier; the numeric field exists so callers can distinguish the
 same failures dinit distinguishes.  This is a JSON mapping, not a byte-level
 implementation of dinit's binary socket protocol.

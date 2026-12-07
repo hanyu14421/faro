@@ -85,6 +85,7 @@ void Manager::on_sigchld()
 int Manager::start(const std::string &name, std::string &err,
                    bool explicit_activation)
 {
+    operation_error_ = OperationError::Generic;
     int idx = index_of(name);
 
     if (idx < 0 && name.find('@') != std::string::npos) {
@@ -94,8 +95,7 @@ int Manager::start(const std::string &name, std::string &err,
         idx = index_of(name);
     }
     if (idx < 0) {
-        err = "unit not found: " + name;
-        return -1;
+        return fail(OperationError::NotFound, "unit not found: " + name, err);
     }
     Unit &u = units_[idx];
 
@@ -104,8 +104,8 @@ int Manager::start(const std::string &name, std::string &err,
         return -1;
     }
     if (u.svc.pinned == FARO_PIN_STOPPED) {
-        err = "unit is pinned-stopped: " + name;
-        return -1;
+        return fail(OperationError::PinnedStopped,
+                    "unit is pinned-stopped: " + name, err);
     }
     /* dinit's service_record::start only bails for pinned_stopped.  A
      * start-pinned unit that is not running can still be started; a running
@@ -171,27 +171,27 @@ int Manager::start(const std::string &name, std::string &err,
 
 int Manager::stop(const std::string &name, std::string &err, bool force)
 {
+    operation_error_ = OperationError::Generic;
     int idx = index_of(name);
 
     if (idx < 0) {
-        err = "unit not found: " + name;
-        return -1;
+        return fail(OperationError::NotFound, "unit not found: " + name, err);
     }
     Unit &u = units_[idx];
 
     if (is_start_pinned(u) && u.svc.state != FARO_STOPPED) {
         /* Upstream dinit control rejects this with PINNEDSTARTED before it
          * touches activation; release is the path that drops activation. */
-        err = "unit is pinned-started: " + name;
-        return -1;
+        return fail(OperationError::PinnedStarted,
+                    "unit is pinned-started: " + name, err);
     }
     if (!force && has_live_hard_dependent(idx)) {
-        err = "unit has active hard dependents; use --force: " + name;
-        return -1;
+        return fail(OperationError::Dependents,
+                    "unit has active hard dependents; use --force: " + name, err);
     }
     if (force && has_pinned_started_hard_dependent(idx)) {
-        err = "unit has a pinned-started hard dependent: " + name;
-        return -1;
+        return fail(OperationError::Dependents,
+                    "unit has a pinned-started hard dependent: " + name, err);
     }
     /* dinit's stop also drops explicit activation. */
     u.auto_pulled = true;
@@ -211,11 +211,11 @@ int Manager::stop(const std::string &name, std::string &err, bool force)
 
 int Manager::trigger_unit(const std::string &name, bool on, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     int idx = index_of(name);
 
     if (idx < 0) {
-        err = "unit not found: " + name;
-        return -1;
+        return fail(OperationError::NotFound, "unit not found: " + name, err);
     }
     Unit &u = units_[idx];
 
@@ -240,11 +240,11 @@ int Manager::trigger_unit(const std::string &name, bool on, std::string &err)
 
 int Manager::release_unit(const std::string &name, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     int idx = index_of(name);
 
     if (idx < 0) {
-        err = "unit not found: " + name;
-        return -1;
+        return fail(OperationError::NotFound, "unit not found: " + name, err);
     }
     Unit &u = units_[idx];
 
@@ -268,21 +268,22 @@ int Manager::release_unit(const std::string &name, std::string &err)
 
 int Manager::restart_service(const std::string &name, std::string &err, bool force)
 {
+    operation_error_ = OperationError::Generic;
     int idx = index_of(name);
 
     if (idx < 0) {
-        err = "unit not found: " + name;
-        return -1;
+        return fail(OperationError::NotFound, "unit not found: " + name, err);
     }
     Unit &u = units_[idx];
 
     if (is_start_pinned(u)) {
-        err = "unit is pinned-started: " + name;
-        return -1;
+        return fail(OperationError::PinnedStarted,
+                    "unit is pinned-started: " + name, err);
     }
     if (u.svc.pinned != FARO_PIN_NONE) {
-        err = "unit is pinned: " + name;
-        return -1;
+        return fail(u.svc.pinned == FARO_PIN_STOPPED ? OperationError::PinnedStopped
+                                                     : OperationError::PinnedStarted,
+                    "unit is pinned: " + name, err);
     }
     if (u.svc.state != FARO_STARTED) {
         /* dinit service_record::restart only accepts STARTED; do not turn a
@@ -291,12 +292,12 @@ int Manager::restart_service(const std::string &name, std::string &err, bool for
         return -1;
     }
     if (!force && has_live_hard_dependent(idx)) {
-        err = "unit has active hard dependents; use --force: " + name;
-        return -1;
+        return fail(OperationError::Dependents,
+                    "unit has active hard dependents; use --force: " + name, err);
     }
     if (force && has_pinned_started_hard_dependent(idx)) {
-        err = "unit has a pinned-started hard dependent: " + name;
-        return -1;
+        return fail(OperationError::Dependents,
+                    "unit has a pinned-started hard dependent: " + name, err);
     }
     u.restart_after_stop = true;
     /* dinit restart does not alter explicit activation ownership.  A manual
@@ -324,21 +325,21 @@ int Manager::restart_service(const std::string &name, std::string &err, bool for
 
 int Manager::signal_unit(const std::string &name, int signo, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     int idx = index_of(name);
 
     if (idx < 0) {
-        err = "unit not found: " + name;
-        return -1;
+        return fail(OperationError::NotFound, "unit not found: " + name, err);
     }
     if (units_[idx].svc.pid <= 0) {
-        err = "unit is not running: " + name;
-        return -1;
+        return fail(OperationError::SignalNoPid, "unit is not running: " + name, err);
     }
     if (bg_pid_stale(units_[idx]) ||
         (units_[idx].svc.pid == units_[idx].main_pid &&
          !main_pid_current(units_[idx]))) {
-        err = "unit pid was reused; refusing to signal a stale pid: " + name;
-        return -1;
+        return fail(OperationError::SignalNoPid,
+                    "unit pid was reused; refusing to signal a stale pid: " + name,
+                    err);
     }
     const bool group = !units_[idx].file.spec.signal_process_only;
     int rc = units_[idx].svc.pid == units_[idx].main_pid
@@ -347,8 +348,8 @@ int Manager::signal_unit(const std::string &name, int signo, std::string &err)
                                             group ? 1 : 0);
 
     if (rc < 0) {
-        err = "cannot signal unit: " + name;
-        return -1;
+        return fail(OperationError::SignalFailed,
+                    "cannot signal unit: " + name, err);
     }
     return 0;
 }

@@ -440,11 +440,11 @@ void Manager::arm_restart_at(int idx, uint64_t deadline_ns)
 
 int Manager::reload_unit(const std::string &name, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     int idx = index_of(name);
 
     if (idx < 0) {
-        err = "unit not loaded: " + name;
-        return -1;
+        return fail(OperationError::NotFound, "unit not loaded: " + name, err);
     }
     Unit &u = units_[idx];
 

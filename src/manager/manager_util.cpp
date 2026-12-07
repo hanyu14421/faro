@@ -506,11 +506,11 @@ void child_cb(pid_t pid, int status, void *user)
 
 int Manager::add_dep(int idx, const std::string &kind, const std::string &dep, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     int dep_idx = index_of(dep);
 
     if (dep_idx < 0) {
-        err = "dependency not found: " + dep;
-        return -1;
+        return fail(OperationError::NotFound, "dependency not found: " + dep, err);
     }
     if (dep_idx == idx) {
         err = "unit cannot depend on itself";
@@ -576,11 +576,11 @@ int Manager::add_dep(int idx, const std::string &kind, const std::string &dep, s
 
 int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     int dep_idx = index_of(dep);
 
     if (dep_idx < 0) {
-        err = "dependency not found: " + dep;
-        return -1;
+        return fail(OperationError::NotFound, "dependency not found: " + dep, err);
     }
     Unit &u = units_[static_cast<size_t>(idx)];
 
@@ -607,8 +607,8 @@ int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, st
         std::find(list->begin(), list->end(), dep_idx);
 
     if (it == list->end()) {
-        err = "dependency not found: " + kind + " " + dep;
-        return -1;
+        return fail(OperationError::NotFound,
+                    "dependency not found: " + kind + " " + dep, err);
     }
     list->erase(it);
     Unit &d = units_[static_cast<size_t>(dep_idx)];

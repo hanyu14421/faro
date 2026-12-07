@@ -271,8 +271,7 @@ int Manager::template_instance_file(const std::string &name, UnitFile &tmpl,
         ec.clear();
     }
     if (path.empty()) {
-        err = "template not found: " + base;
-        return -1;
+        return fail(OperationError::NotFound, "template not found: " + base, err);
     }
     tmpl = parse_unit_file(path);
     if (!tmpl.ok() || tmpl.kind != UnitKind::Service) {
@@ -474,6 +473,7 @@ bool Manager::reload_graph_preflight(const std::vector<std::string> &paths,
 
 int Manager::instantiate(const std::string &name, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     if (index_of(name) >= 0) {
         return 0;
     }
@@ -643,6 +643,14 @@ bool Manager::boot_transaction_failed(std::string &reason) const
     return true;
 }
 
+int Manager::fail(OperationError kind, const std::string &message,
+                  std::string &err)
+{
+    operation_error_ = kind;
+    err = message;
+    return -1;
+}
+
 std::string Manager::unit_identity_error(const Unit &old,
                                        const UnitFile &incoming) const
 {
@@ -662,6 +670,7 @@ std::string Manager::unit_identity_error(const Unit &old,
 
 int Manager::reload_one_unit(const std::string &name, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     if (index_of(name) < 0 && name.find('@') != std::string::npos) {
         return ensure_instance(name, err);
     }
@@ -687,8 +696,7 @@ int Manager::reload_one_unit(const std::string &name, std::string &err)
             }
         }
         if (selected.empty()) {
-            err = "unit not found: " + name;
-            return -1;
+            return fail(OperationError::NotFound, "unit not found: " + name, err);
         }
         UnitFile file = parse_unit_file(selected);
         if (!file.ok()) {
@@ -762,8 +770,7 @@ int Manager::reload_one_unit(const std::string &name, std::string &err)
         }
     } else {
         if (u.file.path.empty() || !std::filesystem::is_regular_file(u.file.path)) {
-            err = "unit file not found: " + name;
-            return -1;
+            return fail(OperationError::NotFound, "unit file not found: " + name, err);
         }
         incoming = parse_unit_file(u.file.path);
         if (!incoming.ok()) {

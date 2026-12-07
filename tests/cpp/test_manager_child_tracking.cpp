@@ -1627,10 +1627,20 @@ int test_control_named_reload_and_environment_events()
                           "type = process\n"
                           "command = /bin/sleep 30\n"
                           "faro-exec-reload = /bin/touch " + marker + "\n"));
+    CHECK(tree.write_unit("idle.service",
+                          "type = process\n"
+                          "command = /bin/true\n"));
 
     faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
     std::string err;
     CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    CHECK(app >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    CHECK(app_pid > 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
     const std::string path = tree.path + "/control.sock";
     faro::Control control(&loop.loop, manager, path);
     CHECK(control.listen(err));
@@ -1643,6 +1653,30 @@ int test_control_named_reload_and_environment_events()
     CHECK(reply.find("\"dinit_reply\":64") != std::string::npos);
     CHECK(reply.find("\"mechanism\":\"file\"") != std::string::npos);
 
+    /* Reply codes come from the internal error class, not message text. */
+    CHECK(control_send(client, "{\"req\":\"2a\",\"cmd\":\"start\",\"name\":\"missing.service\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"dinit_reply\":60") != std::string::npos);
+
+    CHECK(control_send(client, "{\"req\":\"2b\",\"cmd\":\"signal\",\"name\":\"idle.service\",\"signal\":\"TERM\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"dinit_reply\":74") != std::string::npos);
+
+    CHECK(control_send(client, "{\"req\":\"2c\",\"cmd\":\"pin\",\"name\":\"app.service\",\"state\":\"started\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"ok\":\"true\"") != std::string::npos);
+    CHECK(control_send(client, "{\"req\":\"2d\",\"cmd\":\"stop\",\"name\":\"app.service\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"dinit_reply\":68") != std::string::npos);
+    CHECK(control_send(client, "{\"req\":\"2e\",\"cmd\":\"unpin\",\"name\":\"app.service\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"ok\":\"true\"") != std::string::npos);
+
     CHECK(tree.write_unit("app.service",
                           "type = process\n"
                           "command = /bin/sleep 31\n"
@@ -1651,9 +1685,11 @@ int test_control_named_reload_and_environment_events()
     CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
     reply = control_read_line(client);
     CHECK(reply.find("\"ok\":\"true\"") != std::string::npos);
-    int app = manager.index_of("app.service");
+    app = manager.index_of("app.service");
     CHECK(app >= 0);
     CHECK(manager.units()[static_cast<size_t>(app)].file.spec.exec_start.back() == "31");
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].main_pid == app_pid);
     CHECK(!std::filesystem::exists(marker));
 
     int listener = control_connect(path);
@@ -1679,8 +1715,23 @@ int test_control_named_reload_and_environment_events()
     reply = control_read_line(listener);
     CHECK(reply.find("\"op\":\"unset\"") != std::string::npos);
 
-    (void)close(client);
+    /* A listener may disappear between events; publishing further events
+     * must not stall the control connection or break later replies. */
     (void)close(listener);
+    CHECK(control_send(client, "{\"req\":\"6\",\"cmd\":\"setenv\",\"name\":\"FARO_AFTER\",\"value\":\"1\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"ok\":\"true\"") != std::string::npos);
+    CHECK(control_send(client, "{\"req\":\"7\",\"cmd\":\"unsetenv\",\"name\":\"FARO_AFTER\"}"));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_line(client);
+    CHECK(reply.find("\"ok\":\"true\"") != std::string::npos);
+
+    (void)close(client);
+    CHECK(manager.stop("app.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
     return 0;
 }
 
@@ -3055,6 +3106,134 @@ int test_start_pin_propagates_through_hard_dependencies()
     return 0;
 }
 
+int test_named_reload_recomputes_pin_propagation()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("top.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = old.service\n"));
+    CHECK(tree.write_unit("old.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("new.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("top.service", err) == 0);
+    manager.advance();
+    int top = manager.index_of("top.service");
+    int old = manager.index_of("old.service");
+    int fresh = manager.index_of("new.service");
+    CHECK(top >= 0 && old >= 0 && fresh >= 0);
+    CHECK(manager.pin_unit(top, FARO_PIN_STARTED, err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(old)].dept_pinned_started);
+    CHECK(!manager.units()[static_cast<size_t>(fresh)].dept_pinned_started);
+
+    const pid_t top_pid = manager.units()[static_cast<size_t>(top)].main_pid;
+    CHECK(tree.write_unit("top.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = new.service\n"));
+    CHECK(manager.reload_one_unit("top.service", err) == 0);
+    manager.advance();
+    top = manager.index_of("top.service");
+    old = manager.index_of("old.service");
+    fresh = manager.index_of("new.service");
+    CHECK(manager.units()[static_cast<size_t>(top)].main_pid == top_pid);
+    CHECK(manager.units()[static_cast<size_t>(top)].svc.state == FARO_STARTED);
+    CHECK(!manager.units()[static_cast<size_t>(old)].dept_pinned_started);
+    CHECK(manager.units()[static_cast<size_t>(fresh)].dept_pinned_started);
+    CHECK(manager.start("new.service", err) == 0);
+    manager.advance();
+    fresh = manager.index_of("new.service");
+    CHECK(manager.units()[static_cast<size_t>(fresh)].svc.state == FARO_STARTED);
+    CHECK(manager.stop("new.service", err) != 0);
+    CHECK(err.find("pinned-started") != std::string::npos);
+
+    manager.set_pinned(top, false);
+    CHECK(!manager.units()[static_cast<size_t>(fresh)].dept_pinned_started);
+    CHECK(manager.stop("new.service", err, true) == 0);
+    CHECK(manager.stop("old.service", err, true) == 0);
+    CHECK(manager.stop("top.service", err, true) == 0);
+    int status = 0;
+    for (int idx : {top, old, fresh}) {
+        pid_t pid = manager.units()[static_cast<size_t>(idx)].main_pid;
+        if (pid > 0) {
+            CHECK(waitpid(pid, &status, 0) == pid);
+            manager.handle_child(pid, status);
+        }
+    }
+    return 0;
+}
+
+int test_named_reload_recursive_template_dependencies()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("svc.service",
+                          "type = process\n"
+                          "command = /bin/sleep $1\n"));
+    CHECK(tree.write_unit("child.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = grand@$1.service\n"));
+    CHECK(tree.write_unit("grand.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("svc@one", err) == 0);
+    manager.advance();
+    int svc = manager.index_of("svc@one");
+    CHECK(svc >= 0);
+    pid_t svc_pid = manager.units()[static_cast<size_t>(svc)].main_pid;
+    CHECK(svc_pid > 0);
+    CHECK(manager.index_of("child@one") < 0);
+    CHECK(manager.index_of("grand@one") < 0);
+
+    CHECK(tree.write_unit("svc.service",
+                          "type = process\n"
+                          "command = /bin/sleep $1\n"
+                          "depends-on = child@$1.service\n"));
+    CHECK(manager.reload_one_unit("svc@one", err) == 0);
+    svc = manager.index_of("svc@one");
+    CHECK(manager.units()[static_cast<size_t>(svc)].main_pid == svc_pid);
+    CHECK(manager.units()[static_cast<size_t>(svc)].svc.state == FARO_STARTED);
+    CHECK(manager.index_of("child@one") >= 0);
+    CHECK(manager.index_of("grand@one") >= 0);
+    CHECK(manager.units()[static_cast<size_t>(manager.index_of("grand@one"))]
+              .file.spec.exec_start.back() == "30");
+
+    CHECK(manager.stop("svc@one", err, true) == 0);
+    int status = 0;
+    CHECK(waitpid(svc_pid, &status, 0) == svc_pid);
+    manager.handle_child(svc_pid, status);
+    for (const char *name : {"child@one", "grand@one"}) {
+        int idx = manager.index_of(name);
+        if (idx >= 0) {
+            pid_t pid = manager.units()[static_cast<size_t>(idx)].main_pid;
+            if (pid > 0) {
+                CHECK(waitpid(pid, &status, 0) == pid);
+                manager.handle_child(pid, status);
+            }
+        }
+    }
+    return 0;
+}
+
 int test_pinned_stopped_dependency_blocks_dependent_start()
 {
     TempTree tree;
@@ -4126,6 +4305,8 @@ int main()
         test_pin_started_keeps_service_running() != 0 ||
         test_start_under_start_pin_starts_service() != 0 ||
         test_start_pin_propagates_through_hard_dependencies() != 0 ||
+        test_named_reload_recomputes_pin_propagation() != 0 ||
+        test_named_reload_recursive_template_dependencies() != 0 ||
         test_unpin_releases_non_explicit_started_unit() != 0 ||
         test_pinned_stopped_dependency_blocks_dependent_start() != 0 ||
         test_start_cancels_deferred_dependency_stop() != 0 ||

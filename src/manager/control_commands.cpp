@@ -129,24 +129,33 @@ void Control::reply_operation_error(int fd, const std::string &req,
                                     const std::string &cmd,
                                     const std::string &message)
 {
+    (void)cmd;
     int reply_code = 51;   /* dinit NAK */
 
-    if (message.find("not found") != std::string::npos) {
+    switch (mgr_.last_operation_error()) {
+    case OperationError::NotFound:
         reply_code = 60;   /* dinit NOSERVICE */
-    } else if (message.find("dependents") != std::string::npos ||
-        message.find("hard dependent") != std::string::npos) {
+        break;
+    case OperationError::Dependents:
         reply_code = 65;   /* dinit DEPENDENTS */
-    } else if (message.find("pinned-stopped") != std::string::npos) {
+        break;
+    case OperationError::PinnedStopped:
         reply_code = 67;   /* dinit PINNEDSTOPPED */
-    } else if (message.find("pinned-started") != std::string::npos) {
+        break;
+    case OperationError::PinnedStarted:
         reply_code = 68;   /* dinit PINNEDSTARTED */
-    } else if (message.find("shutdown") != std::string::npos &&
-               message.find("progress") != std::string::npos) {
+        break;
+    case OperationError::ShuttingDown:
         reply_code = 69;   /* dinit SHUTTINGDOWN */
-    } else if (cmd == "signal" && message.find("reused") != std::string::npos) {
+        break;
+    case OperationError::SignalNoPid:
         reply_code = 74;   /* dinit SIGNAL_NOPID */
-    } else if (cmd == "signal" && message.find("cannot signal") != std::string::npos) {
+        break;
+    case OperationError::SignalFailed:
         reply_code = 76;   /* dinit SIGNAL_KILLERR */
+        break;
+    case OperationError::Generic:
+        break;
     }
     reply_error(fd, req, "FARO.E.IPC.OPERATION", message, reply_code);
 }
@@ -172,6 +181,7 @@ void Control::handle_line(int fd, const std::string &line)
         reply_error(fd, req, "FARO.E.IPC.PERMISSION", "permission denied for " + cmd);
         return;
     }
+    mgr_.reset_operation_error();
 
     if (cmd == "hello" || cmd == "ping") {
         reply_ok(fd, req, "\"proto\":\"" + std::string(k_proto) + "\",\"capabilities\":\"" +

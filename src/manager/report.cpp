@@ -148,9 +148,9 @@ void Manager::set_pinned(int idx, bool on)
 
 int Manager::pin_unit(int idx, int pin_state, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     if (idx < 0 || idx >= static_cast<int>(units_.size())) {
-        err = "unit not found";
-        return -1;
+        return fail(OperationError::NotFound, "unit not found", err);
     }
     if (pin_state != FARO_PIN_STOPPED && pin_state != FARO_PIN_STARTED) {
         err = "invalid pin state";

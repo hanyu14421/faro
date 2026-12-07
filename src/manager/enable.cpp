@@ -138,6 +138,7 @@ int Manager::enabled_state(const std::string &name) const
 
 int Manager::enable_unit(const std::string &name, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     std::string norm = strip_unit_suffix(name);
 
     if (!valid_unit_name(norm)) {
@@ -153,8 +154,7 @@ int Manager::enable_unit(const std::string &name, std::string &err)
         idx = index_of(norm);
     }
     if (idx < 0) {
-        err = "unit not loaded: " + norm;
-        return -1;
+        return fail(OperationError::NotFound, "unit not loaded: " + norm, err);
     }
     std::string full = full_unit_name(norm);
 
@@ -246,6 +246,7 @@ int Manager::disable_unit(const std::string &name, std::string &err)
 
 int Manager::mask_unit(const std::string &name, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     std::string norm = strip_unit_suffix(name);
 
     if (!valid_unit_name(norm)) {
@@ -276,8 +277,7 @@ int Manager::mask_unit(const std::string &name, std::string &err)
         fs::file_status unit_st = fs::status(units_dir_ + "/" + full, ec);
 
         if (ec || unit_st.type() != fs::file_type::regular) {
-            err = "unit file not found: " + full;
-            return -1;
+            return fail(OperationError::NotFound, "unit file not found: " + full, err);
         }
     }
     if (!make_directory(units_dir_ + "/mask.d")) {
@@ -323,6 +323,7 @@ int Manager::mask_unit(const std::string &name, std::string &err)
 
 int Manager::unmask_unit(const std::string &name, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     std::string norm = strip_unit_suffix(name);
 
     if (!valid_unit_name(norm)) {
@@ -381,6 +382,7 @@ int Manager::unmask_unit(const std::string &name, std::string &err)
 
 int Manager::unload_unit(const std::string &name, std::string &err)
 {
+    operation_error_ = OperationError::Generic;
     std::string norm = strip_unit_suffix(name);
 
     if (!valid_unit_name(norm)) {
@@ -390,8 +392,7 @@ int Manager::unload_unit(const std::string &name, std::string &err)
     int idx = index_of(norm);
 
     if (idx < 0) {
-        err = "unit not loaded: " + norm;
-        return -1;
+        return fail(OperationError::NotFound, "unit not loaded: " + norm, err);
     }
     Unit &u = units_[static_cast<size_t>(idx)];
 

@@ -116,18 +116,13 @@ std::vector<std::string> split(const std::string &s, char sep)
 // Parses "5", "1-5", "1-5/2", "*/3", "*" into a Field. `base`/`max` bound the
 // domain; `weekday` maps names and 1..7 (Mon..Sun) onto struct tm numbering.
 bool parse_field(const std::string &text, int base, int max, Field &out,
-                 bool weekday, std::string &err)
+                 bool weekday, bool allow_last, std::string &err)
 {
     if (text.empty()) {
         err = "empty calendar field";
         return false;
     }
     std::vector<std::string> items = split(text, ',');
-
-    if (!weekday && text == "last") {
-        out.last = true;
-        return true;
-    }
     for (const std::string &raw : items) {
         std::string item = raw;
         int step = 1;
@@ -147,6 +142,10 @@ bool parse_field(const std::string &text, int base, int max, Field &out,
             if (item.empty()) {
                 item = "*";
             }
+        }
+        if (allow_last && item == "last" && slash == std::string::npos) {
+            out.last = true;
+            continue;
         }
         if (item == "*") {
             if (slash == std::string::npos) {
@@ -176,7 +175,7 @@ bool parse_field(const std::string &text, int base, int max, Field &out,
             auto to_tm = [](const std::string &n, int &v) {
                 std::string l = lower(n);
                 for (int i = 0; i < 7; i++) {
-                    if (l.compare(0, 3, lower(k_weekdays[i])) == 0) {
+                    if (l == lower(k_weekdays[i])) {
                         v = i;
                         return true;
                     }
@@ -256,9 +255,9 @@ bool parse_date(const std::string &text, CalSpec &spec, std::string &err)
     std::string year = text.substr(0, first);
     std::string month = text.substr(first + 1, second - first - 1);
     std::string day = text.substr(second + 1);
-    return parse_field(year, 0, 9999, spec.year, false, err) &&
-           parse_field(month, 1, 12, spec.month, false, err) &&
-           parse_field(day, 1, 31, spec.day, false, err);
+    return parse_field(year, 0, 9999, spec.year, false, false, err) &&
+           parse_field(month, 1, 12, spec.month, false, false, err) &&
+           parse_field(day, 1, 31, spec.day, false, true, err);
 }
 
 bool parse_time(const std::string &text, CalSpec &spec, std::string &err)
@@ -269,12 +268,12 @@ bool parse_time(const std::string &text, CalSpec &spec, std::string &err)
         err = "bad time in OnCalendar: " + text;
         return false;
     }
-    if (!parse_field(parts[0], 0, 23, spec.hour, false, err) ||
-        !parse_field(parts[1], 0, 59, spec.minute, false, err)) {
+    if (!parse_field(parts[0], 0, 23, spec.hour, false, false, err) ||
+        !parse_field(parts[1], 0, 59, spec.minute, false, false, err)) {
         return false;
     }
     if (parts.size() == 3) {
-        if (!parse_field(parts[2], 0, 59, spec.second, false, err)) {
+        if (!parse_field(parts[2], 0, 59, spec.second, false, false, err)) {
             return false;
         }
     } else {
@@ -287,7 +286,7 @@ bool parse_time(const std::string &text, CalSpec &spec, std::string &err)
 
 bool parse_weekday_token(const std::string &token, CalSpec &spec, std::string &err)
 {
-    return parse_field(token, 0, 6, spec.weekday, true, err);
+    return parse_field(token, 0, 6, spec.weekday, true, false, err);
 }
 
 bool parse_calendar(const std::string &input, CalSpec &spec, std::string &err)
@@ -497,13 +496,23 @@ time_t calendar_next(const CalSpec &spec, time_t base)
         if (!spec.year.matches(day.tm_year + 1900)) {
             continue;
         }
+        /* Start at the first candidate that can be later than base instead
+         * of walking every second of the current day.  Future days begin at
+         * the first allowed value of each field. */
         for (int h : hours) {
+            if (day_offset == 0 && h < base_hour) {
+                continue;
+            }
+            bool same_hour = day_offset == 0 && h == base_hour;
+
             for (int m : minutes) {
+                if (same_hour && m < base_minute) {
+                    continue;
+                }
+                bool same_minute = same_hour && m == base_minute;
+
                 for (int s : seconds) {
-                    if (day_offset == 0 &&
-                        (h < base_hour ||
-                         (h == base_hour && (m < base_minute ||
-                                             (m == base_minute && s <= base_second))))) {
+                    if (same_minute && s <= base_second) {
                         continue;
                     }
                     struct tm cand = day;

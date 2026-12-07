@@ -1750,6 +1750,58 @@ int test_explicit_start_promotes_auto_pulled_unit()
 }
 
 
+
+int test_target_stop_resumes_deferred_dependency()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = app.target\n"));
+    CHECK(tree.write_unit("app.target",
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+    manager.advance();
+    int worker = manager.index_of("worker.service");
+    int target = manager.index_of("app.target");
+    int db = manager.index_of("db.service");
+    CHECK(worker >= 0 && target >= 0 && db >= 0);
+    pid_t worker_pid = manager.units()[static_cast<size_t>(worker)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(worker_pid > 0 && db_pid > 0);
+    CHECK(manager.start("db.service", err) == 0);
+    CHECK(!manager.units()[static_cast<size_t>(db)].auto_pulled);
+
+    /* db waits for target, target waits for worker.  When target finally
+     * stops it must notify the deferred dependency even though db is no
+     * longer auto-pulled. */
+    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(db)].stop_deferred);
+    CHECK(manager.units()[static_cast<size_t>(target)].stop_deferred);
+
+    int status = 0;
+    CHECK(waitpid(worker_pid, &status, 0) == worker_pid);
+    manager.handle_child(worker_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(target)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPING);
+
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPED);
+    return 0;
+}
+
 int test_start_cancels_deferred_dependency_stop()
 {
     TempTree tree;
@@ -1916,6 +1968,7 @@ int main()
         test_explicit_start_promotes_auto_pulled_unit() != 0 ||
         test_stop_waits_for_hard_dependent_exit() != 0 ||
         test_start_cancels_deferred_dependency_stop() != 0 ||
+        test_target_stop_resumes_deferred_dependency() != 0 ||
         test_persistent_timer_consumes_missed_event_when_target_active() != 0 ||
         test_timer_natural_end_releases_dependencies() != 0 ||
         test_on_unit_active_fires_once_per_activation() != 0 ||

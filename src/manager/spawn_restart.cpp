@@ -242,8 +242,10 @@ void Manager::release_stopped(int idx, int status)
     }
     if (u.svc.target == FARO_STOPPED) {
         release_dependencies(idx);
-        resume_deferred_stops();
     }
+    /* A restart-held dependent reaches STOPPED with target STARTED; the
+     * dependency it was holding deferred must still be released. */
+    resume_deferred_stops();
 }
 
 bool Manager::has_active_dependent(int idx) const

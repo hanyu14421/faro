@@ -91,7 +91,9 @@ to reach `STOPPED`. A manual `stop` also removes explicit activation.
 `restart` follows the same dependent rule: with active hard dependents it
 fails unless `--force` is given. `--force` stops and restarts those dependents,
 including when the target itself uses `smooth-recovery`; a manual force restart
-is not silently downgraded to smooth recovery. If any hard dependent is
+is not silently downgraded to smooth recovery. The target keeps running until
+every hard dependent has actually reached `STOPPED`, not merely until its stop
+was requested; only then is the target signalled and restarted. If any hard dependent is
 pin-started, both `stop --force` and `restart --force` are refused until that
 dependent is unpinned, because the dependency cannot be stopped. Without
 `--force` a unit with no active hard dependents is restarted in place.

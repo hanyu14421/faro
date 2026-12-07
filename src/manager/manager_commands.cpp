@@ -287,6 +287,14 @@ int Manager::restart_service(const std::string &name, std::string &err, bool for
             stop_unit(prep);
         }
     }
+    if (has_live_hard_dependent(idx)) {
+        /* The dependents have been asked to stop, not necessarily reaped.
+         * Keep the dependency running until they actually leave, then let
+         * resume_deferred_stops() finish the restart. */
+        u.stop_deferred = true;
+        u.svc.target = FARO_STOPPED;
+        return 0;
+    }
     stop_unit(idx);
     if (units_[idx].svc.state == FARO_STOPPED) {
         units_[idx].restart_after_stop = false;

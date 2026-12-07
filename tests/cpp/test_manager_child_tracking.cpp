@@ -2092,12 +2092,15 @@ int test_force_restart_restarts_hard_dependents()
     CHECK(app_pid > 0 && db_pid > 0);
 
     CHECK(manager.restart_service("db.service", err, true) == 0);
-    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPING);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.target == FARO_STOPPED);
+    CHECK(kill(db_pid, 0) == 0);
     CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STOPPING);
 
     int status = 0;
     CHECK(waitpid(app_pid, &status, 0) == app_pid);
     manager.handle_child(app_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPING);
     CHECK(waitpid(db_pid, &status, 0) == db_pid);
     manager.handle_child(db_pid, status);
     manager.advance();
@@ -2113,6 +2116,146 @@ int test_force_restart_restarts_hard_dependents()
     manager.handle_child(new_app_pid, status);
     CHECK(waitpid(new_db_pid, &status, 0) == new_db_pid);
     manager.handle_child(new_db_pid, status);
+    return 0;
+}
+
+int test_force_restart_waits_for_multiple_hard_dependents()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app1.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("app2.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app1.service", err) == 0);
+    manager.advance();
+    CHECK(manager.start("app2.service", err) == 0);
+    manager.advance();
+    int app1 = manager.index_of("app1.service");
+    int app2 = manager.index_of("app2.service");
+    int db = manager.index_of("db.service");
+    CHECK(app1 >= 0 && app2 >= 0 && db >= 0);
+    pid_t app1_pid = manager.units()[static_cast<size_t>(app1)].main_pid;
+    pid_t app2_pid = manager.units()[static_cast<size_t>(app2)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(app1_pid > 0 && app2_pid > 0 && db_pid > 0);
+
+    CHECK(manager.restart_service("db.service", err, true) == 0);
+    CHECK(manager.units()[static_cast<size_t>(app1)].svc.state == FARO_STOPPING);
+    CHECK(manager.units()[static_cast<size_t>(app2)].svc.state == FARO_STOPPING);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(kill(db_pid, 0) == 0);
+
+    int status = 0;
+    CHECK(waitpid(app1_pid, &status, 0) == app1_pid);
+    manager.handle_child(app1_pid, status);
+    /* app2 is still alive, so db must not be signalled yet. */
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(kill(db_pid, 0) == 0);
+    CHECK(waitpid(app2_pid, &status, 0) == app2_pid);
+    manager.handle_child(app2_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPING);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app1)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app2)].svc.state == FARO_STARTED);
+    pid_t new_db = manager.units()[static_cast<size_t>(db)].main_pid;
+    pid_t new_app1 = manager.units()[static_cast<size_t>(app1)].main_pid;
+    pid_t new_app2 = manager.units()[static_cast<size_t>(app2)].main_pid;
+    CHECK(new_db > 0 && new_db != db_pid);
+    CHECK(new_app1 > 0 && new_app1 != app1_pid);
+    CHECK(new_app2 > 0 && new_app2 != app2_pid);
+
+    CHECK(manager.stop("app1.service", err) == 0);
+    CHECK(waitpid(new_app1, &status, 0) == new_app1);
+    manager.handle_child(new_app1, status);
+    CHECK(manager.stop("app2.service", err) == 0);
+    CHECK(waitpid(new_app2, &status, 0) == new_app2);
+    manager.handle_child(new_app2, status);
+    CHECK(waitpid(new_db, &status, 0) == new_db);
+    manager.handle_child(new_db, status);
+    return 0;
+}
+
+int test_pin_middle_of_diamond_blocks_force_restart()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("a.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("b.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("top.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = a.service\n"
+                          "depends-on = b.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("top.service", err) == 0);
+    manager.advance();
+    int db = manager.index_of("db.service");
+    int a = manager.index_of("a.service");
+    int b = manager.index_of("b.service");
+    int top = manager.index_of("top.service");
+    CHECK(db >= 0 && a >= 0 && b >= 0 && top >= 0);
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    pid_t a_pid = manager.units()[static_cast<size_t>(a)].main_pid;
+    pid_t b_pid = manager.units()[static_cast<size_t>(b)].main_pid;
+    pid_t top_pid = manager.units()[static_cast<size_t>(top)].main_pid;
+    CHECK(db_pid > 0 && a_pid > 0 && b_pid > 0 && top_pid > 0);
+
+    manager.set_pinned(a, true);
+    CHECK(manager.restart_service("db.service", err, true) != 0);
+    CHECK(err.find("pinned-started") != std::string::npos);
+    CHECK(manager.stop("db.service", err, true) != 0);
+    CHECK(err.find("pinned-started") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(a)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(b)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(top)].svc.state == FARO_STARTED);
+    CHECK(kill(db_pid, 0) == 0 && kill(a_pid, 0) == 0 &&
+          kill(b_pid, 0) == 0 && kill(top_pid, 0) == 0);
+
+    manager.set_pinned(a, false);
+    CHECK(manager.stop("top.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(top_pid, &status, 0) == top_pid);
+    manager.handle_child(top_pid, status);
+    CHECK(waitpid(a_pid, &status, 0) == a_pid);
+    manager.handle_child(a_pid, status);
+    CHECK(waitpid(b_pid, &status, 0) == b_pid);
+    manager.handle_child(b_pid, status);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
     return 0;
 }
 
@@ -2553,6 +2696,8 @@ int main()
         test_restart_refuses_active_hard_dependent() != 0 ||
         test_pin_started_dependent_blocks_force_restart() != 0 ||
         test_force_restart_restarts_hard_dependents() != 0 ||
+        test_force_restart_waits_for_multiple_hard_dependents() != 0 ||
+        test_pin_middle_of_diamond_blocks_force_restart() != 0 ||
         test_runtime_add_dep_rejects_cycle() != 0 ||
         test_runtime_dep_edit_requires_stopped_unit() != 0 ||
         test_dependency_failure_applies_dependent_restart_policy() != 0 ||

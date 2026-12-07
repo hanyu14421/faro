@@ -1698,6 +1698,103 @@ int test_reload_preserves_on_active_baseline()
     return 0;
 }
 
+
+int test_explicit_start_promotes_auto_pulled_unit()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int db = manager.index_of("db.service");
+    CHECK(db >= 0);
+    CHECK(manager.units()[static_cast<size_t>(db)].auto_pulled);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state != FARO_STOPPED);
+
+    /* Starting an already-active, auto-pulled unit must turn it into an
+     * explicit activation so it survives its dependent stopping. */
+    CHECK(manager.start("db.service", err) == 0);
+    CHECK(!manager.units()[static_cast<size_t>(db)].auto_pulled);
+    manager.advance();
+
+    int app = manager.index_of("app.service");
+    CHECK(app >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    CHECK(app_pid > 0);
+    CHECK(manager.stop("app.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(!manager.units()[static_cast<size_t>(db)].auto_pulled);
+
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(db_pid > 0);
+    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    return 0;
+}
+
+int test_stop_waits_for_hard_dependent_exit()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int db = manager.index_of("db.service");
+    CHECK(app >= 0 && db >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(app_pid > 0 && db_pid > 0);
+
+    /* Stopping the dependency asks the dependent to stop first, but must
+     * leave the dependency running until that dependent has really exited. */
+    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(db)].stop_deferred);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STOPPING);
+
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPING);
+
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPED);
+    return 0;
+}
+
 int test_persistent_timer_consumes_missed_event_when_target_active()
 {
     TempTree tree;
@@ -1768,6 +1865,8 @@ int main()
         test_reload_preserves_on_active_baseline() != 0 ||
         test_reload_preserves_on_unit_active_baseline() != 0 ||
         test_reload_preserves_on_unit_inactive_baseline() != 0 ||
+        test_explicit_start_promotes_auto_pulled_unit() != 0 ||
+        test_stop_waits_for_hard_dependent_exit() != 0 ||
         test_persistent_timer_consumes_missed_event_when_target_active() != 0 ||
         test_timer_natural_end_releases_dependencies() != 0 ||
         test_on_unit_active_fires_once_per_activation() != 0 ||

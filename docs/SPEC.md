@@ -54,8 +54,9 @@ Unit kinds are `.service`, `.timer`, `.socket` and `.target`. A regular file in
 the units directory without a recognised suffix is a dinit-style service file;
 `type = internal` turns it into a target. A target has no
 process: starting it pulls its `depends-on`/`waits-for` in dependency order,
-then marks the target `STARTED`; stopping it only changes the target to
-`STOPPED`, leaving already-started services alone. Targets can be
+then marks the target `STARTED`; stopping it releases dependencies that it
+pulled in only for itself, but leaves explicitly started services running.
+Targets can be
 enabled/masked like services.
 
 `faro-exec-start-pre` runs before the main command and must exit 0; a failure
@@ -136,7 +137,9 @@ Three relationship kinds, all names normalised by dropping `.service`:
 - `before` — the reverse ordering; it is resolved into `after` on the target at load time.
 
 Activation is explicit and cascading: starting a unit starts what it requires
-and wants, in dependency order. Units pulled in only for another unit are
+and wants, in dependency order. An explicit `start` of an already-running
+dependency activation promotes it to explicit, so it survives its former
+dependent stopping. Units pulled in only for another unit are
 marked as dependency activations and released when their last active dependent
 stops; a unit started explicitly (or from `boot.d`) stays until explicitly
 stopped. This release is recursive, so `app -> cache -> tmpfiles` collapses
@@ -146,7 +149,9 @@ A failed hard dependency stops and fails its active dependents recursively.
 Failure propagation does not apply this unit's own `restart` policy to those
 dependents, so a permanently failed dependency cannot cause an unbounded retry
 loop. A dependency stop requested by an operator also stops hard dependents
-recursively; `depends-ms` dependents are left alone.
+recursively; the dependency waits until those dependents have actually reached
+`STOPPED` before signalling its own process. `depends-ms` dependents are left
+alone.
 
 Automatic release is the default for dependency activations. `pin` is the way
 to say "the user, not the graph, decides":
@@ -155,8 +160,12 @@ to say "the user, not the graph, decides":
   active unit depends on it, otherwise it stays and is released when the last
   dependent stops.
 - `pin UNIT` — stop it now and forbid automatic or explicit starts until unpinned.
+  This is dinit's pin-stopped direction; pin-started is not implemented.
 - `unpin UNIT` — allow starts again.
 - `wake UNIT` — clear the "stopped because of failure" state and try again.
+  Like `start`, this is an explicit activation; it is not dinit's non-explicit
+  wake.
+
 
 At startup the manager starts every unit linked from `<units>/boot.d`
 (`enable` maintains those links). `enable` creates the link **and** asks the

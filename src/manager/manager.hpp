@@ -52,6 +52,7 @@ struct Unit {
     int stop_timer = -1;
     uint64_t stop_deadline_ns = 0;
     bool stop_final_sent = false;
+    bool stop_deferred = false;      // wait for hard dependents to finish
     int start_timer = -1;
     uint64_t start_deadline_ns = 0;
     int bg_poll_timer = -1;
@@ -155,6 +156,8 @@ public:
     void socket_event(int idx, int listen_fd);
     void advance_sockets();
     void advance_timers();
+    bool has_live_hard_dependent(int idx) const;
+    void resume_deferred_stops();
     void socket_watch(int idx);
     void socket_unwatch(int idx);
     void handle_stop_timer(int idx);

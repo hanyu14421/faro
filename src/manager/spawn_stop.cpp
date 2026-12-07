@@ -20,14 +20,68 @@
 
 namespace faro {
 
+bool Manager::has_live_hard_dependent(int idx) const
+{
+    for (size_t j = 0; j < units_.size(); j++) {
+        const Unit &other = units_[j];
+
+        if (static_cast<int>(j) == idx || other.svc.state == FARO_STOPPED) {
+            continue;
+        }
+        bool depends_on_us =
+            std::find(other.reqs.begin(), other.reqs.end(), idx) != other.reqs.end();
+
+        if (!depends_on_us) {
+            continue;
+        }
+        if (other.stop_deferred &&
+            std::find(units_[idx].reqs.begin(), units_[idx].reqs.end(),
+                      static_cast<int>(j)) != units_[idx].reqs.end()) {
+            /* Mutual hard dependency: break the cycle instead of waiting on
+             * each other forever. */
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+void Manager::resume_deferred_stops()
+{
+    for (size_t i = 0; i < units_.size(); i++) {
+        if (!units_[i].stop_deferred) {
+            continue;
+        }
+        if (!has_live_hard_dependent(static_cast<int>(i))) {
+            stop_unit(static_cast<int>(i));
+        }
+    }
+}
+
 void Manager::stop_unit(int idx)
 {
     Unit &u = units_[idx];
 
+    if (u.stop_deferred) {
+        u.stop_deferred = false;
+        if (has_live_hard_dependent(idx)) {
+            u.stop_deferred = true;
+            u.svc.target = FARO_STOPPED;
+            return;
+        }
+    }
     if (!u.stop_propagated) {
         u.stop_propagated = true;
         if (!u.restart_after_stop && !u.keep_failed_after_stop) {
             propagate_hard_stop(idx);
+            if (has_live_hard_dependent(idx)) {
+                /* dinit stops hard dependents before the dependency itself.
+                 * Leave our process running until every dependent that is
+                 * still alive has actually reached STOPPED. */
+                u.svc.target = FARO_STOPPED;
+                u.stop_deferred = true;
+                return;
+            }
         }
     }
     if (u.file.kind == UnitKind::Target) {

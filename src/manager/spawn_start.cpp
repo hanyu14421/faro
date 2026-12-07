@@ -29,6 +29,7 @@ int Manager::start_unit(int idx)
     u.completed_one_shot = false;
     u.failure_propagated = false;
     u.stop_propagated = false;
+    u.stop_deferred = false;
     u.keep_failed_after_stop = false;
     u.restart_hold = false;
     if (u.file.kind == UnitKind::Target) {

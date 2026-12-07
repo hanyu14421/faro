@@ -101,9 +101,13 @@ int Manager::start(const std::string &name, std::string &err)
         return -1;
     }
     if (u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING) {
-        /* start() on an already active unit is a no-op.  Resetting the
-         * failure counters here would let a caller clear the start-limit
-         * history without ever stopping the service. */
+        /* An explicit start promotes a unit that was only pulled in as a
+         * dependency.  Without this it would be released when its old
+         * dependent stops, despite the operator asking for it directly. */
+        u.auto_pulled = false;
+        /* Otherwise this is a no-op.  Resetting the failure counters here
+         * would let a caller clear the start-limit history without ever
+         * stopping the service. */
         return 0;
     }
     u.svc.target = FARO_STARTED;

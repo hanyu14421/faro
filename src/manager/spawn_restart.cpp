@@ -242,6 +242,7 @@ void Manager::release_stopped(int idx, int status)
     }
     if (u.svc.target == FARO_STOPPED) {
         release_dependencies(idx);
+        resume_deferred_stops();
     }
 }
 

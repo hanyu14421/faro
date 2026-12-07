@@ -64,11 +64,25 @@ private:
     void reply_error(int fd, const std::string &req, const char *code,
                      const std::string &message, int dinit_reply = -1);
     void reply_operation_error(int fd, const std::string &req,
-                               const std::string &cmd, const std::string &message);
+                               const std::string &cmd, const std::string &message,
+                               OperationError error = OperationError::Count);
     void reply_ok(int fd, const std::string &req, const std::string &extra = "",
                   int dinit_reply = 50);
     bool allowed_mutation(int fd) const;
     static bool truthy(const std::string &value);
+
+    /* One semantic layer for both wire protocols.  The outcome keeps the
+     * manager's error verbatim; JSON and binary only choose how to render it. */
+    struct ControlOutcome {
+        int rc = 0;
+        OperationError error = OperationError::Generic;
+        bool already_started = false;
+        std::string message;
+    };
+    ControlOutcome do_start_unit(int idx, bool explicit_activation, bool pin);
+    ControlOutcome do_stop_unit(int idx, bool force, bool pin);
+    ControlOutcome do_restart_unit(int idx, bool force);
+    ControlOutcome do_signal_unit(int idx, int signo);
 
     /* dinit control protocol (binary frames). */
     enum class BinaryRead { NeedMore, Bad, Complete };

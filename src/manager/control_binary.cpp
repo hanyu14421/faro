@@ -757,82 +757,63 @@ void Control::binary_start_stop(int fd, uint8_t cmd, uint8_t flags, uint32_t han
     }
 
     if (cmd == 3) {  // STARTSERVICE
-        if ((u.svc.state == FARO_STOPPED || u.svc.state == FARO_STOPPING) &&
-            u.svc.pinned == FARO_PIN_STOPPED) {
-            result = kPinnedStopped;
-        } else {
-            if (do_pin) {
-                if (mgr_.pin_unit(idx, FARO_PIN_STARTED, err) != 0) {
-                    result = reply_for_error(mgr_.last_operation_error());
-                } else {
-                    rc = mgr_.start(name, err, true);
-                }
-            } else {
-                rc = mgr_.start(name, err, true);
+        ControlOutcome out = do_start_unit(idx, true, do_pin);
+
+        if (out.rc != 0) {
+            if (out.error == OperationError::NotFound) {
+                result = kNoService;
+            } else if (out.error == OperationError::PinnedStopped) {
+                result = kPinnedStopped;
             }
-            if (rc != 0) {
-                if (do_pin) {
-                    mgr_.set_pinned(idx, false);
-                }
-                /* dinit acknowledges an accepted start and reports a later
-                 * spawn failure as a FAILEDSTART event, not as a NAK. */
-                result = mgr_.last_operation_error() == OperationError::NotFound
-                             ? kNoService
-                             : kAck;
-            } else if (mgr_.units()[static_cast<size_t>(idx)].svc.state ==
-                       FARO_STARTED) {
-                result = kAlreadySs;
-            }
+            /* Other failures are reported as a later FAILEDSTART event. */
+        } else if (out.already_started) {
+            result = kAlreadySs;
         }
     } else if (cmd == 4) {  // STOPSERVICE
         if (do_restart) {
-            rc = mgr_.restart_service(name, err, true);
-            if (rc == 0 &&
+            ControlOutcome out = do_restart_unit(idx, true);
+
+            if (out.rc == 0 &&
                 mgr_.units()[static_cast<size_t>(idx)].svc.state == FARO_STARTED) {
                 result = kAlreadySs;
-            }
-        } else if ((u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING) &&
-                   mgr_.is_start_pinned(u)) {
-            result = kPinnedStarted;
-        } else if (do_pin) {
-            if (mgr_.pin_unit(idx, FARO_PIN_STOPPED, err) != 0) {
-                result = reply_for_error(mgr_.last_operation_error());
-            } else {
-                rc = mgr_.stop(name, err, !gentle);
+            } else if (out.rc != 0 &&
+                       out.error == OperationError::NotFound) {
+                result = kNoService;
             }
         } else {
-            rc = mgr_.stop(name, err, !gentle);
-        }
-        if (rc != 0 && result == kAck) {
-            if (mgr_.last_operation_error() == OperationError::Dependents) {
-                std::string packet;
+            ControlOutcome out = do_stop_unit(idx, !gentle, do_pin);
 
-                packet.push_back(static_cast<char>(kDependents));
-                std::vector<uint32_t> deps;
+            if (out.rc != 0) {
+                if (out.error == OperationError::Dependents) {
+                    std::string packet;
 
-                for (size_t i = 0; i < mgr_.units().size(); i++) {
-                    if (static_cast<int>(i) == idx) {
-                        continue;
+                    packet.push_back(static_cast<char>(kDependents));
+                    std::vector<uint32_t> deps;
+
+                    for (size_t i = 0; i < mgr_.units().size(); i++) {
+                        if (static_cast<int>(i) == idx) {
+                            continue;
+                        }
+                        const Unit &dep = mgr_.units()[i];
+
+                        if ((dep.svc.state == FARO_STARTED ||
+                             dep.svc.state == FARO_STARTING) &&
+                            dep.svc.target == FARO_STARTED &&
+                            std::find(dep.reqs.begin(), dep.reqs.end(), idx) != dep.reqs.end()) {
+                            deps.push_back(handle_for(*conn, static_cast<int>(i)));
+                        }
                     }
-                    const Unit &dep = mgr_.units()[i];
+                    size_t count = deps.size();
 
-                    if ((dep.svc.state == FARO_STARTED ||
-                         dep.svc.state == FARO_STARTING) &&
-                        dep.svc.target == FARO_STARTED &&
-                        std::find(dep.reqs.begin(), dep.reqs.end(), idx) != dep.reqs.end()) {
-                        deps.push_back(handle_for(*conn, static_cast<int>(i)));
+                    packet.append(reinterpret_cast<const char *>(&count), sizeof(count));
+                    for (uint32_t dep : deps) {
+                        put_le32(packet, dep);
                     }
+                    reply_raw(fd, packet);
+                    return;
                 }
-                size_t count = deps.size();
-
-                packet.append(reinterpret_cast<const char *>(&count), sizeof(count));
-                for (uint32_t dep : deps) {
-                    put_le32(packet, dep);
-                }
-                reply_raw(fd, packet);
-                return;
+                result = reply_for_error(out.error);
             }
-            result = reply_for_error(mgr_.last_operation_error());
         }
     } else if (cmd == 5) {  // WAKESERVICE
         rc = mgr_.start(name, err, false);

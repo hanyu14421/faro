@@ -27,6 +27,115 @@ bool Control::truthy(const std::string &value)
            value == "on";
 }
 
+Control::ControlOutcome Control::do_start_unit(int idx, bool explicit_activation, bool pin)
+{
+    ControlOutcome out;
+
+    if (idx < 0 || idx >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    const std::string name = mgr_.units()[static_cast<size_t>(idx)].key;
+
+    mgr_.reset_operation_error();
+    if (mgr_.units()[static_cast<size_t>(idx)].svc.pinned == FARO_PIN_STOPPED) {
+        out.rc = -1;
+        out.error = OperationError::PinnedStopped;
+        out.message = "unit is pinned-stopped: " + name;
+        return out;
+    }
+    if (pin && mgr_.pin_unit(idx, FARO_PIN_STARTED, out.message) != 0) {
+        out.rc = -1;
+        out.error = mgr_.last_operation_error();
+        return out;
+    }
+    out.rc = mgr_.start(name, out.message, explicit_activation);
+    if (out.rc != 0) {
+        if (pin) {
+            mgr_.set_pinned(idx, false);
+        }
+        out.error = mgr_.last_operation_error();
+    } else {
+        out.already_started =
+            mgr_.units()[static_cast<size_t>(idx)].svc.state == FARO_STARTED;
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_stop_unit(int idx, bool force, bool pin)
+{
+    ControlOutcome out;
+
+    if (idx < 0 || idx >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    const std::string name = mgr_.units()[static_cast<size_t>(idx)].key;
+    const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
+
+    mgr_.reset_operation_error();
+    if (u.svc.pinned == FARO_PIN_STARTED && u.svc.state != FARO_STOPPED) {
+        out.rc = -1;
+        out.error = OperationError::PinnedStarted;
+        out.message = "unit is pinned-started: " + name;
+        return out;
+    }
+    if (pin && mgr_.pin_unit(idx, FARO_PIN_STOPPED, out.message) != 0) {
+        out.rc = -1;
+        out.error = mgr_.last_operation_error();
+        return out;
+    }
+    out.rc = mgr_.stop(name, out.message, force);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_restart_unit(int idx, bool force)
+{
+    ControlOutcome out;
+
+    if (idx < 0 || idx >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    const std::string name = mgr_.units()[static_cast<size_t>(idx)].key;
+
+    mgr_.reset_operation_error();
+    out.rc = mgr_.restart_service(name, out.message, force);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_signal_unit(int idx, int signo)
+{
+    ControlOutcome out;
+
+    if (idx < 0 || idx >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    const std::string name = mgr_.units()[static_cast<size_t>(idx)].key;
+
+    mgr_.reset_operation_error();
+    out.rc = mgr_.signal_unit(name, signo, out.message);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
 bool Control::allowed_mutation(int fd) const
 {
     struct ucred cred;
@@ -133,7 +242,8 @@ void Control::reply_error(int fd, const std::string &req, const char *code,
 
 void Control::reply_operation_error(int fd, const std::string &req,
                                     const std::string &cmd,
-                                    const std::string &message)
+                                    const std::string &message,
+                                    OperationError error)
 {
     (void)cmd;
     /* The table is indexed by OperationError, so a new enum member changes
@@ -150,7 +260,8 @@ void Control::reply_operation_error(int fd, const std::string &req,
             74,  /* SignalNoPid */
             76,  /* SignalFailed */
         };
-    size_t index = static_cast<size_t>(mgr_.last_operation_error());
+    size_t index = static_cast<size_t>(
+        error == OperationError::Count ? mgr_.last_operation_error() : error);
 
     if (index >= k_reply_codes.size()) {
         index = 0;
@@ -427,26 +538,21 @@ void Control::handle_line(int fd, const std::string &line)
 
     bool pin_requested = f.count("pin") != 0 && truthy(f.at("pin"));
 
-    if (cmd == "start" && pin_requested) {
-        /* dinit pins before it requests the start, so the pin covers the
-         * STARTING transition as well. */
-        if (mgr_.pin_unit(idx, FARO_PIN_STARTED, err) != 0) {
-            reply_operation_error(fd, req, cmd, err);
-            return;
+    if (cmd == "start") {
+        ControlOutcome out = do_start_unit(idx, true, pin_requested);
+
+        if (out.rc != 0) {
+            reply_operation_error(fd, req, cmd, out.message, out.error);
+        } else {
+            reply_ok(fd, req);
         }
-        if (mgr_.start(name, err, true) != 0) {
-            mgr_.set_pinned(idx, false);
-            reply_operation_error(fd, req, cmd, err);
-            return;
-        }
-        reply_ok(fd, req);
         return;
     }
-    if (cmd == "start" || cmd == "wake") {
-        bool explicit_activation = cmd == "start";
+    if (cmd == "wake") {
+        ControlOutcome out = do_start_unit(idx, false, false);
 
-        if (mgr_.start(name, err, explicit_activation) != 0) {
-            reply_operation_error(fd, req, cmd, err);
+        if (out.rc != 0) {
+            reply_operation_error(fd, req, cmd, out.message, out.error);
         } else {
             reply_ok(fd, req);
         }
@@ -463,22 +569,20 @@ void Control::handle_line(int fd, const std::string &line)
     bool force = f.count("force") != 0 && truthy(f.at("force"));
 
     if (cmd == "stop") {
-        if (mgr_.stop(name, err, force) != 0) {
-            reply_operation_error(fd, req, cmd, err);
-        } else if (pin_requested) {
-            if (mgr_.pin_unit(idx, FARO_PIN_STOPPED, err) != 0) {
-                reply_operation_error(fd, req, cmd, err);
-                return;
-            }
-            reply_ok(fd, req);
+        ControlOutcome out = do_stop_unit(idx, force, pin_requested);
+
+        if (out.rc != 0) {
+            reply_operation_error(fd, req, cmd, out.message, out.error);
         } else {
             reply_ok(fd, req);
         }
         return;
     }
     if (cmd == "restart") {
-        if (mgr_.restart_service(name, err, force) != 0) {
-            reply_operation_error(fd, req, cmd, err);
+        ControlOutcome out = do_restart_unit(idx, force);
+
+        if (out.rc != 0) {
+            reply_operation_error(fd, req, cmd, out.message, out.error);
         } else {
             reply_ok(fd, req);
         }
@@ -508,10 +612,14 @@ void Control::handle_line(int fd, const std::string &line)
 
         if (sig <= 0) {
             reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "invalid signal", 75);
-        } else if (mgr_.signal_unit(name, sig, err) != 0) {
-            reply_operation_error(fd, req, cmd, err);
         } else {
-            reply_ok(fd, req);
+            ControlOutcome out = do_signal_unit(idx, sig);
+
+            if (out.rc != 0) {
+                reply_operation_error(fd, req, cmd, out.message, out.error);
+            } else {
+                reply_ok(fd, req);
+            }
         }
         return;
     }

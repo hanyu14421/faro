@@ -85,6 +85,17 @@ current index through `index_of_id()`; a callback for a removed unit is simply
 ignored. Auxiliary process pids live in `aux_pid`, separate from `main_pid` and
 `svc.pid`.
 
+## Control surface
+
+There is one control semantics layer, not one per wire protocol. `Control`'s
+`do_start_unit` / `do_stop_unit` / `do_restart_unit` / `do_signal_unit`
+helpers own pin ordering, activation mode, result classification and the
+`Manager` call. The JSON dispatcher and the dinit v6 binary adapter both call
+these helpers and only differ in parsing and reply rendering (JSON error
+object vs `ACK`/`NAK`/`ALREADYSS`/`PINNED*`). The dinit adapter is therefore a
+protocol front-end, never a second backend: it holds no lifecycle state and
+does not reimplement pin or dependency rules.
+
 ## Source layout rules
 
 - One subsystem per directory; a file never reaches "sideways" into another

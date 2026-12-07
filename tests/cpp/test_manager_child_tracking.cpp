@@ -1,6 +1,7 @@
 /* Faro test suite — manager child identity across reload.
  * SPDX-License-Identifier: MIT
  */
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>

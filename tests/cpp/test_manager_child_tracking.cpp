@@ -3418,6 +3418,121 @@ int test_persistent_timer_consumes_missed_event_when_target_active()
     return 0;
 }
 
+int test_template_instance_enable_and_boot()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "faro-environment = TAG=$1\n"));
+    {
+        faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+        std::string err;
+        CHECK(manager.load(err));
+        CHECK(manager.enable_unit("app@one", err) == 0);
+        manager.advance();
+        int app = manager.index_of("app@one.service");
+        CHECK(app >= 0);
+        CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+        CHECK(manager.units()[static_cast<size_t>(app)].file.name == "app@one");
+        pid_t pid = manager.units()[static_cast<size_t>(app)].main_pid;
+        CHECK(pid > 0);
+
+        std::error_code ec;
+        std::string link = tree.units() + "/boot.d/app@one.service";
+        CHECK(std::filesystem::is_symlink(link, ec));
+        CHECK(std::filesystem::read_symlink(link, ec).string() == "../app.service");
+        CHECK(manager.enabled_state("app@one.service") == 1);
+
+        CHECK(manager.stop("app@one.service", err) == 0);
+        int status = 0;
+        CHECK(waitpid(pid, &status, 0) == pid);
+        manager.handle_child(pid, status);
+    }
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start_boot(err));
+    manager.advance();
+    int app = manager.index_of("app@one.service");
+    CHECK(app >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    pid_t pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    CHECK(pid > 0);
+    CHECK(manager.disable_unit("app@one.service", err) == 0);
+    CHECK(manager.enabled_state("app@one.service") == 0);
+    CHECK(manager.stop("app@one.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    return 0;
+}
+
+int test_reload_rebuilds_active_template_instance()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "faro-description = $1-first\n"
+                          "faro-environment = TAG=$1\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app@one", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app@one.service");
+    CHECK(app >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].file.spec.description ==
+          "one-first");
+    pid_t pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    CHECK(pid > 0);
+
+    /* Identity-bearing settings still cannot change under a running instance. */
+    CHECK(tree.write_unit("app.service",
+                          "type = scripted\n"
+                          "command = /bin/true\n"
+                          "faro-description = $1-second\n"));
+    CHECK(!manager.reload(err));
+    CHECK(err.find("cannot change Type") != std::string::npos);
+    app = manager.index_of("app@one.service");
+    CHECK(app >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].main_pid == pid);
+    CHECK(manager.units()[static_cast<size_t>(app)].file.spec.description ==
+          "one-first");
+
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "faro-description = $1-second\n"
+                          "faro-environment = TAG=$1\n"));
+    CHECK(manager.reload(err));
+    app = manager.index_of("app@one.service");
+    CHECK(app >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].main_pid == pid);
+    CHECK(manager.units()[static_cast<size_t>(app)].file.spec.description ==
+          "one-second");
+
+    CHECK(manager.stop("app@one.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    return 0;
+}
+
 }  // namespace
 
 int main()
@@ -3426,6 +3541,8 @@ int main()
         test_removed_live_service_is_not_replaced_by_same_name_target() != 0 ||
         test_restart_waits_for_old_child_before_new_instance() != 0 ||
         test_template_instances_expand_arguments() != 0 ||
+        test_template_instance_enable_and_boot() != 0 ||
+        test_reload_rebuilds_active_template_instance() != 0 ||
         test_reload_refuses_identity_change_while_running() != 0 ||
         test_reload_preserves_stop_timeout_escalation() != 0 ||
         test_reload_preserves_pending_restart() != 0 ||

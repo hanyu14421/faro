@@ -22,8 +22,9 @@ These are design decisions, not missing features.
 ## Explicit limits
 
 - Service templates are supported for `base@argument` service instances.  Other
-  unit kinds cannot be parameterised, and an instance is created on first
-  start rather than being preloaded by `list`/`status`.
+  unit kinds cannot be parameterised.  `start`, `stop`, `restart`, `status`,
+  `enable`, and boot links instantiate on demand; `list` can only show instances
+  that already exist because it does not enumerate possible arguments.
 
 ## Supported now
 

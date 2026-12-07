@@ -240,11 +240,9 @@ int Manager::ensure_instance(const std::string &name, std::string &err)
     return instantiate(name, err);
 }
 
-int Manager::instantiate(const std::string &name, std::string &err)
+int Manager::template_instance_file(const std::string &name, UnitFile &tmpl,
+                                    std::string &err)
 {
-    if (index_of(name) >= 0) {
-        return 0;
-    }
     std::string norm = strip_unit_suffix(name);
     size_t at = norm.rfind('@');
 
@@ -254,12 +252,6 @@ int Manager::instantiate(const std::string &name, std::string &err)
     }
     std::string base = norm.substr(0, at);
     std::string arg = norm.substr(at + 1);
-
-    if (std::find(instantiate_stack_.begin(), instantiate_stack_.end(), norm) !=
-        instantiate_stack_.end()) {
-        err = "template instantiation cycle: " + norm;
-        return -1;
-    }
     std::error_code ec;
     std::string path;
 
@@ -275,8 +267,7 @@ int Manager::instantiate(const std::string &name, std::string &err)
         err = "template not found: " + base;
         return -1;
     }
-    UnitFile tmpl = parse_unit_file(path);
-
+    tmpl = parse_unit_file(path);
     if (!tmpl.ok() || tmpl.kind != UnitKind::Service) {
         err = "template is not a valid service: " + base;
         return -1;
@@ -286,7 +277,30 @@ int Manager::instantiate(const std::string &name, std::string &err)
     tmpl.spec.name = norm;
     tmpl.path = path;
     tmpl.diags.clear();
+    return 0;
+}
 
+int Manager::instantiate(const std::string &name, std::string &err)
+{
+    if (index_of(name) >= 0) {
+        return 0;
+    }
+    std::string norm = strip_unit_suffix(name);
+    size_t at = norm.rfind('@');
+
+    if (at == std::string::npos || at == 0 || at + 1 == norm.size()) {
+        err = "not a template instance: " + name;
+        return -1;
+    }
+    if (std::find(instantiate_stack_.begin(), instantiate_stack_.end(), norm) !=
+        instantiate_stack_.end()) {
+        err = "template instantiation cycle: " + norm;
+        return -1;
+    }
+    UnitFile tmpl;
+    if (template_instance_file(norm, tmpl, err) != 0) {
+        return -1;
+    }
     Unit u;
     u.id = next_id_++;
     u.key = norm + ".service";
@@ -439,6 +453,21 @@ bool Manager::reload(std::string &err)
         return false;
     }
 
+    auto identity_error = [](const Unit &old, const UnitFile &incoming) {
+        if (old.file.spec.type != incoming.spec.type) {
+            return std::string("cannot change Type=");
+        }
+        if (old.file.spec.pid_file != incoming.spec.pid_file) {
+            return std::string("cannot change PIDFile=");
+        }
+        if (old.file.spec.runs_on_console != incoming.spec.runs_on_console ||
+            old.file.spec.starts_on_console != incoming.spec.starts_on_console ||
+            old.file.spec.shares_console != incoming.spec.shares_console) {
+            return std::string("cannot change console flags");
+        }
+        return std::string();
+    };
+
     /* dinit refuses a reload that would change identity-bearing settings on a
      * running service, and leaves the service untouched.  Validate before
      * moving the old unit table so a rejected reload is atomic. */
@@ -458,18 +487,32 @@ bool Manager::reload(std::string &err)
         if (old_it == units_.end() || old_it->svc.state == FARO_STOPPED) {
             continue;
         }
-        if (old_it->file.spec.type != incoming.spec.type) {
-            err = "reload refused: cannot change Type= while running: " + key;
+        std::string identity = identity_error(*old_it, incoming);
+        if (!identity.empty()) {
+            err = "reload refused: " + identity + " while running: " + key;
             return false;
         }
-        if (old_it->file.spec.pid_file != incoming.spec.pid_file) {
-            err = "reload refused: cannot change PIDFile= while running: " + key;
-            return false;
+    }
+
+    /* Running template instances are backed by their template, not by a
+     * service file of their own.  Re-expand the current template and apply the
+     * same identity check before the table is replaced. */
+    for (const auto &old : units_) {
+        if (old.svc.state == FARO_STOPPED || old.file.name.find('@') == std::string::npos) {
+            continue;
         }
-        if (old_it->file.spec.runs_on_console != incoming.spec.runs_on_console ||
-            old_it->file.spec.starts_on_console != incoming.spec.starts_on_console ||
-            old_it->file.spec.shares_console != incoming.spec.shares_console) {
-            err = "reload refused: cannot change console flags while running: " + key;
+        std::string disk = base_name(old.file.path);
+        if (strip_unit_suffix(disk) == old.file.name) {
+            continue;
+        }
+        UnitFile incoming;
+        std::string template_err;
+        if (template_instance_file(old.file.name, incoming, template_err) != 0) {
+            continue;
+        }
+        std::string identity = identity_error(old, incoming);
+        if (!identity.empty()) {
+            err = "reload refused: " + identity + " while running: " + old.key;
             return false;
         }
     }
@@ -559,6 +602,28 @@ bool Manager::reload(std::string &err)
 
     for (size_t oi = 0; oi < old.size(); oi++) {
         auto &o = old[oi];
+
+        bool template_instance =
+            o.file.name.find('@') != std::string::npos &&
+            strip_unit_suffix(base_name(o.file.path)) != o.file.name;
+        if (template_instance && o.svc.state != FARO_STOPPED &&
+            index_of_key(o.key) < 0) {
+            UnitFile incoming;
+            std::string template_err;
+
+            if (template_instance_file(o.file.name, incoming, template_err) == 0) {
+                std::string name = o.file.name;
+                o.file = std::move(incoming);
+                o.log_path = o.file.spec.logfile.empty()
+                                 ? log_dir_ + "/" + name + ".log"
+                                 : o.file.spec.logfile;
+                units_.push_back(std::move(o));
+                continue;
+            }
+            note("WARN", "unit " + o.key + ": keeping old definition: " +
+                             template_err);
+        }
+
         bool unreaped_child = false;
 
         for (const auto &child : children_) {
@@ -664,6 +729,36 @@ bool Manager::reload(std::string &err)
         u.timer_next_wall = 0;
         if (rearm_timer) {
             rearm_timer_indexes.push_back(static_cast<int>(i));
+        }
+    }
+
+    /* An active instance may depend on another parameterised instance that
+     * was dropped while stopped.  Recreate those dependencies before the
+     * graph is rebuilt from names. */
+    std::vector<std::string> instance_deps;
+    for (const auto &u : units_) {
+        bool template_instance =
+            u.file.name.find('@') != std::string::npos &&
+            strip_unit_suffix(base_name(u.file.path)) != u.file.name;
+
+        if (!template_instance || u.svc.state == FARO_STOPPED) {
+            continue;
+        }
+        for (const auto *names : {&u.file.spec.requires_names,
+                                  &u.file.spec.wants_names,
+                                  &u.file.spec.milestones_names}) {
+            for (const auto &name : *names) {
+                if (name.find('@') != std::string::npos &&
+                    name.find('$') == std::string::npos) {
+                    instance_deps.push_back(name);
+                }
+            }
+        }
+    }
+    for (const auto &name : instance_deps) {
+        if (index_of(name) < 0) {
+            std::string instance_err;
+            (void)ensure_instance(name, instance_err);
         }
     }
 

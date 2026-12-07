@@ -205,6 +205,8 @@ private:
 
     int index_of_key(const std::string &key) const;
     int instantiate(const std::string &name, std::string &err);
+    int template_instance_file(const std::string &name, UnitFile &file,
+                               std::string &err);
     std::vector<std::string> instantiate_stack_;
     bool main_pid_current(const Unit &u) const;
     int signal_main(const Unit &u, int signo, bool group) const;

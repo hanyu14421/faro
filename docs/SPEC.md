@@ -168,13 +168,20 @@ Three relationship kinds, all names normalised by dropping `.service`:
   ordered dependency is still activating, but an inactive unit is not pulled in.
 
 Service templates follow dinit's `base@argument` form.  A service file
-`base.service` (or extensionless `base`) is instantiated on first start as
-`base@argument.service`; `$1` in commands, environment values, paths, and
+`base.service` (or extensionless `base`) is instantiated on first reference
+as `base@argument.service`; `$1` in commands, environment values, paths, and
 dependency names is replaced with the argument.  Each argument creates an
 independent unit and child, and template dependencies such as
 `depends-on = worker@$1.service` recursively instantiate their own instances.
-Instantiation happens lazily when a manager start is the first reference; a
-stopped instance may be dropped by a later reload and recreated on demand.
+Direct manager and control references (`start`, `stop`, `restart`, `status`,
+`enable`, and their variants) instantiate on demand.  `list` enumerates loaded
+units, so it only shows instances after such a reference or after a boot link
+has activated one; it cannot enumerate possible arguments.  An enabled
+instance is stored as a boot link named `base@argument.service` whose target is
+the backing template file, and `start_boot` resolves that link before building
+the boot gate.  A stopped instance may be dropped by a later reload and recreated
+on demand.  A running instance is re-expanded from the current template on
+reload, subject to the same identity checks as an ordinary running service.
 Service templates are limited to `type = service` definitions.
 
 A hard dependency graph (`depends-on` plus `depends-ms`) must be acyclic. A

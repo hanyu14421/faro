@@ -107,8 +107,14 @@ std::string Manager::full_unit_name(const std::string &name) const
         if (u.generated) {
             return f.name + kind_suffix(f.kind);
         }
-        /* Use the on-disk name: dinit service files may have no suffix. */
-        return base_name(f.path);
+        /* Use the on-disk name: dinit service files may have no suffix.
+         * A template instance is backed by the template file, so its key
+         * name is the authoritative link name. */
+        std::string disk = base_name(f.path);
+        if (strip_unit_suffix(disk) != f.name) {
+            return f.name + kind_suffix(f.kind);
+        }
+        return disk;
     }
     std::error_code ec;
     if (fs::exists(units_dir_ + "/" + norm, ec)) {
@@ -140,6 +146,12 @@ int Manager::enable_unit(const std::string &name, std::string &err)
     }
     int idx = index_of(norm);
 
+    if (idx < 0 && norm.find('@') != std::string::npos) {
+        if (ensure_instance(norm, err) != 0) {
+            return -1;
+        }
+        idx = index_of(norm);
+    }
     if (idx < 0) {
         err = "unit not loaded: " + norm;
         return -1;
@@ -166,8 +178,18 @@ int Manager::enable_unit(const std::string &name, std::string &err)
         err = "cannot inspect " + link + ": " + ec.message();
         return -1;
     }
+    std::string target = full;
+    if (idx >= 0) {
+        const Unit &u = units_[static_cast<size_t>(idx)];
+        std::string disk = base_name(u.file.path);
+
+        if (strip_unit_suffix(disk) != u.file.name) {
+            /* An instance link points at its backing template file. */
+            target = disk;
+        }
+    }
     if (st.type() == fs::file_type::not_found) {
-        fs::create_symlink("../" + full, link, ec);
+        fs::create_symlink("../" + target, link, ec);
         if (ec) {
             err = "cannot create " + link + ": " + ec.message();
             return -1;
@@ -176,9 +198,9 @@ int Manager::enable_unit(const std::string &name, std::string &err)
         err = "boot link is not a symlink: " + link;
         return -1;
     } else {
-        std::string target = fs::read_symlink(link, ec).string();
+        std::string link_target = fs::read_symlink(link, ec).string();
 
-        if (ec || target != "../" + full) {
+        if (ec || link_target != "../" + target) {
             err = "boot link has the wrong target: " + link;
             return -1;
         }
@@ -508,6 +530,19 @@ bool Manager::start_boot(std::string &err)
     std::sort(names.begin(), names.end());
     start_fstab_mounts();
     start_fstab_swaps();
+
+    /* A boot link may name a template instance.  Its backing file is the
+     * template, so resolve the instance before the boot gate is built. */
+    for (const auto &name : names) {
+        if (index_of(name) < 0 && name.find('@') != std::string::npos) {
+            std::string instance_err;
+
+            if (ensure_instance(name, instance_err) != 0) {
+                note("WARN", "cannot instantiate boot unit " + name + ": " +
+                                 instance_err);
+            }
+        }
+    }
 
     int local_fs = index_of("local-fs.target");
     if (local_fs >= 0) {

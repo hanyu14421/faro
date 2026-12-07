@@ -1601,7 +1601,12 @@ int test_persistent_timer_consumes_missed_event_when_target_active()
     CHECK(stored >= static_cast<long long>(now - 2));
 
     CHECK(manager.stop("tick.timer", err) == 0);
+    pid_t worker_pid = manager.units()[static_cast<size_t>(index)].main_pid;
+    CHECK(worker_pid > 0);
     CHECK(manager.stop("worker.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(worker_pid, &status, 0) == worker_pid);
+    manager.handle_child(worker_pid, status);
     return 0;
 }
 

@@ -78,6 +78,34 @@ void Manager::set_pinned(int idx, bool on)
     }
 }
 
+int Manager::pin_unit(int idx, int pin_state, std::string &err)
+{
+    if (idx < 0 || idx >= static_cast<int>(units_.size())) {
+        err = "unit not found";
+        return -1;
+    }
+    if (pin_state != 1 && pin_state != 2) {
+        err = "invalid pin state";
+        return -1;
+    }
+    Unit &u = units_[idx];
+
+    u.svc.pinned = pin_state;
+    if (pin_state == 2) {
+        /* A start pin takes effect while the service is still starting or
+         * stopping: keep the STARTED intent and cancel a deferred stop. */
+        u.stop_deferred = false;
+        u.stop_propagated = false;
+        u.svc.target = FARO_STARTED;
+        if (u.svc.state == FARO_STOPPING) {
+            /* Let release_stopped() create the replacement after the old
+             * instance has actually exited. */
+            u.restart_after_stop = true;
+        }
+    }
+    return 0;
+}
+
 void Manager::set_default_cgroup(const std::string &path)
 {
     default_cgroup_ = path;

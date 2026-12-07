@@ -161,13 +161,10 @@ int Manager::stop(const std::string &name, std::string &err, bool force)
     Unit &u = units_[idx];
 
     if (u.svc.pinned == 2 && u.svc.state != FARO_STOPPED) {
-        /* dinit: stop cannot stop a pin-started service, but still removes
-         * its explicit activation.  Unpin later decides whether it stops. */
-        u.auto_pulled = true;
-        u.stop_deferred = false;
-        u.stop_propagated = false;
-        u.svc.target = FARO_STARTED;
-        return 0;
+        /* Upstream dinit control rejects this with PINNEDSTARTED before it
+         * touches activation; release is the path that drops activation. */
+        err = "unit is pinned-started: " + name;
+        return -1;
     }
     if (!force && has_live_hard_dependent(idx)) {
         err = "unit has active hard dependents; use --force: " + name;
@@ -256,6 +253,12 @@ int Manager::restart_service(const std::string &name, std::string &err, bool for
 
     if (u.svc.pinned != 0) {
         err = "unit is pinned: " + name;
+        return -1;
+    }
+    if (u.svc.state != FARO_STARTED) {
+        /* dinit service_record::restart only accepts STARTED; do not turn a
+         * restart request into an implicit start or a transition rewrite. */
+        err = "unit is not started: " + name;
         return -1;
     }
     if (!force && has_live_hard_dependent(idx)) {

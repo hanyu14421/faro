@@ -95,6 +95,9 @@ is not silently downgraded to smooth recovery. If any hard dependent is
 pin-started, both `stop --force` and `restart --force` are refused until that
 dependent is unpinned, because the dependency cannot be stopped. Without
 `--force` a unit with no active hard dependents is restarted in place.
+`restart` only accepts a unit in `STARTED`, as dinit's
+`service_record::restart` does; `STARTING`, `STOPPING` and `STOPPED` are
+rejected rather than being rewritten into an implicit start.
 Restart does not change explicit activation ownership.
 
 The order is fixed: send the initial stop signal, wait until `stop-timeout`,
@@ -188,12 +191,15 @@ to say "the user, not the graph, decides":
 - `release UNIT` — drop the explicit activation; the unit stops if no other
   active unit depends on it, otherwise it stays and is released when the last
   dependent stops.
-- `pin UNIT` — pin the unit in its current state. A running unit becomes
-  pin-started and cannot be stopped or restarted, including by dependency
-  cascades. A `stop` on a pin-started unit succeeds but only removes its
-  explicit activation; the process keeps running, and `release` has the same
-  activation effect. A stopped unit becomes pin-stopped and cannot be started,
-  automatically or explicitly, until unpinned.
+- `start --pin UNIT` / `stop --pin UNIT` — request the transition and pin it
+  in that state, mirroring dinit. The pin takes effect while the unit is still
+  `STARTING` or `STOPPING`, so it is not inferred from the current state.
+- `pin UNIT started|stopped` — pin an already stable unit in the named state.
+  A pin-started unit cannot be stopped or restarted, including by dependency
+  cascades; `stop` is rejected and `release` is the command that drops its
+  explicit activation while the process keeps running. A pin-stopped unit
+  cannot be started, automatically or explicitly, until unpinned. A
+  pin-started unit whose start fails has its pin removed.
 - `unpin UNIT` — remove the pin. A pin-started unit that is no longer explicitly
   activated and has no active dependents now stops.
 - `wake UNIT` — clear the "stopped because of failure" state and try again

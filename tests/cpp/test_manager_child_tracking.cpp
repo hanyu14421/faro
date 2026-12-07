@@ -2115,6 +2115,112 @@ int test_force_restart_restarts_hard_dependents()
     return 0;
 }
 
+int test_pin_started_failure_removes_pin()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("early.service",
+                          "type = notify\n"
+                          "command = /bin/sleep 0.05\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("early.service", err) == 0);
+    int early = manager.index_of("early.service");
+    CHECK(early >= 0);
+    CHECK(manager.units()[static_cast<size_t>(early)].svc.state == FARO_STARTING);
+    pid_t pid = manager.units()[static_cast<size_t>(early)].main_pid;
+    CHECK(pid > 0);
+    CHECK(manager.pin_unit(early, 2, err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(early)].svc.pinned == 2);
+
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    CHECK(manager.units()[static_cast<size_t>(early)].svc.pinned == 0);
+    CHECK(manager.units()[static_cast<size_t>(early)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(early)].svc.failed != 0);
+    return 0;
+}
+
+int test_pin_started_takes_effect_while_stopping()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service", kSleeper));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+    manager.advance();
+    int worker = manager.index_of("worker.service");
+    CHECK(worker >= 0);
+    pid_t pid = manager.units()[static_cast<size_t>(worker)].main_pid;
+    CHECK(manager.stop("worker.service", err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPING);
+
+    CHECK(manager.pin_unit(worker, 2, err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.pinned == 2);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.target == FARO_STARTED);
+
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STARTED);
+    pid = manager.units()[static_cast<size_t>(worker)].main_pid;
+    CHECK(pid > 0);
+    manager.set_pinned(worker, false);
+    CHECK(manager.stop("worker.service", err) == 0);
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    return 0;
+}
+
+int test_restart_requires_started_state()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service", kSleeper));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    int worker = manager.index_of("worker.service");
+    CHECK(worker >= 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPED);
+    CHECK(manager.restart_service("worker.service", err) != 0);
+    CHECK(err.find("not started") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPED);
+
+    CHECK(manager.start("worker.service", err) == 0);
+    manager.advance();
+    CHECK(manager.restart_service("worker.service", err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPING);
+    pid_t pid = manager.units()[static_cast<size_t>(worker)].main_pid;
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    manager.advance();
+    pid = manager.units()[static_cast<size_t>(worker)].main_pid;
+    CHECK(pid > 0);
+    CHECK(manager.stop("worker.service", err) == 0);
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    return 0;
+}
+
 int test_pin_started_keeps_service_running()
 {
     TempTree tree;
@@ -2139,12 +2245,15 @@ int test_pin_started_keeps_service_running()
     manager.set_pinned(worker, true);
     CHECK(manager.units()[static_cast<size_t>(worker)].svc.pinned == 2);
     CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STARTED);
-    CHECK(manager.stop("worker.service", err) == 0);
+    CHECK(manager.stop("worker.service", err) != 0);
+    CHECK(err.find("pinned-started") != std::string::npos);
     CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STARTED);
-    CHECK(manager.units()[static_cast<size_t>(worker)].auto_pulled);
+    CHECK(!manager.units()[static_cast<size_t>(worker)].auto_pulled);
 
-    /* Removing the explicit activation does not stop a pinned service;
-     * unpin is what finally releases it. */
+    /* release, not stop, is the path that drops explicit activation while the
+     * start pin keeps the process running. */
+    CHECK(manager.release_unit("worker.service", err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].auto_pulled);
     manager.set_pinned(worker, false);
     CHECK(manager.units()[static_cast<size_t>(worker)].svc.pinned == 0);
     CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPING);
@@ -2323,6 +2432,9 @@ int main()
         test_restart_refuses_active_hard_dependent() != 0 ||
         test_pin_started_dependent_blocks_force_restart() != 0 ||
         test_force_restart_restarts_hard_dependents() != 0 ||
+        test_pin_started_failure_removes_pin() != 0 ||
+        test_pin_started_takes_effect_while_stopping() != 0 ||
+        test_restart_requires_started_state() != 0 ||
         test_pin_started_keeps_service_running() != 0 ||
         test_unpin_releases_non_explicit_started_unit() != 0 ||
         test_start_cancels_deferred_dependency_stop() != 0 ||

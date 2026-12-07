@@ -86,7 +86,8 @@ bool query(const std::string &request, faro::Fields &out)
     return true;
 }
 
-std::string build_request(const std::string &cmd, const std::string &unit, bool force)
+std::string build_request(const std::string &cmd, const std::string &unit, bool force,
+                          bool pin)
 {
     std::string body = "{\"req\":\"1\",\"cmd\":" + faro::quote(cmd);
 
@@ -95,6 +96,9 @@ std::string build_request(const std::string &cmd, const std::string &unit, bool 
     }
     if (force) {
         body += ",\"force\":\"true\"";
+    }
+    if (pin) {
+        body += ",\"pin\":\"true\"";
     }
     body += "}";
     return body;
@@ -158,6 +162,7 @@ int main(int argc, char **argv)
     std::string extra_key;
     std::string extra_value;
     bool force = false;
+    bool pin = false;
 
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
@@ -166,11 +171,15 @@ int main(int argc, char **argv)
             g_socket = argv[++i];
         } else if (arg == "--force") {
             force = true;
+        } else if (arg == "--pin") {
+            pin = true;
         } else if (arg == "--help" || arg == "-h") {
             std::printf(
-                "usage: faro-ctl [--socket PATH] [--force] COMMAND [UNIT] [VALUE]\n"
+                "usage: faro-ctl [--socket PATH] [--force] [--pin] COMMAND [UNIT] [VALUE]\n"
                 "commands: start stop restart release pin unpin wake status is-started reload\n"
                 "          --force  stop/restart even when hard dependents must stop too\n"
+                "          --pin    start/stop and pin the requested state\n"
+                "          pin UNIT started|stopped\n"
                 "          is-failed list catlog signal setenv unsetenv shutdown version\n"
                 "          catlog UNIT [LINES]  (without LINES: print the log path)\n"
                 "          trigger untrigger\n"
@@ -192,13 +201,22 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    std::string request = build_request(cmd, unit, force);
+    std::string request = build_request(cmd, unit, force, pin);
 
     if (cmd == "poweroff" || cmd == "halt" || cmd == "reboot") {
         request = "{\"req\":\"1\",\"cmd\":\"shutdown\",\"action\":" +
                   faro::quote(cmd) + "}";
     }
-    if (cmd == "catlog" && !extra_key.empty()) {
+    if (cmd == "pin") {
+        if (extra_key.empty()) {
+            std::fprintf(stderr, "faro-ctl: pin needs started or stopped\n");
+            return 2;
+        }
+        std::string inner = "{\"req\":\"1\",\"cmd\":\"pin\",\"name\":" +
+                            faro::quote(unit) + ",\"state\":" +
+                            faro::quote(extra_key) + "}";
+        request = inner;
+    } else if (cmd == "catlog" && !extra_key.empty()) {
         request = "{\"req\":\"1\",\"cmd\":\"catlog\",\"name\":" + faro::quote(unit) +
                   ",\"lines\":" + faro::quote(extra_key) + "}";
     } else if (!extra_key.empty()) {

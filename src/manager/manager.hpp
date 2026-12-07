@@ -135,6 +135,7 @@ public:
     using EventSink = std::function<void(const std::string &)>;
 
     void set_pinned(int idx, bool on);
+    int pin_unit(int idx, int pin_state, std::string &err);
     void set_event_sink(EventSink sink);
     std::string snapshot_events() const;
     void set_default_cgroup(const std::string &path);

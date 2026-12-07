@@ -262,6 +262,13 @@ void Manager::fail_start(int idx, const std::string &why, bool allow_restart)
 {
     Unit &u = units_[idx];
 
+    if (u.svc.pinned == 2) {
+        /* dinit clears a start pin when the pinned service fails to start,
+         * whichever path detected the failure. */
+        u.svc.pinned = 0;
+        note("INFO", "unit " + std::string(u.svc.name) +
+                         ": pin removed after failed start");
+    }
     bool wanted = u.svc.target == FARO_STARTED;
     bool retry = allow_restart &&
                  (u.file.spec.restart == RestartPolicy::Always ||

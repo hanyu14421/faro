@@ -304,11 +304,19 @@ void Control::handle_line(int fd, const std::string &line)
 
     std::string err;
 
+    bool pin_requested = f.count("pin") != 0 && truthy(f.at("pin"));
+
     if (cmd == "start" || cmd == "wake") {
         bool explicit_activation = cmd == "start";
 
         if (mgr_.start(name, err, explicit_activation) != 0) {
             reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+        } else if (pin_requested) {
+            if (mgr_.pin_unit(idx, 2, err) != 0) {
+                reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+                return;
+            }
+            reply_ok(fd, req);
         } else {
             reply_ok(fd, req);
         }
@@ -327,6 +335,12 @@ void Control::handle_line(int fd, const std::string &line)
     if (cmd == "stop") {
         if (mgr_.stop(name, err, force) != 0) {
             reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+        } else if (pin_requested) {
+            if (mgr_.pin_unit(idx, 1, err) != 0) {
+                reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+                return;
+            }
+            reply_ok(fd, req);
         } else {
             reply_ok(fd, req);
         }
@@ -379,8 +393,34 @@ void Control::handle_line(int fd, const std::string &line)
         }
         return;
     }
-    if (cmd == "pin" || cmd == "unpin") {
-        mgr_.set_pinned(idx, cmd == "pin");
+    if (cmd == "pin") {
+        std::string state = f.count("state") != 0 ? f.at("state") : "";
+
+        if (state != "started" && state != "stopped") {
+            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST",
+                        "pin needs state started or stopped");
+            return;
+        }
+        const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
+        bool active = u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING;
+
+        if ((state == "started" && !active) ||
+            (state == "stopped" && active)) {
+            reply_error(fd, req, "FARO.E.IPC.OPERATION",
+                        state == "started"
+                            ? "start --pin is needed to pin a stopped unit started"
+                            : "stop --pin is needed to pin a running unit stopped");
+            return;
+        }
+        if (mgr_.pin_unit(idx, state == "started" ? 2 : 1, err) != 0) {
+            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+        } else {
+            reply_ok(fd, req);
+        }
+        return;
+    }
+    if (cmd == "unpin") {
+        mgr_.set_pinned(idx, false);
         reply_ok(fd, req);
         return;
     }

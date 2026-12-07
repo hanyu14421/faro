@@ -519,10 +519,6 @@ int Manager::add_dep(int idx, const std::string &kind, const std::string &dep, s
 
     Unit &u = units_[static_cast<size_t>(idx)];
 
-    if (u.svc.state != FARO_STOPPED) {
-        err = "unit must be stopped to change dependencies: " + u.key;
-        return -1;
-    }
     std::vector<int> *list = nullptr;
     bool hard = false;
 
@@ -544,6 +540,21 @@ int Manager::add_dep(int idx, const std::string &kind, const std::string &dep, s
         added = true;
     }
     if (hard) {
+        Unit &d = units_[static_cast<size_t>(dep_idx)];
+
+        /* dinit only requires state consistency when the dependent is already
+         * starting/started: a running service cannot gain a hard dependency
+         * that is not running.  A stopped dependent will pull it in on its
+         * next start. */
+        if (u.svc.state == FARO_STARTING || u.svc.state == FARO_STARTED) {
+            if (d.svc.state != FARO_STARTED && !d.completed_one_shot) {
+                if (added) {
+                    list->pop_back();
+                }
+                err = "dependency is not started: " + d.key;
+                return -1;
+            }
+        }
         std::string cycle;
 
         if (!hard_dependency_cycle(cycle)) {
@@ -567,10 +578,6 @@ int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, st
     }
     Unit &u = units_[static_cast<size_t>(idx)];
 
-    if (u.svc.state != FARO_STOPPED) {
-        err = "unit must be stopped to change dependencies: " + u.key;
-        return -1;
-    }
     std::vector<int> *list = nullptr;
     bool hard = false;
 

@@ -2290,7 +2290,7 @@ int test_runtime_add_dep_rejects_cycle()
     return 0;
 }
 
-int test_runtime_dep_edit_requires_stopped_unit()
+int test_runtime_dep_edit_aligns_with_dinit_states()
 {
     TempTree tree;
     LoopGuard loop;
@@ -2304,26 +2304,56 @@ int test_runtime_dep_edit_requires_stopped_unit()
     CHECK(tree.write_unit("b.service",
                           "type = process\n"
                           "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("c.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("d.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
 
     faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
     std::string err;
     CHECK(manager.load(err));
     int a = manager.index_of("a.service");
     int b = manager.index_of("b.service");
-    CHECK(a >= 0 && b >= 0);
+    int c = manager.index_of("c.service");
+    int d = manager.index_of("d.service");
+    CHECK(a >= 0 && b >= 0 && c >= 0 && d >= 0);
     CHECK(manager.start("a.service", err) == 0);
     manager.advance();
     pid_t apid = manager.units()[static_cast<size_t>(a)].main_pid;
     pid_t bpid = manager.units()[static_cast<size_t>(b)].main_pid;
     CHECK(apid > 0 && bpid > 0);
-    CHECK(manager.rm_dep(a, "requires", "b.service", err) != 0);
-    CHECK(err.find("must be stopped") != std::string::npos);
-    CHECK(manager.stop("a.service", err) == 0);
+
+    /* dinit allows editing a running dependent.  Removing the last hard edge
+     * releases b even though a itself keeps running. */
+    CHECK(manager.rm_dep(a, "requires", "b.service", err) == 0);
     int status = 0;
-    CHECK(waitpid(apid, &status, 0) == apid);
-    manager.handle_child(apid, status);
     CHECK(waitpid(bpid, &status, 0) == bpid);
     manager.handle_child(bpid, status);
+    CHECK(manager.units()[static_cast<size_t>(b)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(a)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(a)].main_pid == apid);
+
+    /* A running dependent cannot gain a hard dependency that is stopped. */
+    CHECK(manager.add_dep(a, "requires", "c.service", err) != 0);
+    CHECK(err.find("not started") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(a)].svc.state == FARO_STARTED);
+
+    /* It can gain one that is already started, matching dinit's state rule. */
+    CHECK(manager.start("d.service", err) == 0);
+    manager.advance();
+    pid_t dpid = manager.units()[static_cast<size_t>(d)].main_pid;
+    CHECK(dpid > 0);
+    CHECK(manager.add_dep(a, "requires", "d.service", err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(a)].svc.state == FARO_STARTED);
+
+    CHECK(manager.stop("a.service", err) == 0);
+    CHECK(waitpid(apid, &status, 0) == apid);
+    manager.handle_child(apid, status);
+    CHECK(manager.stop("d.service", err) == 0);
+    CHECK(waitpid(dpid, &status, 0) == dpid);
+    manager.handle_child(dpid, status);
     return 0;
 }
 
@@ -3174,7 +3204,7 @@ int main()
         test_force_restart_waits_for_multiple_hard_dependents() != 0 ||
         test_pin_middle_of_diamond_blocks_force_restart() != 0 ||
         test_runtime_add_dep_rejects_cycle() != 0 ||
-        test_runtime_dep_edit_requires_stopped_unit() != 0 ||
+        test_runtime_dep_edit_aligns_with_dinit_states() != 0 ||
         test_dependency_failure_applies_dependent_restart_policy() != 0 ||
         test_pin_started_failure_removes_pin() != 0 ||
         test_pin_started_takes_effect_while_stopping() != 0 ||

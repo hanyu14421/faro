@@ -5006,6 +5006,35 @@ int test_dinit_binary_control_protocol()
     CHECK(static_cast<unsigned char>(reply[0]) == 70);
     CHECK(reply[1] == 1);
 
+    /* SETENV must notify binary LISTENENV subscribers with a real environment
+     * event, not just mutate the manager's environment table. */
+    int listener = control_connect(path);
+    CHECK(listener >= 0);
+    CHECK(control_write_bytes(listener, std::string(1, static_cast<char>(27))));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_exact(listener, 1);
+    CHECK(reply.size() == 1);
+    CHECK(static_cast<unsigned char>(reply[0]) == 50);
+    std::string env_packet = std::string(1, static_cast<char>(17));
+    uint16_t env_len = 13;
+    env_packet.append(reinterpret_cast<const char *>(&env_len), sizeof(env_len));
+    env_packet += "FARO_TEST=abc";
+    CHECK(control_write_bytes(client, env_packet));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    type = control_read_reply(client, events);
+    CHECK(type == 50);
+    std::string header = control_read_exact(listener, 5);
+    CHECK(header.size() == 5);
+    CHECK(static_cast<unsigned char>(header[0]) == 102);
+    CHECK(static_cast<unsigned char>(header[1]) == 5);
+    uint16_t env_text_len = 0;
+    std::memcpy(&env_text_len, header.data() + 3, sizeof(env_text_len));
+    std::string env_text = control_read_exact(listener, env_text_len);
+    CHECK(env_text.size() == 14 && env_text.back() == '\0');
+    CHECK(env_text.compare(0, 13, "FARO_TEST=abc") == 0);
+    CHECK(manager.environment_json().find("FARO_TEST") != std::string::npos);
+    (void)close(listener);
+
     /* STOPSERVICE with the gentle flag. */
     CHECK(control_write_bytes(client, dinit_handle_packet(4, 2, handle)));
     CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));

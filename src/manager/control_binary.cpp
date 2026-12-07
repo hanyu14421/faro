@@ -960,8 +960,15 @@ void Control::binary_setenv(int fd, const std::string &assignment)
     }
     if (eq == std::string::npos) {
         mgr_.unset_env(assignment);
+        publish_env("{\"event\":\"env\",\"type\":102,\"op\":\"unset\",\"name\":" +
+                    quote(assignment) + "}");
     } else {
-        mgr_.set_env(assignment.substr(0, eq), assignment.substr(eq + 1));
+        std::string name = assignment.substr(0, eq);
+        std::string value = assignment.substr(eq + 1);
+
+        mgr_.set_env(name, value);
+        publish_env("{\"event\":\"env\",\"type\":102,\"op\":\"set\",\"name\":" +
+                    quote(name) + ",\"value\":" + quote(value) + "}");
     }
     reply_raw(fd, std::string(1, static_cast<char>(kAck)));
 }

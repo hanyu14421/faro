@@ -259,7 +259,7 @@ void Manager::begin_restart_after_stop(int idx)
         p.svc.target = FARO_STOPPED;
         stop_unit(prep);
         if (p.svc.state != FARO_STOPPED) {
-            u.restart_prepared_pending.push_back(prep);
+            u.restart_prepared_pending.push_back(prep_name);
         }
     }
     if (!u.restart_prepared_pending.empty()) {
@@ -305,10 +305,13 @@ void Manager::resume_restarts_after_prepared()
         }
         auto &pending = u.restart_prepared_pending;
 
+        /* Names, not indices: reload rebuilds and may reorder the unit table
+         * while an old preparation instance is still stopping. */
         pending.erase(std::remove_if(pending.begin(), pending.end(),
-                                     [&](int prep) {
+                                     [&](const std::string &name) {
+                                         int prep = index_of(name);
+
                                          return prep < 0 ||
-                                                prep >= static_cast<int>(units_.size()) ||
                                                 units_[static_cast<size_t>(prep)].svc.state ==
                                                     FARO_STOPPED;
                                      }),

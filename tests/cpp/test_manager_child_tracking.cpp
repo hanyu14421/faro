@@ -2761,6 +2761,89 @@ int test_prepared_by_waits_for_target_and_hard_dependents()
     return 0;
 }
 
+int test_reload_keeps_prepared_wait_across_index_reorder()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("prep.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "prepared-by = prep.service\n"));
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int db = manager.index_of("db.service");
+    int prep = manager.index_of("prep.service");
+    CHECK(app >= 0 && db >= 0 && prep >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    pid_t prep_pid = manager.units()[static_cast<size_t>(prep)].main_pid;
+    CHECK(app_pid > 0 && db_pid > 0 && prep_pid > 0);
+
+    CHECK(manager.restart_service("db.service", err, true) == 0);
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].restart_waiting_prepared);
+    CHECK(manager.units()[static_cast<size_t>(prep)].svc.state == FARO_STOPPING);
+
+    /* Reload while prep is still stopping.  The unit table is rebuilt, so a
+     * waiter that stored an index would now point at the wrong unit. */
+    CHECK(tree.write_unit("aaa.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(manager.reload(err));
+    db = manager.index_of("db.service");
+    prep = manager.index_of("prep.service");
+    app = manager.index_of("app.service");
+    CHECK(db >= 0 && prep >= 0 && app >= 0);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(db)].restart_waiting_prepared);
+
+    CHECK(waitpid(prep_pid, &status, 0) == prep_pid);
+    manager.handle_child(prep_pid, status);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(prep)].svc.state == FARO_STARTED);
+    pid_t new_db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    pid_t new_prep_pid = manager.units()[static_cast<size_t>(prep)].main_pid;
+    CHECK(new_db_pid > 0 && new_db_pid != db_pid);
+    CHECK(new_prep_pid > 0 && new_prep_pid != prep_pid);
+
+    CHECK(manager.stop("app.service", err, true) == 0);
+    pid_t new_app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    if (new_app_pid > 0) {
+        CHECK(waitpid(new_app_pid, &status, 0) == new_app_pid);
+        manager.handle_child(new_app_pid, status);
+    }
+    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(waitpid(new_db_pid, &status, 0) == new_db_pid);
+    manager.handle_child(new_db_pid, status);
+    manager.advance();
+    pid_t remaining_prep = manager.units()[static_cast<size_t>(prep)].main_pid;
+    if (remaining_prep > 0) {
+        CHECK(waitpid(remaining_prep, &status, 0) == remaining_prep);
+        manager.handle_child(remaining_prep, status);
+    }
+    return 0;
+}
+
 int test_shared_dependency_keeps_running_when_one_edge_is_removed()
 {
     TempTree tree;
@@ -2985,6 +3068,7 @@ int main()
         test_restart_requires_started_state() != 0 ||
         test_start_cancels_deferred_restart_intent() != 0 ||
         test_prepared_by_waits_for_target_and_hard_dependents() != 0 ||
+        test_reload_keeps_prepared_wait_across_index_reorder() != 0 ||
         test_shared_dependency_keeps_running_when_one_edge_is_removed() != 0 ||
         test_permanent_dependency_failure_stops_all_dependents_without_retries() != 0 ||
         test_pin_started_keeps_service_running() != 0 ||

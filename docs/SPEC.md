@@ -97,7 +97,9 @@ was requested; only then is the target signalled and restarted. Preparation
 units named by `prepared-by` are not stopped while the target is still alive
 waiting for dependents: the target exits first, then the old preparation
 instances are stopped, and only after they are gone are the preparation units
-and the target started again in that order. If any hard dependent is
+and the target started again in that order. This wait is tracked by unit name,
+so reloading while a preparation instance is still stopping does not lose or
+misroute the pending restart. If any hard dependent is
 pin-started, both `stop --force` and `restart --force` are refused until that
 dependent is unpinned, because the dependency cannot be stopped. Without
 `--force` a unit with no active hard dependents is restarted in place.

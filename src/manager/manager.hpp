@@ -78,7 +78,7 @@ struct Unit {
     bool start_attempt_recorded = false;  // current start attempt is in start_times
     bool restart_after_stop = false;
     bool restart_waiting_prepared = false;  // target stopped; waiting for prepared-by units
-    std::vector<int> restart_prepared_pending;  // prepared units still stopping
+    std::vector<std::string> restart_prepared_pending;  // prepared unit names still stopping
     bool restart_pending = false;      // a restart is scheduled and final failure is not decided
     bool failure_propagated = false;   // failed dependents have already been notified
     bool stop_propagated = false;      // dependents have already been stopped

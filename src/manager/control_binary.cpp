@@ -1024,22 +1024,22 @@ void Control::binary_signal(int fd, int signo, uint32_t handle)
         return;
     }
     const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
-    pid_t pid = u.main_pid > 0 ? u.main_pid : u.svc.pid;
 
-    if (pid <= 0) {
-        reply_raw(fd, std::string(1, static_cast<char>(kSignalNoPid)));
-        return;
-    }
     if (signo <= 0 || signo > 64) {
         reply_raw(fd, std::string(1, static_cast<char>(kSignalBadSig)));
         return;
     }
-    if (kill(pid, signo) != 0) {
-        reply_raw(fd, std::string(1, static_cast<char>(
-            errno == EINVAL ? kSignalBadSig : kSignalKillErr)));
+    std::string err;
+    int rc = mgr_.signal_unit(u.key, signo, err);
+
+    if (rc == 0) {
+        reply_raw(fd, std::string(1, static_cast<char>(kAck)));
         return;
     }
-    reply_raw(fd, std::string(1, static_cast<char>(kAck)));
+    reply_raw(fd, std::string(1, static_cast<char>(
+        mgr_.last_operation_error() == OperationError::SignalNoPid
+            ? kSignalNoPid
+            : kSignalKillErr)));
 }
 
 void Control::binary_catlog(int fd, uint32_t handle)

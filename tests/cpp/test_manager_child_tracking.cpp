@@ -4379,6 +4379,8 @@ int test_persistent_timer_consumes_missed_event_when_target_active()
     long long stored = 0;
     CHECK(static_cast<bool>(state >> stored));
     CHECK(stored >= static_cast<long long>(now - 2));
+    CHECK(!std::filesystem::exists(tree.state() + "/timers/tick.timer.tmp." +
+                                   std::to_string(static_cast<long long>(getpid()))));
 
     CHECK(manager.stop("tick.timer", err) == 0);
     pid_t worker_pid = manager.units()[static_cast<size_t>(index)].main_pid;
@@ -4877,6 +4879,29 @@ int test_dinit_binary_control_protocol()
     CHECK(static_cast<unsigned char>(reply[0]) == 70);
     CHECK(static_cast<unsigned char>(reply[2]) == FARO_STARTED);
 
+    /* SIGNAL goes through the manager, not a bare kill(2).  SIGCONT is a
+     * harmless probe; signal 0 is rejected as a bad signal. */
+    std::string sigpacket = std::string(1, static_cast<char>(21));
+    int sigcont = SIGCONT;
+    sigpacket.append(reinterpret_cast<const char *>(&sigcont), sizeof(sigcont));
+    sigpacket.append(reinterpret_cast<const char *>(&handle), sizeof(handle));
+    CHECK(control_write_bytes(client, sigpacket));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    do {
+        type = control_read_reply(client, events);
+    } while (type == 100 || type == 101 || type == 102);
+    CHECK(type == 50);
+
+    std::string badsig = std::string(1, static_cast<char>(21));
+    int signo_zero = 0;
+    badsig.append(reinterpret_cast<const char *>(&signo_zero), sizeof(signo_zero));
+    badsig.append(reinterpret_cast<const char *>(&handle), sizeof(handle));
+    CHECK(control_write_bytes(client, badsig));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_exact(client, 1);
+    CHECK(reply.size() == 1);
+    CHECK(static_cast<unsigned char>(reply[0]) == 75);
+
     /* STOPSERVICE with the gentle flag. */
     CHECK(control_write_bytes(client, dinit_handle_packet(4, 2, handle)));
     CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
@@ -4902,6 +4927,130 @@ int test_dinit_binary_control_protocol()
     return 0;
 }
 }  // namespace
+
+
+int test_random_dependency_graph_stays_consistent()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    constexpr int unit_count = 16;
+    std::vector<std::string> names;
+
+    for (int i = 0; i < unit_count; i++) {
+        std::string name = "node" + std::to_string(i) + ".service";
+        names.push_back(name);
+        CHECK(tree.write_unit(name,
+                              "type = process\n"
+                              "command = /bin/sleep 30\n"
+                              "restart = no\n"));
+    }
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+
+    uint32_t rng = 0x12345678u;
+    auto next = [&rng]() {
+        rng = rng * 1664525u + 1013904223u;
+        return rng;
+    };
+    auto valid = [&]() -> bool {
+        std::vector<int> ids;
+        for (const auto &u : manager.units()) {
+            ids.push_back(static_cast<int>(u.id));
+        }
+        std::sort(ids.begin(), ids.end());
+        if (std::adjacent_find(ids.begin(), ids.end()) != ids.end()) {
+            return false;
+        }
+        for (size_t i = 0; i < manager.units().size(); i++) {
+            const faro::Unit &u = manager.units()[i];
+            for (const auto *list : {&u.reqs, &u.wants, &u.milestones, &u.after}) {
+                for (int dep : *list) {
+                    if (dep < 0 || dep >= static_cast<int>(manager.units().size())) {
+                        return false;
+                    }
+                }
+            }
+            if (std::find(u.reqs.begin(), u.reqs.end(), static_cast<int>(i)) !=
+                    u.reqs.end() ||
+                std::find(u.milestones.begin(), u.milestones.end(),
+                          static_cast<int>(i)) != u.milestones.end()) {
+                return false;
+            }
+        }
+        std::vector<int> state(manager.units().size(), 0);
+        auto visit = [&](auto &&self, int v) -> bool {
+            if (state[static_cast<size_t>(v)] == 1) {
+                return false;
+            }
+            if (state[static_cast<size_t>(v)] == 2) {
+                return true;
+            }
+            state[static_cast<size_t>(v)] = 1;
+            const faro::Unit &u = manager.units()[static_cast<size_t>(v)];
+            for (const auto *list : {&u.reqs, &u.milestones}) {
+                for (int dep : *list) {
+                    if (!self(self, dep)) {
+                        return false;
+                    }
+                }
+            }
+            state[static_cast<size_t>(v)] = 2;
+            return true;
+        };
+        for (int i = 0; i < static_cast<int>(manager.units().size()); i++) {
+            if (!visit(visit, i)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    CHECK(valid());
+    for (int step = 0; step < 600; step++) {
+        int from = static_cast<int>(next() % unit_count);
+        int to = static_cast<int>(next() % unit_count);
+        int op = static_cast<int>(next() % 10);
+
+        if (from != to && op < 6) {
+            int rc = manager.add_dep(from, "requires", names[static_cast<size_t>(to)], err);
+            CHECK(rc == 0 || err.find("cycle") != std::string::npos);
+        } else if (from != to && op >= 6 && op < 9) {
+            (void)manager.rm_dep(from, "requires", names[static_cast<size_t>(to)], err);
+        } else if (from != to) {
+            (void)manager.add_dep(from, "wants", names[static_cast<size_t>(to)], err);
+        }
+        CHECK(valid());
+
+        if (step % 20 == 19) {
+            int which = static_cast<int>(next() % unit_count);
+            std::string text =
+                "type = process\n"
+                "command = /bin/sleep 30\n"
+                "restart = no\n";
+            int deps = static_cast<int>(next() % 3);
+            for (int k = 0; k < deps; k++) {
+                int dep = static_cast<int>(next() % unit_count);
+                if (dep != which) {
+                    text += "depends-on = node" + std::to_string(dep) + ".service\n";
+                }
+            }
+            CHECK(tree.write_unit(names[static_cast<size_t>(which)], text));
+            err.clear();
+            int rc = manager.reload_one_unit(names[static_cast<size_t>(which)], err);
+            CHECK(rc == 0 || err.find("cycle") != std::string::npos);
+            CHECK(valid());
+        }
+        manager.advance();
+        CHECK(valid());
+    }
+    CHECK(manager.units().size() == static_cast<size_t>(unit_count));
+    return 0;
+}
 
 int main()
 {
@@ -4985,6 +5134,7 @@ int main()
         test_stop_during_start_post_runs_exec_stop() != 0 ||
         test_reload_clears_missing_hard_dependency() != 0 ||
         test_retired_main_does_not_outlive_new_main() != 0 ||
+        test_random_dependency_graph_stays_consistent() != 0 ||
         test_sigkill_is_failure() != 0) {
         return 1;
     }

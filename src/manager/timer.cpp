@@ -243,19 +243,57 @@ bool write_last_wall(const std::string &path, time_t value)
         }
     }
     std::string tmp = path + ".tmp." + std::to_string(static_cast<long long>(getpid()));
-    FILE *f = fopen(tmp.c_str(), "we");
+    bool ok = true;
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 
-    if (f == nullptr) {
-        (void)flock(lock_fd, LOCK_UN);
-        (void)close(lock_fd);
-        return false;
+    if (fd < 0) {
+        ok = false;
+    } else {
+        std::string line = std::to_string(static_cast<long long>(value)) + "\n";
+        size_t written = 0;
+
+        while (written < line.size()) {
+            ssize_t n = write(fd, line.data() + written, line.size() - written);
+
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                ok = false;
+                break;
+            }
+            written += static_cast<size_t>(n);
+        }
+        /* The temporary file must be durable before rename; otherwise a
+         * power loss can leave the new name pointing at unwritten data. */
+        if (ok && fsync(fd) != 0) {
+            ok = false;
+        }
+        if (close(fd) != 0) {
+            ok = false;
+        }
     }
-    bool ok = fprintf(f, "%lld\n", static_cast<long long>(value)) > 0;
-
-    ok = (fclose(f) == 0) && ok;
-    ok = (rename(tmp.c_str(), path.c_str()) == 0) && ok;
+    if (ok && rename(tmp.c_str(), path.c_str()) != 0) {
+        ok = false;
+    }
     if (!ok) {
         (void)unlink(tmp.c_str());
+    } else {
+        /* rename is atomic in the namespace, but the directory entry itself
+         * also needs fsync so the new state survives a crash. */
+        size_t slash = path.rfind('/');
+        std::string dir = slash == std::string::npos ? "." : path.substr(0, slash);
+        int dir_fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+        if (dir_fd < 0 || fsync(dir_fd) != 0) {
+            ok = false;
+        }
+        if (dir_fd >= 0) {
+            (void)close(dir_fd);
+        }
+        /* A failed directory fsync does not invalidate the rename: the new
+         * file is already visible and is strictly newer than the old one.
+         * Keep it and report failure, rather than deleting the only state. */
     }
     (void)flock(lock_fd, LOCK_UN);
     (void)close(lock_fd);

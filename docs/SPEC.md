@@ -880,8 +880,11 @@ faro-persistent = yes               # catch up a missed calendar run (calendar o
   monotonic clock. `faro-persistent =` records the last nominal onset under
   `<state-dir>/timers/<unit>` (default state dir `/var/lib/faro`, override with
   `--state-dir`) and runs the target once at startup if an occurrence was
-  missed. An unwritable state dir degrades to a warning, never to a failed
-  start.
+  missed. The writer uses a per-owner temporary file, `fsync()`s both the file
+  and the containing directory, and only then treats the rename as durable;
+  a failed write or flush keeps the previous state file, and a failed
+  directory flush reports a warning while leaving the newer file in place.
+  An unwritable state dir degrades to a warning, never to a failed start.
 - `enable`/`disable`/`mask` use the full unit name (`backup.timer`), so a
   service and a timer may share a base name; `start backup` resolves to the
   service, `start backup.timer` to the timer.
@@ -1020,6 +1023,10 @@ Status buffers carry the real pid and file mtime so `dinitctl status/start`
 does not warn about a stale service description. Service events are emitted as
 both `SERVICEEVENT5` and legacy `SERVICEEVENT`; restart synthesizes the
 `STOPPED` transition when a synchronous restart would otherwise skip it.
+Binary `SIGNAL` uses the same manager path as JSON `signal`, including the
+unit's process-group policy and pid-reuse checks; 0 and values above 64 are
+`SIGNAL_BADSIG` before any `kill(2)`. `ADD_DEP` maps dinit types 0/1/2/3 to
+`requires`/`wants`/`waits-for`/`milestone`.
 `SHUTDOWN` uses dinit's `shutdown_type_t` values: 2 halt, 3 poweroff, 4 reboot.
 REMAIN, SOFTREBOOT and KEXEC are refused with `NAK` without stopping services.
 

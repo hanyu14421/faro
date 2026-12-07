@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -247,6 +248,9 @@ bool Manager::load(std::string &err)
     }
 
     resolve_deps(err);
+    if (!hard_dependency_cycle(err)) {
+        return false;
+    }
     resolve_log_targets();
     return true;
 }
@@ -559,6 +563,52 @@ void Manager::resolve_log_targets()
                           " for " + u.file.name + "; keeping own log");
         }
     }
+}
+
+
+bool Manager::hard_dependency_cycle(std::string &err) const
+{
+    std::vector<int> state(units_.size(), 0);
+    std::vector<int> stack;
+    std::function<bool(int)> visit = [&](int v) {
+        state[static_cast<size_t>(v)] = 1;
+        stack.push_back(v);
+        const Unit &u = units_[static_cast<size_t>(v)];
+        std::vector<int> deps = u.reqs;
+
+        deps.insert(deps.end(), u.milestones.begin(), u.milestones.end());
+        for (int dep : deps) {
+            if (dep < 0 || dep >= static_cast<int>(units_.size())) {
+                continue;
+            }
+            if (state[static_cast<size_t>(dep)] == 1) {
+                size_t pos = 0;
+
+                while (pos < stack.size() && stack[pos] != dep) {
+                    pos++;
+                }
+                err = "hard dependency cycle: ";
+                for (size_t p = pos; p < stack.size(); p++) {
+                    err += units_[static_cast<size_t>(stack[p])].key + " -> ";
+                }
+                err += units_[static_cast<size_t>(dep)].key;
+                return true;
+            }
+            if (state[static_cast<size_t>(dep)] == 0 && visit(dep)) {
+                return true;
+            }
+        }
+        state[static_cast<size_t>(v)] = 2;
+        stack.pop_back();
+        return false;
+    };
+
+    for (size_t i = 0; i < units_.size(); i++) {
+        if (state[i] == 0 && visit(static_cast<int>(i))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void Manager::resolve_deps(std::string &err)

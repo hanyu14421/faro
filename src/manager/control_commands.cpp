@@ -305,7 +305,9 @@ void Control::handle_line(int fd, const std::string &line)
     std::string err;
 
     if (cmd == "start" || cmd == "wake") {
-        if (mgr_.start(name, err) != 0) {
+        bool explicit_activation = cmd == "start";
+
+        if (mgr_.start(name, err, explicit_activation) != 0) {
             reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
         } else {
             reply_ok(fd, req);

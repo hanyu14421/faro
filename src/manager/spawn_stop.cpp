@@ -309,6 +309,14 @@ void Manager::handle_child(pid_t pid, int status)
         finalize_bgprocess(idx, status);
         return;
     }
+    if (u.restart_after_stop && stage == Stage::Main &&
+        u.svc.target == FARO_STARTED) {
+        /* A start request arrived while the old instance was STOPPING.
+         * Finish the planned stop (including ExecStopPost) and let
+         * release_stopped() create the replacement. */
+        stop_post(idx);
+        return;
+    }
     if (u.svc.target == FARO_STOPPED && stage != Stage::Post) {
         if (u.svc.state == FARO_STOPPED) {
             // Already finalised (e.g. a start timeout or spawn failure). Reaping

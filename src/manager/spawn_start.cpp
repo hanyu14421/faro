@@ -63,6 +63,15 @@ int Manager::start_unit(int idx)
         !(u.smooth_restarting && u.svc.state == FARO_STARTING)) {
         return 0;
     }
+    std::string cycle;
+
+    if (!hard_dependency_cycle(cycle)) {
+        note("ERR", cycle);
+        u.svc.state = FARO_STOPPED;
+        u.svc.target = FARO_STOPPED;
+        u.svc.failed = 1;
+        return -1;
+    }
     close_notify(idx);
         close_ready(idx);
     cancel_bg_poll(idx);

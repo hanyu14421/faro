@@ -115,7 +115,8 @@ public:
     int index_of_id(uint64_t id) const;
     const std::vector<Unit> &units() const { return units_; }
 
-    int start(const std::string &name, std::string &err);
+    int start(const std::string &name, std::string &err,
+              bool explicit_activation = true);
     int stop(const std::string &name, std::string &err);
     int restart_service(const std::string &name, std::string &err);
     int signal_unit(const std::string &name, int signo, std::string &err);
@@ -156,6 +157,7 @@ public:
     void socket_event(int idx, int listen_fd);
     void advance_sockets();
     void advance_timers();
+    bool hard_dependency_cycle(std::string &err) const;
     bool has_live_hard_dependent(int idx) const;
     void resume_deferred_stops();
     void socket_watch(int idx);

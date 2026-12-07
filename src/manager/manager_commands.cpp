@@ -82,7 +82,8 @@ void Manager::on_sigchld()
     faro_reap_children(detail::child_cb, this);
 }
 
-int Manager::start(const std::string &name, std::string &err)
+int Manager::start(const std::string &name, std::string &err,
+                   bool explicit_activation)
 {
     int idx = index_of(name);
 
@@ -100,11 +101,24 @@ int Manager::start(const std::string &name, std::string &err)
         err = "unit is pinned: " + name;
         return -1;
     }
+    if (u.svc.state == FARO_STOPPING) {
+        /* dinit keeps a pending STARTED target through STOPPING: finish the
+         * old instance, then start a fresh one.  A plain target assignment
+         * would be discarded when the old main process exits. */
+        if (explicit_activation) {
+            u.auto_pulled = false;
+        }
+        u.svc.target = FARO_STARTED;
+        u.restart_after_stop = true;
+        return 0;
+    }
     if (u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING) {
         /* An explicit start promotes a unit that was only pulled in as a
          * dependency.  Without this it would be released when its old
          * dependent stops, despite the operator asking for it directly. */
-        u.auto_pulled = false;
+        if (explicit_activation) {
+            u.auto_pulled = false;
+        }
         if (u.stop_deferred) {
             /* The process has not been signalled yet.  An explicit start can
              * still cancel the pending stop and keep the unit running. */
@@ -117,8 +131,14 @@ int Manager::start(const std::string &name, std::string &err)
          * stopping the service. */
         return 0;
     }
+    std::string cycle;
+
+    if (!hard_dependency_cycle(cycle)) {
+        err = cycle;
+        return -1;
+    }
     u.svc.target = FARO_STARTED;
-    u.auto_pulled = false;
+    u.auto_pulled = !explicit_activation;
     u.svc.failed = 0;
     u.restart_count = 0;
     u.start_times.clear();

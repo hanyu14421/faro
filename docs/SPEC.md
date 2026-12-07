@@ -77,6 +77,12 @@ timeout, so the final signal can still escalate a process that ignored the
 initial stop signal. A pending automatic restart also keeps its remaining
 delay across reload instead of being stranded without a timer.
 
+A `start` issued while the unit is `STOPPING` changes the target back to
+`STARTED` and records a replacement request. The old instance still finishes
+its stop path, including `ExecStopPost`; then a fresh instance is started.
+This is the dinit interpretation of a start that overtakes an in-flight stop,
+and it applies even when `restart = no`.
+
 The order is fixed: send the initial stop signal, wait until `stop-timeout`,
 then send the final signal, wait a short reaping grace, run `ExecStopPost`
 exactly once, and publish `STOPPED`. A one-shot `scripted` unit that has no
@@ -134,6 +140,13 @@ Three relationship kinds, all names normalised by dropping `.service`:
   the dependency does not stop it.
 - `after` / `before` — ordering only, never activation: a unit waits while an
   ordered dependency is still activating, but an inactive unit is not pulled in.
+
+A hard dependency graph (`depends-on` plus `depends-ms`) must be acyclic. A
+cycle is a load error, not a runtime deadlock: loading the unit set fails with
+the cycle path, and a dynamic cycle introduced after load also makes `start`
+fail before changing state. Ordering-only cycles (`after`/`before`) are not
+rejected by this rule.
+
 - `before` — the reverse ordering; it is resolved into `after` on the target at load time.
 
 Activation is explicit and cascading: starting a unit starts what it requires
@@ -163,9 +176,11 @@ to say "the user, not the graph, decides":
 - `pin UNIT` — stop it now and forbid automatic or explicit starts until unpinned.
   This is dinit's pin-stopped direction; pin-started is not implemented.
 - `unpin UNIT` — allow starts again.
-- `wake UNIT` — clear the "stopped because of failure" state and try again.
-  Like `start`, this is an explicit activation; it is not dinit's non-explicit
-  wake.
+- `wake UNIT` — clear the "stopped because of failure" state and try again
+  without taking explicit ownership. An already-running unit keeps any
+  explicit activation it had; a unit that wake actually starts is treated as a
+  dependency activation and can be released when its last dependent stops.
+  Use `start` when the caller wants the unit to stay up on its own.
 
 
 At startup the manager starts every unit linked from `<units>/boot.d`

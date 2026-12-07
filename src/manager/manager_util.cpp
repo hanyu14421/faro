@@ -131,7 +131,10 @@ bool deliberate_signal(int status)
     }
     int sig = WTERMSIG(status);
 
-    return sig == SIGTERM || sig == SIGKILL || sig == SIGINT || sig == SIGHUP ||
+    /* SIGKILL is deliberately absent: the OOM killer and the operator both
+     * use it, so it cannot prove that Faro initiated the stop.  A requested
+     * stop is already distinguished by the unit's STOPPING/target state. */
+    return sig == SIGTERM || sig == SIGINT || sig == SIGHUP ||
            sig == SIGUSR1 || sig == SIGUSR2;
 }
 

@@ -356,8 +356,13 @@ int faro_loop_run_once(struct faro_loop *l, int max_events)
     }
     want = (max_events > 0 && max_events < 64) ? max_events : 64;
     timeout_ms = next_timeout_ms(l, faro_now_ns());
-    if (timeout_ms < 0 && l->work_count > 0) {
-        timeout_ms = 0;
+    if (l->work_count > 0 && timeout_ms == 0) {
+        /* Deferred work can enqueue more deferred work indefinitely.  Yield
+         * one millisecond between batches so a self-feeding callback cannot
+         * saturate PID 1's CPU. */
+        timeout_ms = 1;
+    } else if (timeout_ms < 0 && l->work_count > 0) {
+        timeout_ms = 1;
     }
 
     n = epoll_wait(l->epfd, evs, want, timeout_ms);

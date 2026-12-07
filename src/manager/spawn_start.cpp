@@ -228,7 +228,14 @@ bool Manager::restart_allowed(int idx)
         return u.restart_count < burst;
     }
 
-    uint64_t window = static_cast<uint64_t>(u.file.spec.start_limit_interval_sec * 1e9);
+    /* Values near 2^64 nanoseconds are centuries long in practice; clamp
+     * instead of invoking undefined behaviour in the double-to-integer cast.
+     * The comparison also catches NaN and infinity. */
+    constexpr double k_max_window_sec = 1.8e10;
+    double interval = u.file.spec.start_limit_interval_sec;
+    uint64_t window = !(interval < k_max_window_sec)
+                          ? UINT64_MAX
+                          : static_cast<uint64_t>(interval * 1e9);
     uint64_t now = faro_now_ns();
     size_t keep = 0;
 

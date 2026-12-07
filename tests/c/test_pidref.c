@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -86,6 +87,27 @@ static int test_starttime_fallback(void)
     return 0;
 }
 
+/* A zombie still has a /proc entry; pidfd readiness must mark it dead so an
+ * adopted process that nobody reaps is not signalled forever. */
+static int test_zombie_is_not_alive(void)
+{
+    pid_t pid = fork();
+
+    CHECK(pid > 0);
+    if (pid == 0) {
+        _exit(0);
+    }
+    siginfo_t info;
+    memset(&info, 0, sizeof(info));
+    CHECK(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0);
+    CHECK(info.si_pid == pid);
+
+    struct faro_pidref ref;
+    CHECK(faro_pidref_open(&ref, pid) != 0);
+    reap(pid);
+    return 0;
+}
+
 /* Missing /proc entries and invalid pids must fail closed. */
 static int test_unreadable(void)
 {
@@ -105,7 +127,7 @@ static int test_unreadable(void)
 int main(void)
 {
     if (test_live_and_exited() != 0 || test_starttime_fallback() != 0 ||
-        test_unreadable() != 0) {
+        test_zombie_is_not_alive() != 0 || test_unreadable() != 0) {
         return 1;
     }
     return 0;

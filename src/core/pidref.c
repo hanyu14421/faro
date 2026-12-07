@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,9 +37,9 @@ int faro_read_pid_start_ticks(pid_t pid, uint64_t *out)
     }
     bool ok = fgets(buf, sizeof(buf), f) != NULL;
 
-    if (fclose(f) != 0) {
-        ok = false;
-    }
+    /* A read-only stream has no buffered data to flush; a close error here
+     * must not invalidate bytes that were already read successfully. */
+    (void)fclose(f);
     if (!ok) {
         return -EIO;
     }
@@ -121,6 +122,18 @@ int faro_pidref_current(const struct faro_pidref *ref)
         return -EINVAL;
     }
     if (ref->fd >= 0) {
+        /* A pidfd becomes readable when the process exits, including when it
+         * is a zombie whose /proc entry still exists.  signal 0 alone would
+         * keep reporting an unreaped adopted process as alive. */
+        struct pollfd pfd = {ref->fd, POLLIN, 0};
+        int pr = poll(&pfd, 1, 0);
+
+        if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+            return -ESRCH;
+        }
+        if (pr < 0 && errno != EINTR) {
+            return -errno;
+        }
         if (syscall(SYS_pidfd_send_signal, ref->fd, 0, NULL, 0) < 0) {
             return errno == ESRCH ? -ESRCH : -errno;
         }

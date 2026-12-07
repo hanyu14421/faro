@@ -37,6 +37,10 @@ operation id, no cancel API (M0: `cancel` is intentionally absent).
 | `triggered` | target that stays `STARTING` until `faro-ctl trigger UNIT` is issued |
 | `internal` | a target: no process, no `command` |
 
+An unexpected `SIGKILL` (including the OOM killer) counts as a failure; a
+requested stop is recognised by the unit's `STOPPING`/target state, not by the
+signal number alone.
+
 A `triggered` target is one-shot per activation: `trigger` moves it to
 `STARTED`; `untrigger`, an explicit stop, `release`, or a dependency cascade
 back to `STOPPED` clears the latch. A later `start` therefore returns to

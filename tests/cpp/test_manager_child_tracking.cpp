@@ -17,6 +17,7 @@
 #include "faro/loop.h"
 #include "manager/control.hpp"
 #include "manager/manager.hpp"
+#include "manager/manager_internal.hpp"
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
@@ -1502,6 +1503,16 @@ int test_bgprocess_manual_stop_is_not_a_failure()
     return 0;
 }
 
+int test_sigkill_is_failure()
+{
+    faro::ServiceSpec spec;
+
+    spec.failure_conditions = faro::FailureConditions::ProcessFails;
+    CHECK(faro::detail::exit_is_failure(spec, W_EXITCODE(0, SIGKILL)));
+    CHECK(!faro::detail::exit_is_failure(spec, W_EXITCODE(0, SIGTERM)));
+    return 0;
+}
+
 }  // namespace
 
 int main()
@@ -1528,7 +1539,8 @@ int main()
         test_bgprocess_stop_ignores_stale_pid_file() != 0 ||
         test_manual_start_cancels_pending_automatic_restart() != 0 ||
         test_unload_reindexes_live_child() != 0 ||
-        test_bgprocess_manual_stop_is_not_a_failure() != 0) {
+        test_bgprocess_manual_stop_is_not_a_failure() != 0 ||
+        test_sigkill_is_failure() != 0) {
         return 1;
     }
     std::puts("manager child tracking tests: PASS");

@@ -521,12 +521,17 @@ int Manager::add_dep(int idx, const std::string &kind, const std::string &dep, s
 
     std::vector<int> *list = nullptr;
     bool hard = false;
+    bool milestone = false;
 
-    if (kind == "requires" || kind == "require") {
+    if (kind == "requires" || kind == "require" || kind == "need" ||
+        kind == "regular") {
         list = &u.reqs;
         hard = true;
-    } else if (kind == "wants" || kind == "want") {
+    } else if (kind == "wants" || kind == "want" || kind == "waits-for") {
         list = &u.wants;
+    } else if (kind == "milestone" || kind == "depends-ms") {
+        list = &u.milestones;
+        milestone = true;
     } else if (kind == "after") {
         list = &u.after;
     } else {
@@ -542,19 +547,19 @@ int Manager::add_dep(int idx, const std::string &kind, const std::string &dep, s
     if (hard) {
         Unit &d = units_[static_cast<size_t>(dep_idx)];
 
-        /* dinit only requires state consistency when the dependent is already
-         * starting/started: a running service cannot gain a hard dependency
-         * that is not running.  A stopped dependent will pull it in on its
+        /* dinit only requires state consistency for a regular need
+         * dependency: when the dependent is not stopped, the dependency must
+         * already be started.  A stopped dependent will pull it in on its
          * next start. */
-        if (u.svc.state == FARO_STARTING || u.svc.state == FARO_STARTED) {
-            if (d.svc.state != FARO_STARTED && !d.completed_one_shot) {
-                if (added) {
-                    list->pop_back();
-                }
-                err = "dependency is not started: " + d.key;
-                return -1;
+        if (u.svc.state != FARO_STOPPED && d.svc.state != FARO_STARTED) {
+            if (added) {
+                list->pop_back();
             }
+            err = "dependency is not started: " + d.key;
+            return -1;
         }
+    }
+    if (hard || milestone) {
         std::string cycle;
 
         if (!hard_dependency_cycle(cycle)) {
@@ -580,12 +585,17 @@ int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, st
 
     std::vector<int> *list = nullptr;
     bool hard = false;
+    bool milestone = false;
 
-    if (kind == "requires" || kind == "require") {
+    if (kind == "requires" || kind == "require" || kind == "need" ||
+        kind == "regular") {
         list = &u.reqs;
         hard = true;
-    } else if (kind == "wants" || kind == "want") {
+    } else if (kind == "wants" || kind == "want" || kind == "waits-for") {
         list = &u.wants;
+    } else if (kind == "milestone" || kind == "depends-ms") {
+        list = &u.milestones;
+        milestone = true;
     } else if (kind == "after") {
         list = &u.after;
     } else {
@@ -597,7 +607,7 @@ int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, st
 
     /* Removing the last activation edge releases a dependency-only unit, as a
      * normal stop of the dependent would.  Ordered-only edges do not activate. */
-    if ((hard || list == &u.wants) && d.auto_pulled &&
+    if ((hard || milestone || list == &u.wants) && d.auto_pulled &&
         d.svc.state != FARO_STOPPED) {
         std::string release_err;
 

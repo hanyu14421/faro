@@ -2306,7 +2306,8 @@ int test_runtime_dep_edit_aligns_with_dinit_states()
                           "command = /bin/sleep 30\n"));
     CHECK(tree.write_unit("c.service",
                           "type = process\n"
-                          "command = /bin/sleep 30\n"));
+                          "command = /bin/sleep 30\n"
+                          "depends-on = a.service\n"));
     CHECK(tree.write_unit("d.service",
                           "type = process\n"
                           "command = /bin/sleep 30\n"));
@@ -2340,12 +2341,22 @@ int test_runtime_dep_edit_aligns_with_dinit_states()
     CHECK(err.find("not started") != std::string::npos);
     CHECK(manager.units()[static_cast<size_t>(a)].svc.state == FARO_STARTED);
 
+    /* dinit cycle-checks every dependency type, including a milestone that
+     * would close a loop through c's hard edge back to a. */
+    CHECK(manager.add_dep(a, "milestone", "c.service", err) != 0);
+    CHECK(err.find("hard dependency cycle") != std::string::npos);
+
+    /* waits-for is dinit's name for a soft edge and needs no state match. */
+    CHECK(manager.add_dep(a, "waits-for", "c.service", err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(c)].svc.state == FARO_STOPPED);
+    CHECK(manager.rm_dep(a, "waits-for", "c.service", err) == 0);
+
     /* It can gain one that is already started, matching dinit's state rule. */
     CHECK(manager.start("d.service", err) == 0);
     manager.advance();
     pid_t dpid = manager.units()[static_cast<size_t>(d)].main_pid;
     CHECK(dpid > 0);
-    CHECK(manager.add_dep(a, "requires", "d.service", err) == 0);
+    CHECK(manager.add_dep(a, "need", "d.service", err) == 0);
     CHECK(manager.units()[static_cast<size_t>(a)].svc.state == FARO_STARTED);
 
     CHECK(manager.stop("a.service", err) == 0);

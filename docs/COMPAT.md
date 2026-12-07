@@ -47,9 +47,10 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
   `before`,
   `waits-for.d`, `depends-on.d`, `depends-ms.d`, `faro-requires-mounts-for`;
   `add-dep` / `rm-dep` at runtime (running dependents allowed; a running
-  dependent can only gain a hard dependency that is already started; hard
-  additions are cycle-checked and the last activation edge releases a
-  dependency-only service).
+  dependent can only gain a hard dependency that is already started; hard and
+  milestone additions are cycle-checked and the last activation edge releases
+  a dependency-only service; `need`/`regular`, `waits-for`, and
+  `milestone` aliases are accepted).
 - dinit filenames: extensionless service files are loaded as services;
   `type = internal` makes a target. `.service`/`.target` suffixes remain valid.
 - Commands: `faro-exec-start-pre`, `faro-exec-start-post`, `faro-exec-reload`,

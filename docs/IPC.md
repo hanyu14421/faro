@@ -85,7 +85,7 @@ and control commands all appear without scattered emit calls.
 | `signal` | mutate | `signal` is a number or a name (`TERM`, `SIGKILL`, …) |
 | `setenv`, `unsetenv` | mutate | manager environment for future starts |
 | `shutdown` | mutate | stops everything, manager exits when idle; optional `action` is `poweroff` (default), `halt` or `reboot` |
-| `add-dep`, `rm-dep` | mutate | in-memory graph edit; `kind` is `requires`/`wants`/`after`, `dep` is a unit name |
+| `add-dep`, `rm-dep` | mutate | in-memory graph edit; `kind` is `requires`/`wants`/`milestone`/`after` (or the dinitctl aliases `need`/`regular`, `waits-for`, `depends-ms`), `dep` is a unit name |
 | `enable`, `disable` | mutate | `boot.d` links; `enable` also starts the unit |
 | `mask`, `unmask`, `unload` | mutate | `mask.d` link to `/dev/null`; `unload` drops a stopped unit |
 | `is-enabled` | read | `value`: `yes`, `no` or `masked` |

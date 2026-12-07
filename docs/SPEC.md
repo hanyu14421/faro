@@ -176,14 +176,18 @@ rejected by this rule.
 - `before` — the reverse ordering; it is resolved into `after` on the target at load time.
 
 Runtime `add-dep` / `rm-dep` edits follow dinit's state rules: they are
-accepted while the dependent is running.  Adding a hard edge to a
-`STARTING`/`STARTED` dependent requires the target to already be `STARTED`;
-adding an edge to a `STOPPED` dependent has no state requirement because the
-target will be pulled in on the next start.  Adding a hard edge validates the
-whole hard graph and rolls the edge back if it would create a cycle.  Removing
-the last `requires` / `wants` edge releases a dependency-only activation, so
-the dependency stops if nothing else needs it, even while the dependent
-continues running.
+accepted while the dependent is running.  Adding a hard edge to a dependent
+that is not `STOPPED` requires the target to already be `STARTED`; adding an
+edge to a `STOPPED` dependent has no state requirement because the target will
+be pulled in on the next start.  Adding a hard edge validates the whole hard
+graph and rolls the edge back if it would create a cycle.  Removing the last
+`requires` / `wants` / milestone edge releases a dependency-only activation,
+so the dependency stops if nothing else needs it, even while the dependent
+continues running.  Dependency kinds accept Faro names (`requires`, `wants`,
+`after`) plus the `dinitctl` aliases `need`/`regular`, `waits-for`, and
+`milestone`/`depends-ms`.  Milestone additions are cycle-checked like hard
+edges but, matching dinit, have no state requirement, because the gate only
+matters on the next start.
 
 Activation is explicit and cascading: starting a unit starts what it requires
 and wants, in dependency order. An explicit `start` of an already-running

@@ -136,6 +136,83 @@ Control::ControlOutcome Control::do_signal_unit(int idx, int signo)
     return out;
 }
 
+Control::ControlOutcome Control::do_wake_unit(int idx)
+{
+    return do_start_unit(idx, false, false);
+}
+
+Control::ControlOutcome Control::do_release_unit(int idx, bool unpin)
+{
+    ControlOutcome out;
+
+    if (idx < 0 || idx >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    const std::string name = mgr_.units()[static_cast<size_t>(idx)].key;
+
+    mgr_.reset_operation_error();
+    if (unpin) {
+        mgr_.set_pinned(idx, false);
+    }
+    out.rc = mgr_.release_unit(name, out.message);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_install_dep(int from, const std::string &kind,
+                                                const std::string &dep, bool activate)
+{
+    ControlOutcome out;
+
+    if (from < 0 || from >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    mgr_.reset_operation_error();
+    out.rc = mgr_.add_dep(from, kind, dep, out.message);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+        return out;
+    }
+    if (activate) {
+        const Unit &u = mgr_.units()[static_cast<size_t>(from)];
+
+        if (u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING) {
+            /* Dependency installation is acknowledged immediately; the
+             * dependent's activation is asynchronous. */
+            std::string ignored;
+            (void)mgr_.start(dep, ignored, false);
+        }
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_remove_dep(int from, const std::string &kind,
+                                               const std::string &dep)
+{
+    ControlOutcome out;
+
+    if (from < 0 || from >= static_cast<int>(mgr_.units().size())) {
+        out.rc = -1;
+        out.error = OperationError::NotFound;
+        out.message = "unit not found";
+        return out;
+    }
+    mgr_.reset_operation_error();
+    out.rc = mgr_.rm_dep(from, kind, dep, out.message);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
 bool Control::allowed_mutation(int fd) const
 {
     struct ucred cred;
@@ -559,8 +636,10 @@ void Control::handle_line(int fd, const std::string &line)
         return;
     }
     if (cmd == "release") {
-        if (mgr_.release_unit(name, err) != 0) {
-            reply_operation_error(fd, req, cmd, err);
+        ControlOutcome out = do_release_unit(idx, false);
+
+        if (out.rc != 0) {
+            reply_operation_error(fd, req, cmd, out.message, out.error);
         } else {
             reply_ok(fd, req);
         }
@@ -598,10 +677,12 @@ void Control::handle_line(int fd, const std::string &line)
             return;
         }
         dep = strip_unit_suffix(dep);
-        rc = (cmd == "add-dep") ? mgr_.add_dep(idx, kind, dep, err)
-                                : mgr_.rm_dep(idx, kind, dep, err);
+        ControlOutcome out = (cmd == "add-dep")
+                                 ? do_install_dep(idx, kind, dep, false)
+                                 : do_remove_dep(idx, kind, dep);
+        rc = out.rc;
         if (rc != 0) {
-            reply_operation_error(fd, req, cmd, err);
+            reply_operation_error(fd, req, cmd, out.message, out.error);
         } else {
             reply_ok(fd, req);
         }

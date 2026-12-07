@@ -83,6 +83,12 @@ private:
     ControlOutcome do_stop_unit(int idx, bool force, bool pin);
     ControlOutcome do_restart_unit(int idx, bool force);
     ControlOutcome do_signal_unit(int idx, int signo);
+    ControlOutcome do_wake_unit(int idx);
+    ControlOutcome do_release_unit(int idx, bool unpin);
+    ControlOutcome do_install_dep(int from, const std::string &kind,
+                                  const std::string &dep, bool activate);
+    ControlOutcome do_remove_dep(int from, const std::string &kind,
+                                 const std::string &dep);
 
     /* dinit control protocol (binary frames). */
     enum class BinaryRead { NeedMore, Bad, Complete };

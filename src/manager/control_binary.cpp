@@ -726,7 +726,6 @@ void Control::binary_start_stop(int fd, uint8_t cmd, uint8_t flags, uint32_t han
     bool do_restart = (flags & 4) != 0;
     bool preack = (flags & 128) != 0;
     const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
-    std::string name = u.key;
 
     if (preack) {
         reply_raw(fd, std::string(1, static_cast<char>(kPreAck)));
@@ -737,7 +736,6 @@ void Control::binary_start_stop(int fd, uint8_t cmd, uint8_t flags, uint32_t han
         return;
     }
 
-    std::string err;
     int rc = 0;
     uint8_t result = kAck;
 
@@ -816,19 +814,20 @@ void Control::binary_start_stop(int fd, uint8_t cmd, uint8_t flags, uint32_t han
             }
         }
     } else if (cmd == 5) {  // WAKESERVICE
-        rc = mgr_.start(name, err, false);
-        if (rc != 0) {
+        ControlOutcome out = do_wake_unit(idx);
+
+        if (out.rc != 0) {
             result = kNak;
+            rc = out.rc;
         } else if (mgr_.units()[static_cast<size_t>(idx)].svc.state == FARO_STARTED) {
             result = kAlreadySs;
         }
     } else if (cmd == 6) {  // RELEASESERVICE
-        if (do_pin) {
-            mgr_.set_pinned(idx, false);
-        }
-        rc = mgr_.release_unit(name, err);
-        if (rc != 0) {
-            result = reply_for_error(mgr_.last_operation_error());
+        ControlOutcome out = do_release_unit(idx, do_pin);
+
+        if (out.rc != 0) {
+            result = reply_for_error(out.error);
+            rc = out.rc;
         } else if (mgr_.units()[static_cast<size_t>(idx)].svc.state == FARO_STOPPED) {
             result = kAlreadySs;
         }
@@ -927,18 +926,12 @@ void Control::binary_add_rm_dep(int fd, uint8_t cmd, uint8_t type,
     }
 
     if (cmd == 12 || cmd == 30) {
-        rc = mgr_.rm_dep(from, kind, to_name, err);
+        ControlOutcome out = do_remove_dep(from, kind, to_name);
+        rc = out.rc;
     } else {
-        rc = mgr_.add_dep(from, kind, to_name, err);
-    }
-    if (rc == 0 && enable && cmd != 12 && cmd != 30) {
-        if (mgr_.units()[static_cast<size_t>(from)].svc.state == FARO_STARTED ||
-            mgr_.units()[static_cast<size_t>(from)].svc.state == FARO_STARTING) {
-            /* dinit acknowledges the dependency as soon as it is installed;
-             * the dependent's activation is asynchronous. */
-            std::string start_err;
-            (void)mgr_.start(to_name, start_err, false);
-        }
+        ControlOutcome out = do_install_dep(from, kind, to_name,
+                                            enable && cmd != 12 && cmd != 30);
+        rc = out.rc;
     }
     if (cmd == 29 || cmd == 30) {
         if (cmd == 29 && rc != 0) {

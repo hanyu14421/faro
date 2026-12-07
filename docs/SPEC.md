@@ -191,7 +191,10 @@ from the leaves when `app` stops.
 
 A failed hard dependency stops and fails its active dependents recursively.
 Each dependent then applies its own `restart` policy, bounded by its
-`restart-limit-count` / `restart-limit-interval` window, so a permanently
+`restart-limit-count` / `restart-limit-interval` window. A dependent that
+never spawned because a hard dependency failed still consumes one start-limit
+slot, so dependency failures cannot retry forever with an empty start history.
+A permanently
 failed dependency cannot retry forever.  This matches dinit 0.23 rather than
 silently suppressing the dependent's policy. A forced operator stop also stops hard dependents recursively; the
 dependency waits until those dependents have actually reached `STOPPED`

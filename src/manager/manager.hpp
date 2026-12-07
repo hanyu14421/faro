@@ -75,6 +75,7 @@ struct Unit {
     void *notify_tag = nullptr;
     int restart_count = 0;
     std::vector<uint64_t> start_times;
+    bool start_attempt_recorded = false;  // current start attempt is in start_times
     bool restart_after_stop = false;
     bool restart_waiting_prepared = false;  // target stopped; waiting for prepared-by units
     std::vector<int> restart_prepared_pending;  // prepared units still stopping

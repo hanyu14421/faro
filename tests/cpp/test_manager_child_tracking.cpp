@@ -2761,6 +2761,145 @@ int test_prepared_by_waits_for_target_and_hard_dependents()
     return 0;
 }
 
+int test_shared_dependency_keeps_running_when_one_edge_is_removed()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("app1.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("app2.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app1.service", err) == 0);
+    CHECK(manager.start("app2.service", err) == 0);
+    manager.advance();
+    int app1 = manager.index_of("app1.service");
+    int app2 = manager.index_of("app2.service");
+    int db = manager.index_of("db.service");
+    CHECK(app1 >= 0 && app2 >= 0 && db >= 0);
+    pid_t app1_pid = manager.units()[static_cast<size_t>(app1)].main_pid;
+    pid_t app2_pid = manager.units()[static_cast<size_t>(app2)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(app1_pid > 0 && app2_pid > 0 && db_pid > 0);
+
+    /* app1 goes away, but app2 still consumes db.  Removing app1's edge must
+     * not release the shared dependency. */
+    CHECK(manager.stop("app1.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(app1_pid, &status, 0) == app1_pid);
+    manager.handle_child(app1_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(db)].main_pid == db_pid);
+
+    CHECK(manager.rm_dep(app1, "requires", "db.service", err) == 0);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(db)].main_pid == db_pid);
+
+    /* The last consumer stopping releases db through the normal path. */
+    CHECK(manager.stop("app2.service", err) == 0);
+    CHECK(waitpid(app2_pid, &status, 0) == app2_pid);
+    manager.handle_child(app2_pid, status);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPED);
+    return 0;
+}
+
+int test_permanent_dependency_failure_stops_all_dependents_without_retries()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("db.service",
+                          "type = scripted\n"
+                          "command = /bin/false\n"
+                          "restart = always\n"
+                          "restart-limit-count = 1\n"
+                          "restart-limit-interval = 3600\n"));
+    CHECK(tree.write_unit("app1.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"
+                          "restart = always\n"
+                          "restart-limit-count = 1\n"
+                          "restart-limit-interval = 3600\n"));
+    CHECK(tree.write_unit("app2.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"
+                          "restart = always\n"
+                          "restart-limit-count = 1\n"
+                          "restart-limit-interval = 3600\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    (void)manager.start("app1.service", err);
+    (void)manager.start("app2.service", err);
+    manager.advance();
+    int app1 = manager.index_of("app1.service");
+    int app2 = manager.index_of("app2.service");
+    int db = manager.index_of("db.service");
+    CHECK(app1 >= 0 && app2 >= 0 && db >= 0);
+
+    int status = 0;
+    for (int round = 0; round < 200; round++) {
+        bool any_child = false;
+
+        for (const auto &unit : manager.units()) {
+            if (unit.main_pid <= 0) {
+                continue;
+            }
+            pid_t reaped = waitpid(unit.main_pid, &status, WNOHANG);
+            if (reaped > 0) {
+                manager.handle_child(reaped, status);
+                any_child = true;
+            }
+        }
+        manager.advance();
+        bool settled = true;
+        for (int i : {app1, app2, db}) {
+            if (manager.units()[static_cast<size_t>(i)].svc.state != FARO_STOPPED ||
+                manager.units()[static_cast<size_t>(i)].restart_pending ||
+                manager.units()[static_cast<size_t>(i)].restart_timer >= 0) {
+                settled = false;
+            }
+        }
+        if (settled) {
+            break;
+        }
+        usleep(1000 * static_cast<useconds_t>(any_child ? 1 : 2));
+    }
+
+    for (int i : {app1, app2, db}) {
+        const faro::Unit &u = manager.units()[static_cast<size_t>(i)];
+        CHECK(u.svc.state == FARO_STOPPED);
+        CHECK(u.svc.target == FARO_STOPPED);
+        CHECK(u.svc.failed == 1);
+        CHECK(u.restart_count == 0);
+        CHECK(!u.restart_pending);
+        CHECK(u.restart_timer < 0);
+        CHECK(u.main_pid == 0);
+    }
+    return 0;
+}
+
 int test_persistent_timer_consumes_missed_event_when_target_active()
 {
     TempTree tree;
@@ -2846,6 +2985,8 @@ int main()
         test_restart_requires_started_state() != 0 ||
         test_start_cancels_deferred_restart_intent() != 0 ||
         test_prepared_by_waits_for_target_and_hard_dependents() != 0 ||
+        test_shared_dependency_keeps_running_when_one_edge_is_removed() != 0 ||
+        test_permanent_dependency_failure_stops_all_dependents_without_retries() != 0 ||
         test_pin_started_keeps_service_running() != 0 ||
         test_unpin_releases_non_explicit_started_unit() != 0 ||
         test_start_cancels_deferred_dependency_stop() != 0 ||

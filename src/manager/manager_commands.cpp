@@ -151,6 +151,7 @@ int Manager::start(const std::string &name, std::string &err,
     u.svc.failed = 0;
     u.restart_count = 0;
     u.start_times.clear();
+    u.start_attempt_recorded = false;
     advance();
     if (u.svc.failed != 0) {
         err = "unit did not start: " + name;

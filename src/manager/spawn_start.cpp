@@ -77,6 +77,7 @@ int Manager::start_unit(int idx)
     cancel_bg_poll(idx);
     u.smooth_restarting = false;
     u.start_times.push_back(faro_now_ns());
+    u.start_attempt_recorded = true;
     u.svc.state = FARO_STARTING;
     u.svc.target = FARO_STARTED;
     u.svc.generation++;
@@ -276,6 +277,14 @@ void Manager::fail_start(int idx, const std::string &why, bool allow_restart)
                   u.file.spec.restart == RestartPolicy::OnAbnormal);
     bool running = u.main_pid > 0 || u.svc.pid > 0 || u.aux_pid > 0;
 
+    if (!u.start_attempt_recorded && u.svc.target == FARO_STARTED) {
+        /* A unit can fail before spawning because a dependency failed.  That
+         * attempt never reached start_unit's accounting, but it still counts
+         * against restart-limit-count; otherwise dependency failures retry
+         * forever while start_times stays empty. */
+        u.start_times.push_back(faro_now_ns());
+        u.start_attempt_recorded = true;
+    }
     u.svc.failed = 1;
     u.svc.last_status = 1;
     u.failure_propagated = false;

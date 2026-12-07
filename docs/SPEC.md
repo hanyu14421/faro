@@ -1025,8 +1025,12 @@ both `SERVICEEVENT5` and legacy `SERVICEEVENT`; restart synthesizes the
 `STOPPED` transition when a synchronous restart would otherwise skip it.
 Binary `SIGNAL` uses the same manager path as JSON `signal`, including the
 unit's process-group policy and pid-reuse checks; 0 and values above 64 are
-`SIGNAL_BADSIG` before any `kill(2)`. `ADD_DEP` maps dinit types 0/1/2/3 to
-`requires`/`wants`/`waits-for`/`milestone`.
+`SIGNAL_BADSIG` before any `kill(2)`. `ADD_DEP` accepts dinit's three packet
+types: 0 `requires`, 2 `waits-for`, 3 `milestone`; type 1 is `BADREQ`.
+`ENABLESERVICE` keeps the packet's dependency type (it does not rewrite a
+REGULAR dependency into `wants`) and acknowledges once the dependency is
+installed, leaving the dependent's activation asynchronous. The v7 status
+reply reports whether that dependency already existed.
 `SHUTDOWN` uses dinit's `shutdown_type_t` values: 2 halt, 3 poweroff, 4 reboot.
 REMAIN, SOFTREBOOT and KEXEC are refused with `NAK` without stopping services.
 

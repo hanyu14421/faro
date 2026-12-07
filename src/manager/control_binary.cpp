@@ -905,15 +905,14 @@ void Control::binary_add_rm_dep(int fd, uint8_t cmd, uint8_t type,
         drop_fd(fd);
         return;
     }
+    /* dinit accepts only REGULAR (0), WAITS_FOR (2) and MILESTONE (3) for
+     * this packet.  Do not invent a soft type 1 or re-map REGULAR on enable:
+     * the dependency type is part of the observable behaviour. */
     std::string kind;
-    bool enable = cmd == 14 || cmd == 29;
 
     switch (type) {
     case 0:
-        kind = enable ? "wants" : "requires";
-        break;
-    case 1:
-        kind = "wants";
+        kind = "requires";
         break;
     case 2:
         kind = "waits-for";
@@ -926,12 +925,25 @@ void Control::binary_add_rm_dep(int fd, uint8_t cmd, uint8_t type,
         drop_fd(fd);
         return;
     }
+    bool enable = cmd == 14 || cmd == 29;
     const Unit &from_u = mgr_.units()[static_cast<size_t>(from)];
     const Unit &to_u = mgr_.units()[static_cast<size_t>(to)];
     std::string from_name = from_u.key;
     std::string to_name = to_u.key;
     std::string err;
     int rc;
+    bool dep_existed = false;
+
+    if (kind == "requires") {
+        dep_existed = std::find(from_u.reqs.begin(), from_u.reqs.end(),
+                                to) != from_u.reqs.end();
+    } else if (kind == "milestone") {
+        dep_existed = std::find(from_u.milestones.begin(), from_u.milestones.end(),
+                                to) != from_u.milestones.end();
+    } else {
+        dep_existed = std::find(from_u.wants.begin(), from_u.wants.end(),
+                                to) != from_u.wants.end();
+    }
 
     if (cmd == 12 || cmd == 30) {
         rc = mgr_.rm_dep(from, kind, to_name, err);
@@ -941,17 +953,25 @@ void Control::binary_add_rm_dep(int fd, uint8_t cmd, uint8_t type,
     if (rc == 0 && enable && cmd != 12 && cmd != 30) {
         if (mgr_.units()[static_cast<size_t>(from)].svc.state == FARO_STARTED ||
             mgr_.units()[static_cast<size_t>(from)].svc.state == FARO_STARTING) {
-            rc = mgr_.start(to_name, err, false);
+            /* dinit acknowledges the dependency as soon as it is installed;
+             * the dependent's activation is asynchronous. */
+            std::string start_err;
+            (void)mgr_.start(to_name, start_err, false);
         }
     }
     if (cmd == 29 || cmd == 30) {
-        /* Protocol v7 status response: type byte, dep-exists flag, then status6. */
+        if (cmd == 29 && rc != 0) {
+            reply_raw(fd, std::string(1, static_cast<char>(kNak)));
+            return;
+        }
+        /* Protocol v7 status response: type byte, dep-exists/did-remove flag,
+         * then status6. */
         std::string out;
 
         out.push_back(static_cast<char>(kServiceStatus));
-        out.push_back(static_cast<char>(rc == 0 ? 1 : 0));
-        out += status_buffer(mgr_.units()[static_cast<size_t>(to)],
-                             cmd == 30 ? 6 : 6);
+        out.push_back(static_cast<char>(cmd == 29 ? (dep_existed ? 1 : 0)
+                                                 : (rc == 0 ? 1 : 0)));
+        out += status_buffer(mgr_.units()[static_cast<size_t>(to)], 6);
         reply_raw(fd, out);
         return;
     }

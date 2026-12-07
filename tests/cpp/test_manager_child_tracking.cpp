@@ -4817,6 +4817,10 @@ int test_dinit_binary_control_protocol()
                           "type = process\n"
                           "command = /bin/sleep 30\n"
                           "restart = no\n"));
+    CHECK(tree.write_unit("top.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "restart = no\n"));
 
     faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
     std::string err;
@@ -4901,6 +4905,53 @@ int test_dinit_binary_control_protocol()
     reply = control_read_exact(client, 1);
     CHECK(reply.size() == 1);
     CHECK(static_cast<unsigned char>(reply[0]) == 75);
+
+    /* No second CLI/back-end: exercise the same dependency packet dinitctl
+     * uses.  REGULAR (0) must stay REGULAR on ENABLESERVICE, and the v7 reply
+     * reports whether the dependency already existed. */
+    CHECK(control_write_bytes(client, dinit_name_packet(2, "top.service")));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_exact(client, 7);
+    CHECK(reply.size() == 7);
+    CHECK(static_cast<unsigned char>(reply[0]) == 59);
+    uint32_t top_handle = 0;
+    std::memcpy(&top_handle, reply.data() + 2, sizeof(top_handle));
+
+    auto dep_packet = [](unsigned char cmd, unsigned char dep_type,
+                         uint32_t from, uint32_t to) {
+        std::string packet(1, static_cast<char>(cmd));
+        packet.push_back(static_cast<char>(dep_type));
+        packet.append(reinterpret_cast<const char *>(&from), sizeof(from));
+        packet.append(reinterpret_cast<const char *>(&to), sizeof(to));
+        return packet;
+    };
+    CHECK(control_write_bytes(client,
+                              dep_packet(14, 0, top_handle, handle)));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    type = control_read_reply(client, events);
+    CHECK(type == 50);
+    CHECK(manager.index_of("top.service") >= 0 &&
+          static_cast<size_t>(manager.index_of("top.service")) < manager.units().size());
+
+    /* ENABLE_SERVICE_V7: 32-byte SERVICESTATUS, flag says the dep already
+     * existed (1); the status body describes `sleeper`, still STARTED. */
+    CHECK(control_write_bytes(client,
+                              dep_packet(29, 0, top_handle, handle)));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_exact(client, 32);
+    CHECK(reply.size() == 32);
+    CHECK(static_cast<unsigned char>(reply[0]) == 70);
+    CHECK(reply[1] == 1);
+    CHECK(static_cast<unsigned char>(reply[2]) == FARO_STARTED);
+
+    /* REM_DEP_V7: flag is did-remove. */
+    CHECK(control_write_bytes(client,
+                              dep_packet(30, 0, top_handle, handle)));
+    CHECK(run_loop_for(&loop.loop, 200ull * 1000000ull));
+    reply = control_read_exact(client, 32);
+    CHECK(reply.size() == 32);
+    CHECK(static_cast<unsigned char>(reply[0]) == 70);
+    CHECK(reply[1] == 1);
 
     /* STOPSERVICE with the gentle flag. */
     CHECK(control_write_bytes(client, dinit_handle_packet(4, 2, handle)));
@@ -5010,6 +5061,31 @@ int test_random_dependency_graph_stays_consistent()
         return true;
     };
 
+    auto graph_signature = [&]() {
+        std::string sig;
+
+        for (const auto &u : manager.units()) {
+            sig += u.key + "|r";
+            for (int dep : u.reqs) {
+                sig += std::to_string(dep) + ",";
+            }
+            sig += "|w";
+            for (int dep : u.wants) {
+                sig += std::to_string(dep) + ",";
+            }
+            sig += "|m";
+            for (int dep : u.milestones) {
+                sig += std::to_string(dep) + ",";
+            }
+            sig += "|a";
+            for (int dep : u.after) {
+                sig += std::to_string(dep) + ",";
+            }
+            sig += ";";
+        }
+        return sig;
+    };
+
     CHECK(valid());
     for (int step = 0; step < 600; step++) {
         int from = static_cast<int>(next() % unit_count);
@@ -5041,8 +5117,13 @@ int test_random_dependency_graph_stays_consistent()
             }
             CHECK(tree.write_unit(names[static_cast<size_t>(which)], text));
             err.clear();
+            std::string before = graph_signature();
             int rc = manager.reload_one_unit(names[static_cast<size_t>(which)], err);
             CHECK(rc == 0 || err.find("cycle") != std::string::npos);
+            if (rc != 0) {
+                /* A rejected reload must leave the live graph untouched. */
+                CHECK(graph_signature() == before);
+            }
             CHECK(valid());
         }
         manager.advance();

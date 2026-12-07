@@ -463,8 +463,13 @@ bool Manager::reload_graph_preflight(const std::vector<std::string> &paths,
                                   &file.spec.milestones_names}) {
             for (const auto &name : *names) {
                 int dep = resolve_name(name);
-                if (dep < 0 || dep == v) {
+                if (dep < 0) {
                     continue;
+                }
+                if (dep == v) {
+                    err = "hard dependency cycle: " + nodes[static_cast<size_t>(v)].key +
+                          " -> " + nodes[static_cast<size_t>(v)].key;
+                    return true;
                 }
                 if (state[static_cast<size_t>(dep)] == 1) {
                     size_t pos = 0;
@@ -869,6 +874,25 @@ int Manager::reload_one_unit(const std::string &name, std::string &err)
      * been invalidated by vector growth. */
     Unit &self = units_[static_cast<size_t>(idx)];
     resolve_deps(ignored);
+    if (!self.missing_reqs.empty()) {
+        std::string missing;
+        for (const auto &dep : self.missing_reqs) {
+            if (!missing.empty()) {
+                missing += ", ";
+            }
+            missing += dep;
+        }
+        self.file = std::move(old_file);
+        self.log_path = old_log;
+        self.svc.type = static_cast<faro_type>(old_type);
+        self.completed_one_shot = old_completed;
+        self.triggered = old_triggered;
+        units_.resize(size_before_deps);
+        resolve_deps(ignored);
+        resolve_log_targets();
+        err = "reload refused: missing required dependency: " + missing;
+        return -1;
+    }
     std::string cycle;
     if (!hard_dependency_cycle(cycle)) {
         self.file = std::move(old_file);
@@ -1373,23 +1397,38 @@ void Manager::resolve_deps(std::string &err)
         u.wants.clear();
         u.milestones.clear();
         u.after.clear();
+        u.missing_reqs.clear();
 
-        auto resolve = [&](const std::vector<std::string> &names, std::vector<int> &out) {
+        auto resolve = [&](const std::vector<std::string> &names,
+                           std::vector<int> &out, bool hard) {
             for (const auto &n : names) {
                 int idx = index_of(n);
 
                 if (idx < 0) {
-                    note("ERR", "unit " + std::string(u.svc.name) + ": dependency not found: " + n);
-                } else if (idx != static_cast<int>(i)) {
+                    if (hard) {
+                        /* A missing hard dependency is a start failure,
+                         * not an absent edge.  Keep the diagnostic and a
+                         * durable record so every activation path can
+                         * refuse to spawn without it. */
+                        u.missing_reqs.push_back(n);
+                    }
+                    note("ERR", "unit " + std::string(u.svc.name) +
+                                     ": dependency not found: " + n);
+                } else if (idx == static_cast<int>(i) && !hard) {
+                    /* Ordering/soft edges to self are meaningless; hard
+                     * self edges are retained so cycle detection rejects
+                     * them instead of silently dropping the edge. */
+                    continue;
+                } else {
                     out.push_back(idx);
                 }
             }
         };
 
-        resolve(u.file.spec.requires_names, u.reqs);
-        resolve(u.file.spec.wants_names, u.wants);
-        resolve(u.file.spec.milestones_names, u.milestones);
-        resolve(u.file.spec.after_names, u.after);
+        resolve(u.file.spec.requires_names, u.reqs, true);
+        resolve(u.file.spec.wants_names, u.wants, false);
+        resolve(u.file.spec.milestones_names, u.milestones, true);
+        resolve(u.file.spec.after_names, u.after, false);
     }
 
     /* Before= is the reverse of After=: no start dependency, only ordering. */

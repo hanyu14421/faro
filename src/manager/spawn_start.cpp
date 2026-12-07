@@ -24,6 +24,17 @@ int Manager::start_unit(int idx)
 {
     Unit &u = units_[idx];
 
+    if (!u.missing_reqs.empty()) {
+        std::string missing;
+        for (const auto &dep : u.missing_reqs) {
+            if (!missing.empty()) {
+                missing += ", ";
+            }
+            missing += dep;
+        }
+        fail_start(idx, "required dependency not found: " + missing, false);
+        return -1;
+    }
     /* dinit: a stop-pinned service is never marked active, including when a
      * hard dependent pulls it in.  The dependent then stays blocked instead
      * of starting on top of a service the operator pinned down. */

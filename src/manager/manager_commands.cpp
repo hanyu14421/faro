@@ -103,6 +103,19 @@ int Manager::start(const std::string &name, std::string &err,
         err = "unit has load errors: " + name;
         return -1;
     }
+    if (!u.missing_reqs.empty()) {
+        std::string missing;
+        for (const auto &dep : u.missing_reqs) {
+            if (!missing.empty()) {
+                missing += ", ";
+            }
+            missing += dep;
+        }
+        fail_start(idx, "required dependency not found: " + missing, false);
+        return fail(OperationError::NotFound,
+                    "unit " + name + " has missing required dependency: " +
+                        missing, err);
+    }
     if (u.svc.pinned == FARO_PIN_STOPPED) {
         return fail(OperationError::PinnedStopped,
                     "unit is pinned-stopped: " + name, err);
@@ -483,6 +496,13 @@ bool Manager::finished() const
 {
     for (const auto &u : units_) {
         if (u.svc.state != FARO_STOPPED) {
+            return false;
+        }
+    }
+    /* A unit can publish STOPPED while a superseded main is still being
+     * killed and reaped.  PID 1 must not exit from under that child. */
+    for (const auto &child : children_) {
+        if (!child.second.ignored) {
             return false;
         }
     }

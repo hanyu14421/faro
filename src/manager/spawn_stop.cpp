@@ -170,6 +170,13 @@ void Manager::stop_unit(int idx)
     }
     if (u.svc.state == FARO_STOPPED) {
         u.svc.target = FARO_STOPPED;
+        /* A superseded main can outlive the unit's final state.  stop was
+         * explicitly requested, so do not leave that retired process behind
+         * merely because the unit is already marked STOPPED. */
+        if (has_retired_children(idx)) {
+            signal_retired_children(idx, SIGKILL,
+                                    u.file.spec.kill_mode != KillMode::Process);
+        }
         release_dependencies(idx);
         return;
     }
@@ -278,6 +285,17 @@ void Manager::stop_unit(int idx)
     }
 }
 
+bool Manager::has_retired_children(int idx) const
+{
+    for (const auto &child : children_) {
+        if (child.second.unit == idx && child.second.stage == Stage::Retired &&
+            !child.second.ignored) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Manager::signal_retired_children(int idx, int signo, bool group)
 {
     for (const auto &child : children_) {
@@ -333,9 +351,19 @@ void Manager::handle_child(pid_t pid, int status)
     if (u.aux_pid == pid) {
         u.aux_pid = 0;
     }
-    if (u.main_pid == pid) {
+    bool main_exited = u.main_pid == pid;
+
+    if (main_exited) {
         clear_main_identity(u);
         cancel_bg_poll(idx);
+        /* The new main took over this unit's identity; when it exits, an
+         * older retired main is no longer needed by anyone.  Kill and reap it
+         * instead of letting it survive repeated restarts or a later
+         * STOPPED-state stop_unit() fast path. */
+        if (has_retired_children(idx)) {
+            signal_retired_children(idx, SIGKILL,
+                                    u.file.spec.kill_mode != KillMode::Process);
+        }
     }
 
     if (stage == Stage::Reload) {
@@ -395,6 +423,22 @@ void Manager::handle_child(pid_t pid, int status)
             faro_now_ns() < u.stop_deadline_ns) {
             if (u.stop_timer < 0) {
                 arm_stop_timer(idx, k_cgroup_poll_ns);
+            }
+            return;
+        }
+        /* For a scripted service the main process may exit after its
+         * successful ExecStart while the stop request is already pending.
+         * That exit must not jump straight to ExecStopPost: the requested
+         * stop still owns an ExecStop phase. */
+        if (u.svc.type == FARO_TYPE_SCRIPTED && !u.file.spec.exec_stop.empty() &&
+            u.stage != Stage::Stop && u.stage != Stage::StopPost) {
+            u.svc.state = FARO_STOPPING;
+            u.stage = Stage::Stop;
+            if (spawn_command(idx, u.file.spec.exec_stop, Stage::Stop, nullptr) < 0) {
+                note("WARN", "unit " + std::string(u.svc.name) +
+                                 ": cannot run ExecStop, continuing stop");
+                u.stage = Stage::None;
+                stop_post(idx);
             }
             return;
         }

@@ -111,7 +111,10 @@ Restart does not change explicit activation ownership.
 The order is fixed: send the initial stop signal, wait until `stop-timeout`,
 then send the final signal, wait a short reaping grace, run `ExecStopPost`
 exactly once, and publish `STOPPED`. A one-shot `scripted` unit that has no
-process runs `stop-command` instead of signalling. Hook failure or a hook
+process runs `stop-command` instead of signalling. If a scripted `ExecStart`
+process exits while a stop request is already pending, the stop path still
+runs its `ExecStop`/`stop-command` phase before `ExecStopPost`; it does not
+jump directly to `ExecStopPost`. Hook failure or a hook
 that cannot be spawned is a warning; it never marks a running service as
 failed to start and never aborts the stop path.
 
@@ -123,6 +126,13 @@ tick still observes the saved deadline and escalates then. This applies while
 automatic restart keeps its deadline and is started by the tick if its timer
 could not be armed. Timer exhaustion therefore cannot leave a unit `STOPPING`
 or `STARTING` forever, nor silently drop a scheduled restart.
+
+A process superseded through a valid `MAINPID` switch is tracked as a retired
+main, not dropped. If the replacement main exits first, the retired main is
+sent the final signal and reaped; a later `stop` on an already-`STOPPED` unit
+also cleans up any retired main instead of returning early. `finished()` and
+PID 1 shutdown wait for every tracked child, including retired mains, so a
+unit cannot publish a fully stopped state while the old main is still alive.
 
 `ExecStop` and `ExecStopPost` are sequential. `ExecStopPost` gets its own
 bounded timer: the same `stop-timeout` is restarted when the hook is spawned,
@@ -195,13 +205,22 @@ the template base is joined into the units directory.  A failed recursive
 instantiation rolls back every unit created for that request.
 Service templates are limited to `type = service` definitions.
 
-A hard dependency graph (`depends-on` plus `depends-ms`) must be acyclic. A
+A hard dependency graph (`depends-on` plus `depends-ms`) must be acyclic, and
+a unit may not hard-depend on itself. A self edge is retained in the graph and
+rejected by the same cycle check instead of being silently filtered. A
 cycle is a load error, not a runtime deadlock: loading the unit set fails with
 the cycle path, and a dynamic cycle introduced after load also makes `start`
 fail before changing state.  `reload` preflights the complete post-reload graph
 including recursively instantiated template dependencies; a cycle is rejected
 atomically, with the old unit table and running processes left untouched. Ordering-only cycles (`after`/`before`) are not
 rejected by this rule.
+
+A hard dependency name that does not resolve to a loaded unit is not treated
+as an absent edge. The missing name is recorded on the unit, and every start
+path (explicit start, dependency activation, or boot activation) fails the
+unit with a dependency error before spawning a process. The rest of the unit
+set may still load so the graph remains inspectable; `reload SERVICE` refuses
+a new unresolved hard edge and restores the previous definition.
 
 - `before` — the reverse ordering; it is resolved into `after` on the target at load time.
 

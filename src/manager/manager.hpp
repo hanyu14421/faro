@@ -43,6 +43,10 @@ struct Unit {
     std::vector<int> wants;
     std::vector<int> milestones;
     std::vector<int> after;
+    /* Hard dependency names that did not resolve to a loaded unit.  The
+     * unit may still load (so the rest of the graph is inspectable), but no
+     * start path may treat the missing edge as absent. */
+    std::vector<std::string> missing_reqs;
 
     std::vector<int> socket_fds;
     std::vector<std::string> socket_paths;   // unix sockets we created
@@ -234,6 +238,7 @@ private:
     bool main_pid_current(const Unit &u) const;
     int signal_main(const Unit &u, int signo, bool group) const;
     void signal_retired_children(int idx, int signo, bool group);
+    bool has_retired_children(int idx) const;
     void clear_main_identity(Unit &u);
     void resolve_deps(std::string &err);
     void resolve_log_targets();

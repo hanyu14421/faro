@@ -1935,6 +1935,203 @@ int test_bgprocess_manual_stop_is_not_a_failure()
     return 0;
 }
 
+int test_missing_hard_dependency_fails_start()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("broken.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "restart = always\n"
+                          "depends-on = absent.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    int idx = manager.index_of("broken.service");
+    CHECK(idx >= 0);
+    CHECK(manager.start("broken.service", err) != 0);
+    CHECK(err.find("missing required dependency: absent") != std::string::npos);
+    const faro::Unit &u = manager.units()[static_cast<size_t>(idx)];
+    CHECK(u.svc.state == FARO_STOPPED);
+    CHECK(u.svc.failed == 1);
+    CHECK(u.main_pid == 0);
+    CHECK(!u.restart_pending);
+    CHECK(u.restart_timer < 0);
+    return 0;
+}
+
+int test_self_hard_dependency_is_a_cycle()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("self.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = self.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(!manager.load(err));
+    CHECK(err.find("hard dependency cycle") != std::string::npos);
+    return 0;
+}
+
+int test_scripted_start_exit_runs_stop_hooks()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string order = tree.path + "/order";
+    CHECK(tree.write_unit("script.service",
+                          "type = scripted\n"
+                          "command = /bin/sleep 0.5\n"
+                          "stop-command = /bin/sh -c 'echo stop >> " + order + "'\n"
+                          "faro-exec-stop-post = /bin/sh -c 'echo post >> " + order + "'\n"
+                          "stop-timeout = 2\n"
+                          "restart = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("script.service", err) == 0);
+    manager.advance();
+    int idx = manager.index_of("script.service");
+    CHECK(idx >= 0);
+    CHECK(manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STARTING);
+    pid_t pid = manager.units()[static_cast<size_t>(idx)].main_pid;
+    CHECK(pid > 0);
+    (void)kill(pid, SIGKILL);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    faro::Unit &u = const_cast<faro::Unit &>(manager.units()[static_cast<size_t>(idx)]);
+    u.svc.target = FARO_STOPPED;
+    u.stop_deadline_ns = faro_now_ns() + 5000000000ull;
+    u.stop_final_sent = false;
+    manager.handle_child(pid, status);
+
+    bool stopped = false;
+    for (int attempt = 0; attempt < 500 && !stopped; attempt++) {
+        if (faro_loop_run_once(&loop.loop, 16) < 0) {
+            break;
+        }
+        manager.on_sigchld();
+        manager.advance();
+        stopped = manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STOPPED;
+        if (!stopped) {
+            usleep(2000);
+        }
+    }
+    CHECK(stopped);
+
+    std::ifstream in(order);
+    std::string first, second;
+    CHECK(static_cast<bool>(std::getline(in, first)));
+    CHECK(static_cast<bool>(std::getline(in, second)));
+    CHECK(first == "stop");
+    CHECK(second == "post");
+    std::string extra;
+    CHECK(!std::getline(in, extra));
+    return 0;
+}
+
+int test_retired_main_does_not_outlive_new_main()
+{
+    if (access("/usr/bin/python3", X_OK) != 0) {
+        return 0;  /* optional environment: skip without a Python 3 runtime */
+    }
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string script = tree.path + "/swap.py";
+    const std::string pid_file = tree.path + "/new.pid";
+    {
+        std::ofstream out(script);
+        out << "#!/usr/bin/python3\n"
+               "import os, socket, subprocess, sys, time\n"
+               "b = subprocess.Popen(['/bin/sleep', '5'])\n"
+               "open(sys.argv[1], 'w').write(str(b.pid))\n"
+               "path = os.environ['NOTIFY_SOCKET']\n"
+               "if path.startswith('@'):\n"
+               "    path = '\\0' + path[1:]\n"
+               "s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)\n"
+               "s.sendto(('MAINPID=%d\\nREADY=1\\n' % b.pid).encode(), path)\n"
+               "b.wait()\n"
+               "time.sleep(30)\n";
+        CHECK(out.good());
+    }
+    CHECK(chmod(script.c_str(), 0755) == 0);
+    CHECK(tree.write_unit("swap.service",
+                          "type = notify\n"
+                          "command = /usr/bin/python3 " + script + " " + pid_file + "\n"
+                          "start-timeout = 10\n"
+                          "restart = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("swap.service", err) == 0);
+    manager.advance();
+    int idx = manager.index_of("swap.service");
+    CHECK(idx >= 0);
+    pid_t old_main = manager.units()[static_cast<size_t>(idx)].main_pid;
+    CHECK(old_main > 0);
+    ChildGuard guard{old_main, false};
+
+    pid_t new_main = 0;
+    for (int attempt = 0; attempt < 500 && new_main <= 0; attempt++) {
+        if (faro_loop_run_once(&loop.loop, 16) < 0) {
+            break;
+        }
+        manager.on_sigchld();
+        manager.advance();
+        pid_t candidate = manager.units()[static_cast<size_t>(idx)].main_pid;
+        if (candidate != old_main) {
+            new_main = candidate;
+        }
+        if (new_main <= 0) {
+            usleep(2000);
+        }
+    }
+    CHECK(new_main > 0);
+    CHECK(manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STARTED);
+
+    /* B exits first while A (its parent) is still alive.  The manager sees
+     * B's reaped status and must kill the retired A instead of publishing a
+     * fully stopped unit while A survives. */
+    (void)kill(new_main, SIGKILL);
+    usleep(100000);
+    manager.handle_child(new_main, 0);
+    CHECK(!manager.finished());
+    CHECK(manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STOPPED);
+
+    bool done = false;
+    for (int attempt = 0; attempt < 500 && !done; attempt++) {
+        if (faro_loop_run_once(&loop.loop, 16) < 0) {
+            break;
+        }
+        manager.on_sigchld();
+        manager.advance();
+        done = manager.finished();
+        if (!done) {
+            usleep(2000);
+        }
+    }
+    CHECK(done);
+    guard.reaped = true;  /* reaped by the manager's SIGCHLD path */
+    return 0;
+}
+
 int test_notify_bad_line_does_not_drop_readiness()
 {
     if (access("/usr/bin/python3", X_OK) != 0) {
@@ -4422,6 +4619,10 @@ int main()
         test_unload_reindexes_live_child() != 0 ||
         test_bgprocess_manual_stop_is_not_a_failure() != 0 ||
         test_notify_bad_line_does_not_drop_readiness() != 0 ||
+        test_missing_hard_dependency_fails_start() != 0 ||
+        test_self_hard_dependency_is_a_cycle() != 0 ||
+        test_scripted_start_exit_runs_stop_hooks() != 0 ||
+        test_retired_main_does_not_outlive_new_main() != 0 ||
         test_sigkill_is_failure() != 0) {
         return 1;
     }

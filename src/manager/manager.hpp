@@ -160,6 +160,7 @@ public:
     void advance_timers();
     bool hard_dependency_cycle(std::string &err) const;
     bool has_live_hard_dependent(int idx) const;
+    bool has_pinned_started_hard_dependent(int idx) const;
     void resume_deferred_stops();
     void socket_watch(int idx);
     void socket_unwatch(int idx);

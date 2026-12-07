@@ -161,11 +161,20 @@ int Manager::stop(const std::string &name, std::string &err, bool force)
     Unit &u = units_[idx];
 
     if (u.svc.pinned == 2 && u.svc.state != FARO_STOPPED) {
-        err = "unit is pinned started: " + name;
-        return -1;
+        /* dinit: stop cannot stop a pin-started service, but still removes
+         * its explicit activation.  Unpin later decides whether it stops. */
+        u.auto_pulled = true;
+        u.stop_deferred = false;
+        u.stop_propagated = false;
+        u.svc.target = FARO_STARTED;
+        return 0;
     }
     if (!force && has_live_hard_dependent(idx)) {
         err = "unit has active hard dependents; use --force: " + name;
+        return -1;
+    }
+    if (force && has_pinned_started_hard_dependent(idx)) {
+        err = "unit has a pinned-started hard dependent: " + name;
         return -1;
     }
     /* dinit's stop also drops explicit activation. */
@@ -253,9 +262,15 @@ int Manager::restart_service(const std::string &name, std::string &err, bool for
         err = "unit has active hard dependents; use --force: " + name;
         return -1;
     }
+    if (force && has_pinned_started_hard_dependent(idx)) {
+        err = "unit has a pinned-started hard dependent: " + name;
+        return -1;
+    }
     u.restart_after_stop = true;
-    /* dinit restart does not alter explicit activation ownership. */
-    if (force && !u.file.spec.smooth_recovery) {
+    /* dinit restart does not alter explicit activation ownership.  A manual
+     * --force restart must cascade even when the service itself would use
+     * smooth recovery for an automatic process death. */
+    if (force) {
         hold_restart_subtree(idx);
         stop_dependents_for_restart(idx);
     }

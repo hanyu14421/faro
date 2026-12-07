@@ -89,8 +89,12 @@ If one exists, it fails without changing state and asks for `--force`; with
 to reach `STOPPED`. A manual `stop` also removes explicit activation.
 
 `restart` follows the same dependent rule: with active hard dependents it
-fails unless `--force` is given. `--force` stops and restarts those dependents;
-without it a unit with no active hard dependents is restarted in place.
+fails unless `--force` is given. `--force` stops and restarts those dependents,
+including when the target itself uses `smooth-recovery`; a manual force restart
+is not silently downgraded to smooth recovery. If any hard dependent is
+pin-started, both `stop --force` and `restart --force` are refused until that
+dependent is unpinned, because the dependency cannot be stopped. Without
+`--force` a unit with no active hard dependents is restarted in place.
 Restart does not change explicit activation ownership.
 
 The order is fixed: send the initial stop signal, wait until `stop-timeout`,
@@ -186,9 +190,10 @@ to say "the user, not the graph, decides":
   dependent stops.
 - `pin UNIT` — pin the unit in its current state. A running unit becomes
   pin-started and cannot be stopped or restarted, including by dependency
-  cascades; its explicit activation may still be removed by `stop` or `release`,
-  but the process keeps running. A stopped unit becomes pin-stopped and cannot
-  be started, automatically or explicitly, until unpinned.
+  cascades. A `stop` on a pin-started unit succeeds but only removes its
+  explicit activation; the process keeps running, and `release` has the same
+  activation effect. A stopped unit becomes pin-stopped and cannot be started,
+  automatically or explicitly, until unpinned.
 - `unpin UNIT` — remove the pin. A pin-started unit that is no longer explicitly
   activated and has no active dependents now stops.
 - `wake UNIT` — clear the "stopped because of failure" state and try again

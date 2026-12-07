@@ -46,6 +46,37 @@ bool Manager::has_live_hard_dependent(int idx) const
     return false;
 }
 
+bool Manager::has_pinned_started_hard_dependent(int idx) const
+{
+    std::vector<int> queue{idx};
+    std::vector<bool> seen(units_.size(), false);
+
+    if (idx >= 0 && idx < static_cast<int>(units_.size())) {
+        seen[static_cast<size_t>(idx)] = true;
+    }
+    for (size_t p = 0; p < queue.size(); p++) {
+        int parent = queue[p];
+
+        for (size_t j = 0; j < units_.size(); j++) {
+            if (static_cast<int>(j) == parent || seen[j]) {
+                continue;
+            }
+            const Unit &other = units_[j];
+
+            if (std::find(other.reqs.begin(), other.reqs.end(), parent) ==
+                other.reqs.end()) {
+                continue;
+            }
+            seen[j] = true;
+            if (other.svc.pinned == 2 && other.svc.state != FARO_STOPPED) {
+                return true;
+            }
+            queue.push_back(static_cast<int>(j));
+        }
+    }
+    return false;
+}
+
 void Manager::resume_deferred_stops()
 {
     for (size_t i = 0; i < units_.size(); i++) {

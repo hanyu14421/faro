@@ -131,7 +131,9 @@ void Control::reply_operation_error(int fd, const std::string &req,
 {
     int reply_code = 51;   /* dinit NAK */
 
-    if (message.find("dependents") != std::string::npos ||
+    if (message.find("not found") != std::string::npos) {
+        reply_code = 60;   /* dinit NOSERVICE */
+    } else if (message.find("dependents") != std::string::npos ||
         message.find("hard dependent") != std::string::npos) {
         reply_code = 65;   /* dinit DEPENDENTS */
     } else if (message.find("pinned-stopped") != std::string::npos) {
@@ -199,11 +201,23 @@ void Control::handle_line(int fd, const std::string &line)
         reply(fd, body);
         return;
     }
+    if (cmd == "exec-reload") {
+        std::string err;
+        if (f.count("name") == 0) {
+            reply_error(fd, req, "bad-request", "exec-reload requires a unit name",
+                        52);
+        } else if (mgr_.reload_unit(f.at("name"), err) != 0) {
+            reply_operation_error(fd, req, cmd, err);
+        } else {
+            reply_ok(fd, req);
+        }
+        return;
+    }
     if (cmd == "reload") {
         std::string err;
 
         if (f.count("name") != 0) {
-            if (mgr_.reload_unit(f.at("name"), err) != 0) {
+            if (mgr_.reload_one_unit(f.at("name"), err) != 0) {
                 reply_operation_error(fd, req, cmd, err);
             } else {
                 reply_ok(fd, req);
@@ -233,6 +247,19 @@ void Control::handle_line(int fd, const std::string &line)
                       ",\"ok\":\"true\",\"dinit_reply\":78," + env.substr(1));
         return;
     }
+    if (cmd == "listenenv") {
+        for (auto &c : conns_) {
+            if (c.fd == fd) {
+                c.env_subscriber = true;
+                break;
+            }
+        }
+        std::string env = mgr_.environment_json();
+        reply(fd, "{\"req\":" + quote(req) +
+                      ",\"ok\":\"true\",\"dinit_reply\":78,\"event\":\"listenenv\"," +
+                      env.substr(1));
+        return;
+    }
     if (cmd == "setenv") {
         if (f.count("name") == 0 || f.count("value") == 0) {
             reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "setenv needs name and value");
@@ -245,6 +272,8 @@ void Control::handle_line(int fd, const std::string &line)
             return;
         }
         mgr_.set_env(f.at("name"), f.at("value"));
+        publish_env("{\"event\":\"env\",\"type\":102,\"op\":\"set\",\"name\":" +
+                    quote(f.at("name")) + ",\"value\":" + quote(f.at("value")) + "}");
         reply_ok(fd, req);
         return;
     }
@@ -254,6 +283,8 @@ void Control::handle_line(int fd, const std::string &line)
             return;
         }
         mgr_.unset_env(f.at("name"));
+        publish_env("{\"event\":\"env\",\"type\":102,\"op\":\"unset\",\"name\":" +
+                    quote(f.at("name")) + "}");
         reply_ok(fd, req);
         return;
     }
@@ -325,6 +356,17 @@ void Control::handle_line(int fd, const std::string &line)
         return;
     }
 
+    if (cmd == "query-load-mech" || cmd == "load-mech") {
+        const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
+        bool templated = u.file.name.find('@') != std::string::npos &&
+                         strip_unit_suffix(base_name(u.file.path)) != u.file.name;
+
+        reply_ok(fd, req, "\"mechanism\":\"file\",\"path\":" +
+                             quote(u.file.path) + ",\"template\":" +
+                             (templated ? "true" : "false") +
+                             ",\"service\":" + quote(u.key), 64);
+        return;
+    }
     if (cmd == "status") {
         reply(fd, "{\"req\":" + quote(req) +
                           ",\"ok\":\"true\",\"dinit_reply\":62," +
@@ -512,27 +554,6 @@ void Control::handle_line(int fd, const std::string &line)
     }
     if (cmd == "unpin") {
         mgr_.set_pinned(idx, false);
-        reply_ok(fd, req);
-        return;
-    }
-    if (cmd == "setenv") {
-        if (f.count("name") == 0 || f.count("value") == 0) {
-            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "setenv needs name and value");
-            return;
-        }
-        const std::string &env_name = f.at("name");
-        const std::string &env_value = f.at("value");
-
-        /* Manager::set_env refuses these silently; reporting success for a
-         * value it dropped would leave the caller believing it was applied. */
-        if (env_name.empty() || env_name.find('=') != std::string::npos ||
-            env_name.find('\0') != std::string::npos ||
-            env_value.find('\0') != std::string::npos) {
-            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST",
-                        "invalid environment name or value");
-            return;
-        }
-        mgr_.set_env(env_name, env_value);
         reply_ok(fd, req);
         return;
     }

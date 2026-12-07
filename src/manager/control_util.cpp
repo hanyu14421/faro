@@ -58,7 +58,8 @@ bool is_read_only(const std::string &cmd)
     return cmd == "ping" || cmd == "hello" || cmd == "version" || cmd == "help" ||
            cmd == "status" || cmd == "list" || cmd == "is-started" ||
            cmd == "is-failed" || cmd == "catlog" || cmd == "environment" ||
-           cmd == "getallenv" || cmd == "is-enabled";
+           cmd == "getallenv" || cmd == "listenenv" ||
+           cmd == "query-load-mech" || cmd == "is-enabled";
 }
 
 }  // namespace detail

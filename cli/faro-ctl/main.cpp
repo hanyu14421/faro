@@ -182,7 +182,10 @@ int main(int argc, char **argv)
         } else if (arg == "--help" || arg == "-h") {
             std::printf(
                 "usage: faro-ctl [--socket PATH] [--force] [--pin] COMMAND [UNIT] [VALUE]\n"
-                "commands: start stop restart release pin unpin wake status is-started reload\n"
+                "commands: start stop restart release pin unpin wake status is-started\n"
+                "          reload [UNIT] (re-read unit definitions; no UNIT reloads all)\n"
+                "          exec-reload UNIT (run ExecReload without changing state)\n"
+                "          query-load-mech UNIT  listenenv  (stream environment changes)\n"
                 "          --force  stop/restart even when hard dependents must stop too\n"
                 "          --pin    start/stop and pin the requested state\n"
                 "          pin UNIT started|stopped\n"
@@ -251,7 +254,7 @@ int main(int argc, char **argv)
         request = inner;
     }
 
-    if (cmd == "subscribe") {
+    if (cmd == "subscribe" || cmd == "listenenv") {
         int fd = connect_socket();
 
         if (fd < 0) {
@@ -290,6 +293,24 @@ int main(int argc, char **argv)
     }
 
     if (cmd == "getallenv") {
+        if (f.count("ok") != 0 && f.at("ok") == "true") {
+            for (const std::string &item : array_items(get(f, "environment"))) {
+                std::printf("%s\n", item.c_str());
+            }
+            return 0;
+        }
+    }
+    if (cmd == "query-load-mech" || cmd == "load-mech") {
+        if (f.count("ok") != 0 && f.at("ok") == "true") {
+            std::printf("Service:    %s\n", get(f, "service").c_str());
+            std::printf("Path:       %s\n", get(f, "path").c_str());
+            std::printf("Mechanism:  %s\n", get(f, "mechanism").c_str());
+            std::printf("Template:   %s\n",
+                        get(f, "template") == "true" ? "yes" : "no");
+            return 0;
+        }
+    }
+    if (cmd == "listenenv") {
         if (f.count("ok") != 0 && f.at("ok") == "true") {
             for (const std::string &item : array_items(get(f, "environment"))) {
                 std::printf("%s\n", item.c_str());

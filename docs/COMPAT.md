@@ -73,9 +73,11 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
   `faro-watchdog-sec`; no libsystemd link.
 - Control: `faro-ctl` over line-delimited JSON; `hello`, `ping`, `version`,
   `help`, `status`, `list`, `is-started`, `is-failed`, `catlog`, `environment`,
-  `reload`, `start`, `stop`, `restart`, `release`, `wake`, `pin`, `unpin`,
+  `reload`, `exec-reload`, `query-load-mech`, `start`, `stop`, `restart`,
+  `release`, `wake`, `pin`, `unpin`,
   `signal`, `settrigger`/`unsettrigger` (also `trigger`/`untrigger`),
-  `getallenv`, `setenv`, `unsetenv`, `shutdown`, `add-dep`, `rm-dep`, `enable`,
+  `getallenv`, `listenenv`, `setenv`, `unsetenv`, `shutdown`, `add-dep`, `rm-dep`,
+  `enable`,
   `disable`, `is-enabled`, `mask`, `unmask`, `unload`, `subscribe`.  `status`
   reports `pin` as `none`/`stopped`/`started`, not only a boolean.
 - Boot: `boot.d` activation, generated `faro-boot.target` and
@@ -156,6 +158,9 @@ systemd-style unit file; it is not a second accepted syntax.
   for scripts that want to be explicit.
 - A `waits-for` dependency that fails does not fail the dependent; the
   dependent still starts when the attempt finishes.
+- `reload UNIT` re-reads that unit's definition without running `ExecReload`
+  or changing its PID/state; `exec-reload UNIT` runs the reload hook.  The
+  no-argument `reload` re-reads all definitions and imports new fstab entries.
 - `reload` is definition-only: it imports new fstab entries and units but does
   not mount or start them. A removed entry is not unmounted. Reload still
   reinstantiates stopped template instances that remain referenced by an

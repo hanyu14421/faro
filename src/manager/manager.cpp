@@ -643,6 +643,221 @@ bool Manager::boot_transaction_failed(std::string &reason) const
     return true;
 }
 
+std::string Manager::unit_identity_error(const Unit &old,
+                                       const UnitFile &incoming) const
+{
+    if (old.file.spec.type != incoming.spec.type) {
+        return std::string("cannot change Type=");
+    }
+    if (old.file.spec.pid_file != incoming.spec.pid_file) {
+        return std::string("cannot change PIDFile=");
+    }
+    if (old.file.spec.runs_on_console != incoming.spec.runs_on_console ||
+        old.file.spec.starts_on_console != incoming.spec.starts_on_console ||
+        old.file.spec.shares_console != incoming.spec.shares_console) {
+        return std::string("cannot change console flags");
+    }
+    return std::string();
+}
+
+int Manager::reload_one_unit(const std::string &name, std::string &err)
+{
+    if (index_of(name) < 0 && name.find('@') != std::string::npos) {
+        return ensure_instance(name, err);
+    }
+    int idx = index_of(name);
+
+    if (idx < 0) {
+        /* dinit loads an unloaded service when asked to reload it. */
+        std::error_code ec;
+        std::vector<std::string> paths = detail::collect_units(units_dir_, ec);
+        std::string norm = strip_unit_suffix(name);
+        std::string selected;
+
+        if (ec) {
+            err = "cannot read units directory " + units_dir_ + ": " + ec.message();
+            return -1;
+        }
+        for (const auto &path : paths) {
+            if (strip_unit_suffix(base_name(path)) != norm || is_masked(base_name(path))) {
+                continue;
+            }
+            if (selected.empty() || base_name(path) == name) {
+                selected = path;
+            }
+        }
+        if (selected.empty()) {
+            err = "unit not found: " + name;
+            return -1;
+        }
+        UnitFile file = parse_unit_file(selected);
+        if (!file.ok()) {
+            err = "invalid unit file: " + base_name(selected);
+            return -1;
+        }
+        Unit u;
+        u.id = next_id_++;
+        u.key = file.name + kind_suffix(file.kind);
+        u.file = std::move(file);
+        faro_service_init(&u.svc, u.file.name.c_str(),
+                          u.file.spec.type == SvcType::Scripted ? FARO_TYPE_SCRIPTED
+                          : u.file.spec.type == SvcType::BgProcess ? FARO_TYPE_BGPROCESS
+                          : u.file.spec.type == SvcType::Triggered ? FARO_TYPE_TRIGGERED
+                                                                   : FARO_TYPE_PROCESS);
+        u.log_path = u.file.spec.logfile.empty()
+                        ? log_dir_ + "/" +
+                              (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log"
+                        : u.file.spec.logfile;
+        size_t size_before = units_.size();
+        units_.push_back(std::move(u));
+        std::vector<std::string> dep_names;
+        for (const auto *names : {&units_.back().file.spec.requires_names,
+                                  &units_.back().file.spec.wants_names,
+                                  &units_.back().file.spec.milestones_names,
+                                  &units_.back().file.spec.after_names,
+                                  &units_.back().file.spec.before_names,
+                                  &units_.back().file.spec.prepared_names}) {
+            for (const auto &dep : *names) {
+                dep_names.push_back(dep);
+            }
+        }
+        std::string inst_err;
+        for (const auto &dep : dep_names) {
+            if (dep.find('@') != std::string::npos &&
+                ensure_instance(dep, inst_err) != 0) {
+                std::string saved = inst_err;
+                units_.resize(size_before);
+                resolve_deps(inst_err);
+                err = saved;
+                return -1;
+            }
+        }
+        std::string ignored;
+        resolve_deps(ignored);
+        std::string cycle;
+        if (!hard_dependency_cycle(cycle)) {
+            units_.resize(size_before);
+            resolve_deps(ignored);
+            err = "reload refused: " + cycle;
+            return -1;
+        }
+        resolve_log_targets();
+        return 0;
+    }
+
+    Unit &u = units_[static_cast<size_t>(idx)];
+    UnitFile incoming;
+    bool template_instance =
+        u.file.name.find('@') != std::string::npos &&
+        strip_unit_suffix(base_name(u.file.path)) != u.file.name;
+
+    if (template_instance) {
+        if (template_instance_file(u.file.name, incoming, err) != 0) {
+            return -1;
+        }
+    } else {
+        if (u.file.path.empty() || !std::filesystem::is_regular_file(u.file.path)) {
+            err = "unit file not found: " + name;
+            return -1;
+        }
+        incoming = parse_unit_file(u.file.path);
+        if (!incoming.ok()) {
+            err = "invalid unit file: " + base_name(u.file.path);
+            return -1;
+        }
+    }
+    if (u.svc.state != FARO_STOPPED) {
+        std::string identity = unit_identity_error(u, incoming);
+        if (!identity.empty()) {
+            err = "reload refused: " + identity + " while running: " + u.key;
+            return -1;
+        }
+    }
+
+    UnitFile old_file = u.file;
+    std::string old_log = u.log_path;
+    int old_type = static_cast<int>(u.svc.type);
+    bool old_completed = u.completed_one_shot;
+    bool old_triggered = u.triggered;
+    bool type_changed = old_file.spec.type != incoming.spec.type;
+
+    u.file = std::move(incoming);
+    u.log_path = u.file.spec.logfile.empty()
+                    ? log_dir_ + "/" +
+                          (u.file.kind == UnitKind::Timer ? u.key : u.file.name) + ".log"
+                    : u.file.spec.logfile;
+    if (type_changed) {
+        u.svc.type = u.file.spec.type == SvcType::Scripted ? FARO_TYPE_SCRIPTED
+                  : u.file.spec.type == SvcType::BgProcess ? FARO_TYPE_BGPROCESS
+                  : u.file.spec.type == SvcType::Triggered ? FARO_TYPE_TRIGGERED
+                                                           : FARO_TYPE_PROCESS;
+        u.completed_one_shot = false;
+        u.triggered = false;
+    }
+    std::string ignored;
+    size_t size_before_deps = units_.size();
+    std::vector<std::string> dep_names;
+    for (const auto *names : {&u.file.spec.requires_names,
+                              &u.file.spec.wants_names,
+                              &u.file.spec.milestones_names,
+                              &u.file.spec.after_names,
+                              &u.file.spec.before_names,
+                              &u.file.spec.prepared_names}) {
+        for (const auto &dep : *names) {
+            dep_names.push_back(dep);
+        }
+    }
+    std::string inst_err;
+    for (const auto &dep : dep_names) {
+        if (dep.find('@') != std::string::npos &&
+            ensure_instance(dep, inst_err) != 0) {
+            Unit &self = units_[static_cast<size_t>(idx)];
+            self.file = std::move(old_file);
+            self.log_path = old_log;
+            self.svc.type = static_cast<faro_type>(old_type);
+            self.completed_one_shot = old_completed;
+            self.triggered = old_triggered;
+            units_.resize(size_before_deps);
+            resolve_deps(ignored);
+            resolve_log_targets();
+            err = inst_err;
+            return -1;
+        }
+    }
+    /* ensure_instance() appends units, so the earlier reference may have
+     * been invalidated by vector growth. */
+    Unit &self = units_[static_cast<size_t>(idx)];
+    resolve_deps(ignored);
+    std::string cycle;
+    if (!hard_dependency_cycle(cycle)) {
+        self.file = std::move(old_file);
+        self.log_path = old_log;
+        self.svc.type = static_cast<faro_type>(old_type);
+        self.completed_one_shot = old_completed;
+        self.triggered = old_triggered;
+        units_.resize(size_before_deps);
+        resolve_deps(ignored);
+        resolve_log_targets();
+        err = "reload refused: " + cycle;
+        return -1;
+    }
+    if (self.file.kind == UnitKind::Timer) {
+        if (self.timer_id >= 0) {
+            detail::TimerTag *tag = static_cast<detail::TimerTag *>(
+                faro_loop_cancel_timer(loop_, self.timer_id));
+            delete tag;
+            self.timer_id = -1;
+        }
+        self.timer_next_ns = 0;
+        self.timer_next_wall = 0;
+        if (self.svc.state == FARO_STARTED) {
+            arm_timer(idx);
+        }
+    }
+    resolve_log_targets();
+    return 0;
+}
+
 bool Manager::reload(std::string &err)
 {
     std::error_code ec;
@@ -653,20 +868,6 @@ bool Manager::reload(std::string &err)
         return false;
     }
 
-    auto identity_error = [](const Unit &old, const UnitFile &incoming) {
-        if (old.file.spec.type != incoming.spec.type) {
-            return std::string("cannot change Type=");
-        }
-        if (old.file.spec.pid_file != incoming.spec.pid_file) {
-            return std::string("cannot change PIDFile=");
-        }
-        if (old.file.spec.runs_on_console != incoming.spec.runs_on_console ||
-            old.file.spec.starts_on_console != incoming.spec.starts_on_console ||
-            old.file.spec.shares_console != incoming.spec.shares_console) {
-            return std::string("cannot change console flags");
-        }
-        return std::string();
-    };
 
     /* dinit refuses a reload that would change identity-bearing settings on a
      * running service, and leaves the service untouched.  Validate before
@@ -687,7 +888,7 @@ bool Manager::reload(std::string &err)
         if (old_it == units_.end() || old_it->svc.state == FARO_STOPPED) {
             continue;
         }
-        std::string identity = identity_error(*old_it, incoming);
+        std::string identity = unit_identity_error(*old_it, incoming);
         if (!identity.empty()) {
             err = "reload refused: " + identity + " while running: " + key;
             return false;
@@ -710,7 +911,7 @@ bool Manager::reload(std::string &err)
         if (template_instance_file(old.file.name, incoming, template_err) != 0) {
             continue;
         }
-        std::string identity = identity_error(old, incoming);
+        std::string identity = unit_identity_error(old, incoming);
         if (!identity.empty()) {
             err = "reload refused: " + identity + " while running: " + old.key;
             return false;

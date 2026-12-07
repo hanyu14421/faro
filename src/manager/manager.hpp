@@ -187,6 +187,7 @@ public:
     void handle_watchdog(int idx);
     int open_notify(int idx);
     int reload_unit(const std::string &name, std::string &err);
+    int reload_one_unit(const std::string &name, std::string &err);
     int ensure_instance(const std::string &name, std::string &err);
     int trigger_unit(const std::string &name, bool on, std::string &err);
     int release_unit(const std::string &name, std::string &err);
@@ -210,6 +211,7 @@ private:
                                std::string &err);
     bool reload_graph_preflight(const std::vector<std::string> &paths,
                                 std::string &err);
+    std::string unit_identity_error(const Unit &old, const UnitFile &incoming) const;
     std::vector<std::string> instantiate_stack_;
     bool main_pid_current(const Unit &u) const;
     int signal_main(const Unit &u, int signo, bool group) const;

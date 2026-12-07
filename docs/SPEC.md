@@ -357,7 +357,7 @@ Keys are lower-case dinit names. Unknown `faro-*` keys are a load error
 | `faro-environment =` | `NAME=value`, repeatable; overrides inherited environment |
 | `faro-exec-start-pre =` | single command before the main command |
 | `faro-exec-start-post =` | runs after the main command starts; failure fails the start |
-| `faro-exec-reload =` | run by `faro-ctl reload UNIT` without changing state |
+| `faro-exec-reload =` | run by `faro-ctl exec-reload UNIT` without changing state |
 | `faro-exec-stop-post =` | runs after stop, before `STOPPED`; failure is a warning |
 | `faro-requires-mounts-for =` | whitespace-separated paths; require the deepest mount unit containing each path (systemd `RequiresMountsFor`) |
 | `faro-notify = yes` | same as `type = notify` |
@@ -426,6 +426,14 @@ The generated `local-fs.target` and `faro-boot.target` are not backed by
 unit files.  Their dependency lists are kept as unit names, not raw indices,
 and are preserved across `reload`, so a reload does not silently drop the
 boot barrier or the mounts already attached to it.
+`faro-ctl reload UNIT` re-reads only that unit's definition, matching dinit's
+`RELOADSERVICE`: `ExecReload` is not run (use `faro-ctl exec-reload UNIT` for
+that), the unit keeps its PID and state, and other units are untouched.  If the
+unit is not loaded, its file is loaded as a stopped unit.  A single-unit reload
+that would introduce a hard dependency cycle is refused and the previous
+definition is restored.  The running identity checks below apply to this path
+as well.
+
 A stopped service may change its `type` on reload; the runtime service type
 is updated and any one-shot completion marker from the old definition is
 discarded. A running service cannot change `type`, `pid-file`, or the console
@@ -967,7 +975,8 @@ is the only command whose reply is not a single object.
 Implemented: parsing, four-state machine, activation, process/scripted,
 `faro-exec-start-pre`/`faro-exec-start-post`, `stop-command`, `term-signal`, restart with
 limit, control socket, status/list/is-started/is-failed/catlog/pin/unpin/
-signal/restart/release/wake/add-dep/rm-dep/getallenv/setenv/unsetenv/reload/environment/
+signal/restart/release/wake/add-dep/rm-dep/getallenv/listenenv/setenv/unsetenv/reload/exec-reload/
+query-load-mech/environment/
 shutdown, enable/disable/is-enabled/mask/unmask/unload, `boot.d` startup,
 manager environment file, host/container probe, text logs, checker.
 

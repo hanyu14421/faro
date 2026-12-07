@@ -289,6 +289,40 @@ void Control::publish(const std::string &line)
     }
 }
 
+void Control::publish_env(const std::string &line)
+{
+    std::vector<int> dead;
+
+    for (auto &c : conns_) {
+        if (!c.env_subscriber || c.fd < 0) {
+            continue;
+        }
+        c.outbuf += line;
+        c.outbuf.push_back('\n');
+        if (c.outbuf.size() > 65536) {
+            dead.push_back(c.fd);
+            continue;
+        }
+        set_interest(c, FARO_EV_READ | FARO_EV_WRITE);
+        flush_conn(c);
+        if (c.fd < 0) {
+            dead.push_back(-1);
+        }
+    }
+    for (int fd : dead) {
+        if (fd >= 0) {
+            drop_fd(fd);
+        }
+    }
+    for (auto it = conns_.begin(); it != conns_.end();) {
+        if (it->fd < 0) {
+            it = conns_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void Control::read_ready(int fd)
 {
     char buf[4096];

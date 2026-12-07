@@ -89,12 +89,15 @@ and control commands all appear without scattered emit calls.
 | `is-started`, `is-failed` | read | returns `value` as `"true"` / `"false"` |
 | `catlog` | read | returns `log` path; optional `lines` (1..1000) adds a `text` tail |
 | `environment` | read | probe snapshot: `pid1`, `pid1_evidence`, `container`, `container_evidence`, `cgroup`, `cgroup_evidence` |
-| `reload` | mutate | re-read the units directory, keep running state |
+| `reload` | mutate | no `name`: re-read the units directory, keep running state; with `name`: re-read that unit's definition only (dinit `RELOADSERVICE`), no `ExecReload` |
+| `exec-reload` | mutate | run the unit's `ExecReload` hook without changing state |
+| `query-load-mech` | read | returns `mechanism` (`file`), `path`, `service`, and `template` (dinit `QUERY_LOAD_MECH`, reply 64) |
 | `start`, `stop`, `restart` | mutate | |
 | `release`, `wake`, `pin`, `unpin` | mutate | |
 | `signal` | mutate | `signal` is a number or a name (`TERM`, `SIGKILL`, …) |
 | `setenv`, `unsetenv` | mutate | manager environment for future starts |
 | `getallenv` | read | returns `environment` as `NAME=value` strings (dinit `ALLENV`, reply 78) |
+| `listenenv` | read | subscribes the connection to environment changes; initial reply carries the current `environment` and later `setenv`/`unsetenv` calls emit `{"event":"env","type":102,"op":…}` (dinit `LISTENENV`/`ENVEVENT`) |
 | `settrigger`, `unsettrigger` | mutate | dinit spellings; `settrigger` accepts `value` `on`/`off`; `trigger`/`untrigger` remain aliases |
 | `shutdown` | mutate | stops everything, manager exits when idle; optional `action` is `poweroff` (default), `halt` or `reboot` |
 | `add-dep`, `rm-dep` | mutate | in-memory graph edit; `kind` is `requires`/`wants`/`milestone`/`after` (or the dinitctl aliases `need`/`regular`, `waits-for`, `depends-ms`), `dep` is a unit name |

@@ -491,6 +491,118 @@ int test_reload_refuses_identity_change_while_running()
     return 0;
 }
 
+int test_reload_single_unit_is_definition_only()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    std::string marker = tree.path + "/exec-reload-ran";
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "faro-exec-reload = /bin/touch " + marker + "\n"));
+    CHECK(tree.write_unit("other.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    CHECK(manager.start("other.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int other = manager.index_of("other.service");
+    CHECK(app >= 0 && other >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t other_pid = manager.units()[static_cast<size_t>(other)].main_pid;
+    CHECK(app_pid > 0 && other_pid > 0);
+    CHECK(!std::filesystem::exists(marker));
+
+    /* A named reload follows dinit: it re-reads the definition without
+     * running ExecReload, restarting the service, or touching other units. */
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 31\n"
+                          "faro-exec-reload = /bin/touch " + marker + "\n"));
+    CHECK(manager.reload_one_unit("app.service", err) == 0);
+    CHECK(!manager.units()[static_cast<size_t>(app)].file.spec.exec_start.empty());
+    CHECK(manager.units()[static_cast<size_t>(app)].file.spec.exec_start.back() == "31");
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].main_pid == app_pid);
+    CHECK(manager.units()[static_cast<size_t>(other)].main_pid == other_pid);
+    CHECK(!std::filesystem::exists(marker));
+
+    /* dinit loads an unloaded service when asked to reload it. */
+    CHECK(tree.write_unit("later.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(manager.reload_one_unit("later.service", err) == 0);
+    int later = manager.index_of("later.service");
+    CHECK(later >= 0);
+    CHECK(manager.units()[static_cast<size_t>(later)].svc.state == FARO_STOPPED);
+
+    /* A definition change that would create a hard cycle is refused and the
+     * old definition is kept. */
+    CHECK(tree.write_unit("a.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("b.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = a.service\n"));
+    CHECK(manager.reload(err));
+    int a = manager.index_of("a.service");
+    CHECK(a >= 0);
+    CHECK(tree.write_unit("a.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = b.service\n"));
+    CHECK(manager.reload_one_unit("a.service", err) != 0);
+    CHECK(err.find("cycle") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(a)].file.spec.requires_names.empty());
+
+    /* Template instances can be reloaded before they are loaded; this
+     * instantiates them and expands $1 from the current template. */
+    CHECK(tree.write_unit("slug.service",
+                          "type = process\n"
+                          "command = /bin/sleep $1\n"));
+    CHECK(manager.reload_one_unit("slug@7", err) == 0);
+    int slug = manager.index_of("slug@7");
+    CHECK(slug >= 0);
+    CHECK(manager.units()[static_cast<size_t>(slug)].file.spec.exec_start.back() == "7");
+
+    /* A newly referenced parameterised dependency is instantiated before the
+     * single-unit reload resolves the graph. */
+    CHECK(tree.write_unit("child.service",
+                          "type = process\n"
+                          "command = /bin/sleep $1\n"));
+    CHECK(tree.write_unit("parent.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = child@$1.service\n"));
+    CHECK(manager.reload_one_unit("parent@9", err) == 0);
+    CHECK(manager.index_of("parent@9") >= 0);
+    int child = manager.index_of("child@9");
+    CHECK(child >= 0);
+    CHECK(manager.units()[static_cast<size_t>(child)].file.spec.exec_start.back() == "9");
+
+    CHECK(manager.stop("app.service", err, true) == 0);
+    CHECK(manager.stop("other.service", err, true) == 0);
+    int status = 0;
+    if (app_pid > 0) {
+        CHECK(waitpid(app_pid, &status, 0) == app_pid);
+        manager.handle_child(app_pid, status);
+    }
+    if (other_pid > 0) {
+        CHECK(waitpid(other_pid, &status, 0) == other_pid);
+        manager.handle_child(other_pid, status);
+    }
+    return 0;
+}
+
 int test_reload_preserves_stop_timeout_escalation()
 {
     TempTree tree;
@@ -3843,6 +3955,7 @@ int main()
         test_template_instance_enable_and_boot() != 0 ||
         test_reload_rebuilds_active_template_instance() != 0 ||
         test_reload_refuses_identity_change_while_running() != 0 ||
+        test_reload_single_unit_is_definition_only() != 0 ||
         test_reload_preserves_stop_timeout_escalation() != 0 ||
         test_reload_preserves_pending_restart() != 0 ||
         test_stop_timeout_survives_timer_exhaustion() != 0 ||

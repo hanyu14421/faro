@@ -18,12 +18,14 @@ public:
     bool listen(std::string &err);
     void close_listener();
     void publish(const std::string &line);
+    void publish_env(const std::string &line);
 
     static constexpr const char *k_proto = "1";
     static constexpr const char *k_caps =
         "ping,hello,version,help,status,list,is-started,is-failed,is-enabled,start,stop,"
         "restart,release,pin,unpin,wake,signal,catlog,setenv,unsetenv,shutdown,"
-        "environment,getallenv,reload,add-dep,rm-dep,subscribe,trigger,untrigger,"
+        "environment,getallenv,reload,exec-reload,query-load-mech,listenenv,"
+        "add-dep,rm-dep,subscribe,trigger,untrigger,"
         "settrigger,unsettrigger,enable,disable,mask,unmask,unload";
 
 private:
@@ -33,6 +35,7 @@ private:
         std::string outbuf;
         bool greeting = false;
         bool subscriber = false;
+        bool env_subscriber = false;
         unsigned events = FARO_EV_READ;
     };
 

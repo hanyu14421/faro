@@ -19,6 +19,10 @@
 #include "manager/manager.hpp"
 #include "manager/manager_internal.hpp"
 
+#ifndef W_EXITCODE
+#define W_EXITCODE(ret, sig) (((ret) << 8) | (sig))
+#endif
+
 #define CHECK(expr) do { \
     if (!(expr)) { \
         std::fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #expr); \

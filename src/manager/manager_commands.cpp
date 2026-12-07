@@ -150,7 +150,7 @@ int Manager::start(const std::string &name, std::string &err,
     return 0;
 }
 
-int Manager::stop(const std::string &name, std::string &err)
+int Manager::stop(const std::string &name, std::string &err, bool force)
 {
     int idx = index_of(name);
 
@@ -158,6 +158,18 @@ int Manager::stop(const std::string &name, std::string &err)
         err = "unit not found: " + name;
         return -1;
     }
+    Unit &u = units_[idx];
+
+    if (u.svc.pinned == 2 && u.svc.state != FARO_STOPPED) {
+        err = "unit is pinned started: " + name;
+        return -1;
+    }
+    if (!force && has_live_hard_dependent(idx)) {
+        err = "unit has active hard dependents; use --force: " + name;
+        return -1;
+    }
+    /* dinit's stop also drops explicit activation. */
+    u.auto_pulled = true;
     stop_unit(idx);
     if (units_[idx].svc.state == FARO_STARTED && units_[idx].svc.failed != 0) {
         err = std::string(units_[idx].svc.name) + " is still active after stop";
@@ -209,6 +221,9 @@ int Manager::release_unit(const std::string &name, std::string &err)
      * active unit still depends on.  It does make the unit releasable when
      * that last dependent goes away. */
     u.auto_pulled = true;
+    if (u.svc.pinned != 0) {
+        return 0;
+    }
     if (u.svc.state != FARO_STOPPED && !has_active_dependent(idx)) {
         u.svc.target = FARO_STOPPED;
         stop_unit(idx);
@@ -220,7 +235,7 @@ int Manager::release_unit(const std::string &name, std::string &err)
     return 0;
 }
 
-int Manager::restart_service(const std::string &name, std::string &err)
+int Manager::restart_service(const std::string &name, std::string &err, bool force)
 {
     int idx = index_of(name);
 
@@ -228,13 +243,19 @@ int Manager::restart_service(const std::string &name, std::string &err)
         err = "unit not found: " + name;
         return -1;
     }
-    if (units_[idx].svc.pinned != 0) {
+    Unit &u = units_[idx];
+
+    if (u.svc.pinned != 0) {
         err = "unit is pinned: " + name;
         return -1;
     }
-    units_[idx].restart_after_stop = true;
-    units_[idx].auto_pulled = false;
-    if (!units_[idx].file.spec.smooth_recovery) {
+    if (!force && has_live_hard_dependent(idx)) {
+        err = "unit has active hard dependents; use --force: " + name;
+        return -1;
+    }
+    u.restart_after_stop = true;
+    /* dinit restart does not alter explicit activation ownership. */
+    if (force && !u.file.spec.smooth_recovery) {
         hold_restart_subtree(idx);
         stop_dependents_for_restart(idx);
     }

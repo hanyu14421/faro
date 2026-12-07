@@ -117,8 +117,9 @@ public:
 
     int start(const std::string &name, std::string &err,
               bool explicit_activation = true);
-    int stop(const std::string &name, std::string &err);
-    int restart_service(const std::string &name, std::string &err);
+    int stop(const std::string &name, std::string &err, bool force = false);
+    int restart_service(const std::string &name, std::string &err,
+                        bool force = false);
     int signal_unit(const std::string &name, int signo, std::string &err);
     int add_dep(int idx, const std::string &kind, const std::string &dep, std::string &err);
     int rm_dep(int idx, const std::string &kind, const std::string &dep, std::string &err);

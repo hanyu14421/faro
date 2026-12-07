@@ -1912,7 +1912,7 @@ int test_target_stop_resumes_deferred_dependency()
     /* db waits for target, target waits for worker.  When target finally
      * stops it must notify the deferred dependency even though db is no
      * longer auto-pulled. */
-    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(manager.stop("db.service", err, true) == 0);
     CHECK(manager.units()[static_cast<size_t>(db)].stop_deferred);
     CHECK(manager.units()[static_cast<size_t>(target)].stop_deferred);
 
@@ -1955,7 +1955,7 @@ int test_start_cancels_deferred_dependency_stop()
     pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
     CHECK(app_pid > 0 && db_pid > 0);
 
-    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(manager.stop("db.service", err, true) == 0);
     CHECK(manager.units()[static_cast<size_t>(db)].stop_deferred);
     CHECK(manager.units()[static_cast<size_t>(db)].svc.target == FARO_STOPPED);
 
@@ -1969,9 +1969,181 @@ int test_start_cancels_deferred_dependency_stop()
     manager.handle_child(app_pid, status);
     CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
 
-    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(manager.stop("db.service", err, true) == 0);
     CHECK(waitpid(db_pid, &status, 0) == db_pid);
     manager.handle_child(db_pid, status);
+    return 0;
+}
+
+int test_restart_refuses_active_hard_dependent()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int db = manager.index_of("db.service");
+    CHECK(app >= 0 && db >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(app_pid > 0 && db_pid > 0);
+
+    CHECK(manager.restart_service("db.service", err) != 0);
+    CHECK(err.find("--force") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+
+    CHECK(manager.stop("app.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    return 0;
+}
+
+int test_force_restart_restarts_hard_dependents()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int db = manager.index_of("db.service");
+    CHECK(app >= 0 && db >= 0);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(app_pid > 0 && db_pid > 0);
+
+    CHECK(manager.restart_service("db.service", err, true) == 0);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPING);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STOPPING);
+
+    int status = 0;
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    pid_t new_db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    pid_t new_app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    CHECK(new_db_pid > 0 && new_db_pid != db_pid);
+    CHECK(new_app_pid > 0 && new_app_pid != app_pid);
+
+    CHECK(manager.stop("app.service", err) == 0);
+    CHECK(waitpid(new_app_pid, &status, 0) == new_app_pid);
+    manager.handle_child(new_app_pid, status);
+    CHECK(waitpid(new_db_pid, &status, 0) == new_db_pid);
+    manager.handle_child(new_db_pid, status);
+    return 0;
+}
+
+int test_pin_started_keeps_service_running()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+    manager.advance();
+    int worker = manager.index_of("worker.service");
+    CHECK(worker >= 0);
+    pid_t pid = manager.units()[static_cast<size_t>(worker)].main_pid;
+    CHECK(pid > 0);
+
+    manager.set_pinned(worker, true);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.pinned == 2);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STARTED);
+    CHECK(manager.stop("worker.service", err) != 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STARTED);
+
+    manager.set_pinned(worker, false);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.pinned == 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STARTED);
+
+    CHECK(manager.stop("worker.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPED);
+
+    manager.set_pinned(worker, true);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.pinned == 1);
+    CHECK(manager.start("worker.service", err) != 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPED);
+    manager.set_pinned(worker, false);
+    return 0;
+}
+
+int test_unpin_releases_non_explicit_started_unit()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("worker.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err, false) == 0);
+    manager.advance();
+    int worker = manager.index_of("worker.service");
+    CHECK(worker >= 0);
+    CHECK(manager.units()[static_cast<size_t>(worker)].auto_pulled);
+    pid_t pid = manager.units()[static_cast<size_t>(worker)].main_pid;
+    CHECK(pid > 0);
+
+    manager.set_pinned(worker, true);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STARTED);
+    manager.set_pinned(worker, false);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPING);
+
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPED);
     return 0;
 }
 
@@ -2002,9 +2174,15 @@ int test_stop_waits_for_hard_dependent_exit()
     pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
     CHECK(app_pid > 0 && db_pid > 0);
 
+    /* dinit refuses to stop a dependency while a hard dependent is active;
+     * --force is required to cascade the stop. */
+    CHECK(manager.stop("db.service", err) != 0);
+    CHECK(err.find("--force") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+
     /* Stopping the dependency asks the dependent to stop first, but must
      * leave the dependency running until that dependent has really exited. */
-    CHECK(manager.stop("db.service", err) == 0);
+    CHECK(manager.stop("db.service", err, true) == 0);
     CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
     CHECK(manager.units()[static_cast<size_t>(db)].stop_deferred);
     CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STOPPING);
@@ -2093,6 +2271,10 @@ int main()
         test_reload_preserves_on_unit_inactive_baseline() != 0 ||
         test_explicit_start_promotes_auto_pulled_unit() != 0 ||
         test_stop_waits_for_hard_dependent_exit() != 0 ||
+        test_restart_refuses_active_hard_dependent() != 0 ||
+        test_force_restart_restarts_hard_dependents() != 0 ||
+        test_pin_started_keeps_service_running() != 0 ||
+        test_unpin_releases_non_explicit_started_unit() != 0 ||
         test_start_cancels_deferred_dependency_stop() != 0 ||
         test_target_stop_resumes_deferred_dependency() != 0 ||
         test_start_during_stopping_replaces_old_instance() != 0 ||

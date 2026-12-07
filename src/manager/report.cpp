@@ -51,10 +51,30 @@ void Manager::set_pinned(int idx, bool on)
     if (idx < 0 || idx >= static_cast<int>(units_.size())) {
         return;
     }
-    units_[idx].svc.pinned = on ? 1 : 0;
-    if (on && units_[idx].svc.state != FARO_STOPPED) {
-        std::string ignored;
-        stop(units_[idx].svc.name, ignored);
+    Unit &u = units_[idx];
+
+    if (on) {
+        /* Pin the service in its current stable state.  A running service is
+         * pinned started and must not be stopped by pin itself. */
+        if (u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING) {
+            u.svc.pinned = 2;
+            if (u.stop_deferred) {
+                u.stop_deferred = false;
+                u.stop_propagated = false;
+                u.svc.target = FARO_STARTED;
+            }
+        } else {
+            u.svc.pinned = 1;
+        }
+        return;
+    }
+    int was_pinned = u.svc.pinned;
+
+    u.svc.pinned = 0;
+    if (was_pinned == 2 && u.auto_pulled && u.svc.state != FARO_STOPPED &&
+        !has_active_dependent(idx)) {
+        u.svc.target = FARO_STOPPED;
+        stop_unit(idx);
     }
 }
 

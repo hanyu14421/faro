@@ -86,12 +86,15 @@ bool query(const std::string &request, faro::Fields &out)
     return true;
 }
 
-std::string build_request(const std::string &cmd, const std::string &unit)
+std::string build_request(const std::string &cmd, const std::string &unit, bool force)
 {
     std::string body = "{\"req\":\"1\",\"cmd\":" + faro::quote(cmd);
 
     if (!unit.empty()) {
         body += ",\"name\":" + faro::quote(unit);
+    }
+    if (force) {
+        body += ",\"force\":\"true\"";
     }
     body += "}";
     return body;
@@ -154,16 +157,20 @@ int main(int argc, char **argv)
     std::string unit;
     std::string extra_key;
     std::string extra_value;
+    bool force = false;
 
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
 
         if (arg == "--socket" && i + 1 < argc) {
             g_socket = argv[++i];
+        } else if (arg == "--force") {
+            force = true;
         } else if (arg == "--help" || arg == "-h") {
             std::printf(
-                "usage: faro-ctl [--socket PATH] COMMAND [UNIT] [VALUE]\n"
+                "usage: faro-ctl [--socket PATH] [--force] COMMAND [UNIT] [VALUE]\n"
                 "commands: start stop restart release pin unpin wake status is-started reload\n"
+                "          --force  stop/restart even when hard dependents must stop too\n"
                 "          is-failed list catlog signal setenv unsetenv shutdown version\n"
                 "          catlog UNIT [LINES]  (without LINES: print the log path)\n"
                 "          trigger untrigger\n"
@@ -185,7 +192,7 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    std::string request = build_request(cmd, unit);
+    std::string request = build_request(cmd, unit, force);
 
     if (cmd == "poweroff" || cmd == "halt" || cmd == "reboot") {
         request = "{\"req\":\"1\",\"cmd\":\"shutdown\",\"action\":" +

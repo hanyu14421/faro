@@ -62,6 +62,13 @@ void Manager::stop_unit(int idx)
 {
     Unit &u = units_[idx];
 
+    if (u.svc.pinned == 2) {
+        /* A start-pinned service ignores stop cascades and explicit stops. */
+        u.stop_deferred = false;
+        u.stop_propagated = false;
+        u.svc.target = FARO_STARTED;
+        return;
+    }
     if (u.stop_deferred) {
         u.stop_deferred = false;
         if (has_live_hard_dependent(idx)) {

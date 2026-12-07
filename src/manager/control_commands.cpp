@@ -322,8 +322,10 @@ void Control::handle_line(int fd, const std::string &line)
         }
         return;
     }
+    bool force = f.count("force") != 0 && truthy(f.at("force"));
+
     if (cmd == "stop") {
-        if (mgr_.stop(name, err) != 0) {
+        if (mgr_.stop(name, err, force) != 0) {
             reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
         } else {
             reply_ok(fd, req);
@@ -331,7 +333,7 @@ void Control::handle_line(int fd, const std::string &line)
         return;
     }
     if (cmd == "restart") {
-        if (mgr_.restart_service(name, err) != 0) {
+        if (mgr_.restart_service(name, err, force) != 0) {
             reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
         } else {
             reply_ok(fd, req);

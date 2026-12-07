@@ -83,6 +83,16 @@ its stop path, including `ExecStopPost`; then a fresh instance is started.
 This is the dinit interpretation of a start that overtakes an in-flight stop,
 and it applies even when `restart = no`.
 
+A plain `stop` succeeds only when no active hard dependent would have to stop.
+If one exists, it fails without changing state and asks for `--force`; with
+`--force`, hard dependents are stopped first and the dependency waits for them
+to reach `STOPPED`. A manual `stop` also removes explicit activation.
+
+`restart` follows the same dependent rule: with active hard dependents it
+fails unless `--force` is given. `--force` stops and restarts those dependents;
+without it a unit with no active hard dependents is restarted in place.
+Restart does not change explicit activation ownership.
+
 The order is fixed: send the initial stop signal, wait until `stop-timeout`,
 then send the final signal, wait a short reaping grace, run `ExecStopPost`
 exactly once, and publish `STOPPED`. A one-shot `scripted` unit that has no
@@ -123,7 +133,8 @@ cgroup is configured.
 Three relationship kinds, all names normalised by dropping `.service`:
 
 - `depends-on` — hard. If a required unit cannot start, the dependent fails;
-  stopping the dependency also stops the dependent, recursively. A dependency
+  a forced stop of the dependency also stops the dependent recursively. A
+  plain operator stop is refused while such a dependent is active. A dependency
   whose own restart is still pending keeps the dependent blocked rather than
   failed; only a final failure propagates.
 - `waits-for` — pull in and wait until the dependency's start attempt finishes.
@@ -161,11 +172,11 @@ from the leaves when `app` stops.
 A failed hard dependency stops and fails its active dependents recursively.
 Failure propagation does not apply this unit's own `restart` policy to those
 dependents, so a permanently failed dependency cannot cause an unbounded retry
-loop. A dependency stop requested by an operator also stops hard dependents
-recursively; the dependency waits until those dependents have actually reached
-`STOPPED` before signalling its own process. While it is waiting, an explicit
-`start` of the dependency cancels the deferred stop and leaves the process running.
-`depends-ms` dependents are left alone.
+loop. A forced operator stop also stops hard dependents recursively; the
+dependency waits until those dependents have actually reached `STOPPED`
+before signalling its own process. While it is waiting, an explicit `start`
+of the dependency cancels the deferred stop and leaves the process running.
+`depends-ms` dependents are left alone by a stop.
 
 Automatic release is the default for dependency activations. `pin` is the way
 to say "the user, not the graph, decides":
@@ -173,9 +184,13 @@ to say "the user, not the graph, decides":
 - `release UNIT` — drop the explicit activation; the unit stops if no other
   active unit depends on it, otherwise it stays and is released when the last
   dependent stops.
-- `pin UNIT` — stop it now and forbid automatic or explicit starts until unpinned.
-  This is dinit's pin-stopped direction; pin-started is not implemented.
-- `unpin UNIT` — allow starts again.
+- `pin UNIT` — pin the unit in its current state. A running unit becomes
+  pin-started and cannot be stopped or restarted, including by dependency
+  cascades; its explicit activation may still be removed by `stop` or `release`,
+  but the process keeps running. A stopped unit becomes pin-stopped and cannot
+  be started, automatically or explicitly, until unpinned.
+- `unpin UNIT` — remove the pin. A pin-started unit that is no longer explicitly
+  activated and has no active dependents now stops.
 - `wake UNIT` — clear the "stopped because of failure" state and try again
   without taking explicit ownership. An already-running unit keeps any
   explicit activation it had; a unit that wake actually starts is treated as a

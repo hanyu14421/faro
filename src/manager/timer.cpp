@@ -382,7 +382,10 @@ int Manager::start_timer(int idx)
                      * is already active; otherwise a later manager restart
                      * would compensate the same event again. */
                     u.timer_last_wall = now;
-                    (void)write_last_wall(path, now);
+                    if (!write_last_wall(path, now)) {
+                        note("WARN", "timer " + u.file.name +
+                                         ": cannot write timer state");
+                    }
                     if (units_[static_cast<size_t>(t)].svc.state == FARO_STOPPED) {
                         units_[static_cast<size_t>(t)].svc.target = FARO_STARTED;
                         units_[static_cast<size_t>(t)].svc.failed = 0;

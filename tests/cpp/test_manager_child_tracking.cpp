@@ -4392,6 +4392,59 @@ int test_persistent_timer_consumes_missed_event_when_target_active()
     return 0;
 }
 
+int test_persistent_timer_write_failure_keeps_old_state()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(std::filesystem::create_directories(tree.state() + "/timers"));
+    const time_t last = time(nullptr) - 2 * 86400;
+    {
+        std::ofstream state(tree.state() + "/timers/tick.timer");
+        state << static_cast<long long>(last) << "\n";
+        CHECK(state.good());
+    }
+    /* Occupy the temporary path with a directory so the durable write fails
+     * before rename.  The old state must survive and the timer must still
+     * start with a warning, not abort the manager. */
+    const std::string blocked =
+        tree.state() + "/timers/tick.timer.tmp." +
+        std::to_string(static_cast<long long>(getpid()));
+    CHECK(std::filesystem::create_directories(blocked));
+    CHECK(tree.write_unit("tick.timer",
+                          "type = timer\n"
+                          "faro-on-calendar = daily\n"
+                          "faro-persistent = yes\n"
+                          "faro-unit = worker.service\n"));
+    CHECK(tree.write_unit("worker.service",
+                          "type = scripted\n"
+                          "command = /bin/true\n"
+                          "faro-remain-after-exit = yes\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+    CHECK(manager.start("tick.timer", err) == 0);
+    std::ifstream state(tree.state() + "/timers/tick.timer");
+    long long stored = 0;
+    CHECK(static_cast<bool>(state >> stored));
+    CHECK(stored == static_cast<long long>(last));
+    CHECK(manager.stop("tick.timer", err) == 0);
+    int worker = manager.index_of("worker.service");
+    CHECK(worker >= 0);
+    pid_t worker_pid = manager.units()[static_cast<size_t>(worker)].main_pid;
+    CHECK(manager.stop("worker.service", err) == 0);
+    if (worker_pid > 0) {
+        int status = 0;
+        CHECK(waitpid(worker_pid, &status, 0) == worker_pid);
+        manager.handle_child(worker_pid, status);
+    }
+    return 0;
+}
+
 int test_template_dynamic_dependencies_and_validation()
 {
     TempTree tree;
@@ -5216,6 +5269,7 @@ int main()
         test_reload_clears_missing_hard_dependency() != 0 ||
         test_retired_main_does_not_outlive_new_main() != 0 ||
         test_random_dependency_graph_stays_consistent() != 0 ||
+        test_persistent_timer_write_failure_keeps_old_state() != 0 ||
         test_sigkill_is_failure() != 0) {
         return 1;
     }

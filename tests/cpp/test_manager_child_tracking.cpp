@@ -3442,9 +3442,14 @@ int test_template_dynamic_dependencies_and_validation()
                           "before = waiter\n"
                           "faro-requires-mounts-for = " + mount_point + "\n"
                           "faro-log-to = sink.service\n"));
+    CHECK(tree.write_unit("good.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "before = waiter\n"));
     CHECK(tree.write_unit("bad.service",
                           "type = process\n"
                           "command = /bin/sleep 30\n"
+                          "depends-on = good@$1.service\n"
                           "depends-on = ghost@$1.service\n"));
 
     faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
@@ -3476,6 +3481,13 @@ int test_template_dynamic_dependencies_and_validation()
     size_t before = manager.units().size();
     CHECK(manager.ensure_instance("bad@one", err) != 0);
     CHECK(manager.units().size() == before);
+    /* The successful intermediate dependency must not leave a Before= edge
+     * pointing at a rolled-back index. */
+    waiter = manager.index_of("waiter");
+    CHECK(waiter >= 0);
+    for (int dep : manager.units()[static_cast<size_t>(waiter)].after) {
+        CHECK(dep >= 0 && dep < static_cast<int>(manager.units().size()));
+    }
     return 0;
 }
 

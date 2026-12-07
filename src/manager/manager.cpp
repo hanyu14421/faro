@@ -340,13 +340,17 @@ int Manager::instantiate(const std::string &name, std::string &err)
         }
     }
     instantiate_stack_.pop_back();
+    std::string ignored;
     if (!deps_ok) {
         units_.resize(start_size);
-        refresh_pin_propagation();
+        /* Nested attempts may have left Before= edges pointing at the units
+         * that were just rolled back.  Rebuild the graph so no stale indices
+         * survive the failed request. */
+        resolve_deps(ignored);
+        resolve_log_targets();
         return -1;
     }
     units_.push_back(std::move(u));
-    std::string ignored;
 
     resolve_deps(ignored);
     resolve_log_targets();

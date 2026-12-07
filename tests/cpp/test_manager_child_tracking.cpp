@@ -2530,8 +2530,59 @@ int test_pin_started_keeps_service_running()
     manager.set_pinned(worker, true);
     CHECK(manager.units()[static_cast<size_t>(worker)].svc.pinned == 1);
     CHECK(manager.start("worker.service", err) != 0);
+    CHECK(err.find("pinned-stopped") != std::string::npos);
     CHECK(manager.units()[static_cast<size_t>(worker)].svc.state == FARO_STOPPED);
     manager.set_pinned(worker, false);
+    return 0;
+}
+
+int test_pinned_stopped_dependency_blocks_dependent_start()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    int db = manager.index_of("db.service");
+    int app = manager.index_of("app.service");
+    CHECK(db >= 0 && app >= 0);
+    manager.set_pinned(db, true);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.pinned == 1);
+
+    /* Pulling db in as a hard dependency must not bypass its stop pin. */
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.pid == 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STOPPED);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.pid == 0);
+
+    manager.set_pinned(db, false);
+    manager.advance();
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(db)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(app_pid > 0 && db_pid > 0);
+
+    int status = 0;
+    CHECK(manager.stop("app.service", err) == 0);
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
     return 0;
 }
 
@@ -3136,6 +3187,7 @@ int main()
         test_permanent_dependency_failure_stops_all_dependents_without_retries() != 0 ||
         test_pin_started_keeps_service_running() != 0 ||
         test_unpin_releases_non_explicit_started_unit() != 0 ||
+        test_pinned_stopped_dependency_blocks_dependent_start() != 0 ||
         test_start_cancels_deferred_dependency_stop() != 0 ||
         test_target_stop_resumes_deferred_dependency() != 0 ||
         test_start_during_stopping_replaces_old_instance() != 0 ||

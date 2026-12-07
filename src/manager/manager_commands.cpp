@@ -98,7 +98,8 @@ int Manager::start(const std::string &name, std::string &err,
         return -1;
     }
     if (u.svc.pinned != 0) {
-        err = "unit is pinned: " + name;
+        err = std::string("unit is pinned-") +
+              (u.svc.pinned == 1 ? "stopped: " : "started: ") + name;
         return -1;
     }
     if (u.svc.state == FARO_STOPPING) {

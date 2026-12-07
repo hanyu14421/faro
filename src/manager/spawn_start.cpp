@@ -24,6 +24,12 @@ int Manager::start_unit(int idx)
 {
     Unit &u = units_[idx];
 
+    /* dinit: a stop-pinned service is never marked active, including when a
+     * hard dependent pulls it in.  The dependent then stays blocked instead
+     * of starting on top of a service the operator pinned down. */
+    if (u.svc.pinned == 1) {
+        return 0;
+    }
     /* An explicit start supersedes a delayed automatic retry. */
     cancel_restart_timer(idx);
     u.completed_one_shot = false;

@@ -221,8 +221,9 @@ to say "the user, not the graph, decides":
   A pin-started unit cannot be stopped or restarted, including by dependency
   cascades; `stop` is rejected and `release` is the command that drops its
   explicit activation while the process keeps running. A pin-stopped unit
-  cannot be started, automatically or explicitly, until unpinned. A
-  pin-started unit whose start fails has its pin removed.
+  cannot be started, automatically or explicitly, until unpinned; a hard
+  dependent pulling it in does not override the pin, so that dependent stays
+  blocked. A pin-started unit whose start fails has its pin removed.
 - `unpin UNIT` — remove the pin. A pin-started unit that is no longer explicitly
   activated and has no active dependents now stops.
 - `wake UNIT` — clear the "stopped because of failure" state and try again

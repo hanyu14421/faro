@@ -314,11 +314,16 @@ int Manager::start_timer(int idx)
             if (missed_calendar(spec, last, now, missed)) {
                 int t = index_of(spec.unit);
 
-                if (t >= 0 && units_[static_cast<size_t>(t)].svc.state == FARO_STOPPED) {
-                    units_[static_cast<size_t>(t)].svc.target = FARO_STARTED;
-                    units_[static_cast<size_t>(t)].svc.failed = 0;
+                if (t >= 0) {
+                    /* The missed occurrence is consumed even when the target
+                     * is already active; otherwise a later manager restart
+                     * would compensate the same event again. */
                     u.timer_last_wall = now;
                     (void)write_last_wall(path, now);
+                    if (units_[static_cast<size_t>(t)].svc.state == FARO_STOPPED) {
+                        units_[static_cast<size_t>(t)].svc.target = FARO_STARTED;
+                        units_[static_cast<size_t>(t)].svc.failed = 0;
+                    }
                 }
             }
         }

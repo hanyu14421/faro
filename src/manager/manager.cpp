@@ -403,6 +403,8 @@ bool Manager::reload(std::string &err)
         }
         it = children_.erase(it);
     }
+    std::vector<int> rearm_timer_indexes;
+
     for (size_t i = 0; i < units_.size(); i++) {
         Unit &u = units_[i];
 
@@ -440,9 +442,37 @@ bool Manager::reload(std::string &err)
             arm_stop_timer(static_cast<int>(i),
                            stop_deadline > now ? stop_deadline - now : 0);
         }
+        /* Timer files are replaced above; an armed timer_id still points at
+         * the old schedule.  Cancel every one, then rearm active timers after
+         * dependency resolution so the new OnCalendar/OnBootSec takes effect
+         * immediately instead of after the old deadline fires. */
+        bool rearm_timer = u.file.kind == UnitKind::Timer &&
+                           u.svc.state == FARO_STARTED;
+
+        if (u.timer_id >= 0) {
+            detail::TimerTag *tag =
+                static_cast<detail::TimerTag *>(faro_loop_cancel_timer(loop_, u.timer_id));
+
+            delete tag;
+            u.timer_id = -1;
+        }
+        u.timer_next_ns = 0;
+        u.timer_next_wall = 0;
+        if (rearm_timer) {
+            rearm_timer_indexes.push_back(static_cast<int>(i));
+        }
     }
 
     resolve_deps(err);
+    for (int idx : rearm_timer_indexes) {
+        if (idx >= 0 && idx < static_cast<int>(units_.size())) {
+            Unit &u = units_[static_cast<size_t>(idx)];
+
+            if (u.file.kind == UnitKind::Timer && u.svc.state == FARO_STARTED) {
+                arm_timer(idx);
+            }
+        }
+    }
     resolve_log_targets();
     if (!fstab_path_.empty()) {
         reloading_ = true;

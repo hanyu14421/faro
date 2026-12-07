@@ -312,7 +312,10 @@ and are preserved across `reload`, so a reload does not silently drop the
 boot barrier or the mounts already attached to it.
 A stopped service may change its `type` on reload; the runtime service type
 is updated and any one-shot completion marker from the old definition is
-discarded.
+discarded. A running timer is rearmed from the new definition, so changes to
+`faro-on-calendar`, `faro-on-boot`, or intervals take effect immediately;
+its last nominal onset is preserved to avoid replaying an already-fired
+calendar slot.
 
 Unit identity during reload is the full key including its suffix. A newly
 loaded `worker.target` therefore does not stand in for a removed
@@ -780,6 +783,10 @@ faro-accept = no                        # default
   removes them on stop; it is a load error for non-unix listeners.
 - Sequence-packet listeners are unix-only (`SOCK_SEQPACKET`, connection
   oriented, `faro-accept = no`).
+- A running socket keeps its already-bound fds across `reload`, so a live
+  service is not detached from its listener. Changes to any `faro-listen-*`
+  setting take effect after stopping the socket unit, running `reload`, and
+  starting it again.
 
 ## 13. Failure conditions
 

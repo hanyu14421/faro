@@ -1517,6 +1517,94 @@ int test_sigkill_is_failure()
     return 0;
 }
 
+int test_reload_rearms_running_timer()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("tick.timer",
+                          "type = timer\n"
+                          "faro-on-boot = 3600\n"
+                          "faro-unit = worker.service\n"));
+    CHECK(tree.write_unit("worker.service",
+                          "type = scripted\n"
+                          "command = /bin/true\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("tick.timer", err) == 0);
+    int index = manager.index_of("tick.timer");
+    CHECK(index >= 0);
+    const faro::Unit &old_unit = manager.units()[static_cast<size_t>(index)];
+    CHECK(old_unit.timer_id >= 0);
+    const uint64_t old_next = old_unit.timer_next_ns;
+    CHECK(old_next > faro_now_ns());
+
+    /* A running timer must pick up the replacement schedule at reload, not
+     * only after the old deadline fires. */
+    CHECK(tree.write_unit("tick.timer",
+                          "type = timer\n"
+                          "faro-on-boot = 7200\n"
+                          "faro-unit = worker.service\n"));
+    CHECK(manager.reload(err));
+    index = manager.index_of("tick.timer");
+    CHECK(index >= 0);
+    const faro::Unit &new_unit = manager.units()[static_cast<size_t>(index)];
+    CHECK(new_unit.svc.state == FARO_STARTED);
+    CHECK(new_unit.timer_id >= 0);
+    CHECK(new_unit.timer_next_ns > old_next + 3000ull * 1000000000ull);
+
+    CHECK(manager.stop("tick.timer", err) == 0);
+    return 0;
+}
+
+int test_persistent_timer_consumes_missed_event_when_target_active()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(std::filesystem::create_directories(tree.state() + "/timers"));
+    const time_t now = time(nullptr);
+    const time_t last = now - 2 * 86400;
+    {
+        std::ofstream state(tree.state() + "/timers/tick.timer");
+        state << static_cast<long long>(last) << "\n";
+        CHECK(state.good());
+    }
+    CHECK(tree.write_unit("tick.timer",
+                          "type = timer\n"
+                          "faro-on-calendar = daily\n"
+                          "faro-persistent = yes\n"
+                          "faro-unit = worker.service\n"));
+    CHECK(tree.write_unit("worker.service",
+                          "type = scripted\n"
+                          "command = /bin/true\n"
+                          "faro-remain-after-exit = yes\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("worker.service", err) == 0);
+    int index = manager.index_of("worker.service");
+    CHECK(index >= 0);
+    CHECK(manager.units()[static_cast<size_t>(index)].svc.state != FARO_STOPPED);
+    CHECK(manager.start("tick.timer", err) == 0);
+
+    std::ifstream state(tree.state() + "/timers/tick.timer");
+    long long stored = 0;
+    CHECK(static_cast<bool>(state >> stored));
+    CHECK(stored >= static_cast<long long>(now - 2));
+
+    CHECK(manager.stop("tick.timer", err) == 0);
+    CHECK(manager.stop("worker.service", err) == 0);
+    return 0;
+}
+
 }  // namespace
 
 int main()
@@ -1534,6 +1622,8 @@ int main()
         test_start_timeout_covers_exec_start_post() != 0 ||
         test_restart_timer_survives_timer_exhaustion() != 0 ||
         test_timer_unit_rearms_after_slot_exhaustion() != 0 ||
+        test_reload_rearms_running_timer() != 0 ||
+        test_persistent_timer_consumes_missed_event_when_target_active() != 0 ||
         test_timer_natural_end_releases_dependencies() != 0 ||
         test_on_unit_active_fires_once_per_activation() != 0 ||
         test_bare_ipv6_listen_is_rejected() != 0 ||

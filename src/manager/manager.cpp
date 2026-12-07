@@ -29,6 +29,21 @@ namespace faro {
 
 namespace {
 
+bool valid_template_argument(const std::string &arg)
+{
+    if (arg.empty() || arg.size() > 64) {
+        return false;
+    }
+    for (char c : arg) {
+        bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!safe) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void replace_arg(std::string &value, const std::string &arg)
 {
     size_t pos = 0;
@@ -259,6 +274,15 @@ int Manager::template_instance_file(const std::string &name, UnitFile &tmpl,
     }
     std::string base = norm.substr(0, at);
     std::string arg = norm.substr(at + 1);
+
+    /* Template arguments are identifiers, not shell fragments.  They are
+     * substituted into command and environment strings textually, so a value
+     * containing '$', quotes, backslashes or shell metacharacters could change
+     * the meaning of an exec line.  Keep the accepted set deliberately small. */
+    if (!valid_template_argument(arg)) {
+        err = "invalid template instance argument: " + name;
+        return -1;
+    }
     std::error_code ec;
     std::string path;
 

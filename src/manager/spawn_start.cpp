@@ -281,11 +281,14 @@ void Manager::fail_start(int idx, const std::string &why, bool allow_restart)
         }
         return;
     }
+    bool pin_cleared = false;
+
     if (u.svc.pinned == FARO_PIN_STARTED) {
         /* dinit clears a start pin when the pinned service fails to start,
          * whichever path detected the failure. */
         u.svc.pinned = FARO_PIN_NONE;
         refresh_pin_propagation();
+        pin_cleared = true;
         note("INFO", "unit " + std::string(u.svc.name) +
                          ": pin removed after failed start");
     }
@@ -294,6 +297,17 @@ void Manager::fail_start(int idx, const std::string &why, bool allow_restart)
                  (u.file.spec.restart == RestartPolicy::Always ||
                   u.file.spec.restart == RestartPolicy::OnFailure ||
                   u.file.spec.restart == RestartPolicy::OnAbnormal);
+    if (pin_cleared && retry) {
+        /* The pin used to protect this unit and its dependency subtree from
+         * stopping.  Once it is gone, an automatic restart racing the
+         * dependent teardown can stop and start the same subtree repeatedly.
+         * Do not retry in the failure stack that removed the pin: leave the
+         * unit stopped so a later explicit start (or dependency activation)
+         * can make a clean decision. */
+        note("INFO", "unit " + std::string(u.svc.name) +
+                         ": automatic restart suppressed after pin removal");
+        retry = false;
+    }
     bool running = u.main_pid > 0 || u.svc.pid > 0 || u.aux_pid > 0;
 
     if (!u.start_attempt_recorded && u.svc.target == FARO_STARTED) {

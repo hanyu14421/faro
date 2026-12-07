@@ -4,6 +4,7 @@
 #include "manager/control_util.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <string>
 #include <sys/socket.h>
@@ -130,34 +131,26 @@ void Control::reply_operation_error(int fd, const std::string &req,
                                     const std::string &message)
 {
     (void)cmd;
-    int reply_code = 51;   /* dinit NAK */
+    /* The table is indexed by OperationError, so a new enum member changes
+     * the required initializer count and fails to compile until its reply
+     * code is added here.  Generic intentionally stays 51 (dinit NAK). */
+    static constexpr std::array<int, static_cast<size_t>(OperationError::Count)>
+        k_reply_codes = {
+            51,  /* Generic */
+            60,  /* NotFound */
+            65,  /* Dependents */
+            67,  /* PinnedStopped */
+            68,  /* PinnedStarted */
+            69,  /* ShuttingDown */
+            74,  /* SignalNoPid */
+            76,  /* SignalFailed */
+        };
+    size_t index = static_cast<size_t>(mgr_.last_operation_error());
 
-    switch (mgr_.last_operation_error()) {
-    case OperationError::NotFound:
-        reply_code = 60;   /* dinit NOSERVICE */
-        break;
-    case OperationError::Dependents:
-        reply_code = 65;   /* dinit DEPENDENTS */
-        break;
-    case OperationError::PinnedStopped:
-        reply_code = 67;   /* dinit PINNEDSTOPPED */
-        break;
-    case OperationError::PinnedStarted:
-        reply_code = 68;   /* dinit PINNEDSTARTED */
-        break;
-    case OperationError::ShuttingDown:
-        reply_code = 69;   /* dinit SHUTTINGDOWN */
-        break;
-    case OperationError::SignalNoPid:
-        reply_code = 74;   /* dinit SIGNAL_NOPID */
-        break;
-    case OperationError::SignalFailed:
-        reply_code = 76;   /* dinit SIGNAL_KILLERR */
-        break;
-    case OperationError::Generic:
-        break;
+    if (index >= k_reply_codes.size()) {
+        index = 0;
     }
-    reply_error(fd, req, "FARO.E.IPC.OPERATION", message, reply_code);
+    reply_error(fd, req, "FARO.E.IPC.OPERATION", message, k_reply_codes[index]);
 }
 
 void Control::handle_line(int fd, const std::string &line)

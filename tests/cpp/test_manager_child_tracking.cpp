@@ -2465,6 +2465,11 @@ int test_start_cancels_deferred_dependency_stop()
     CHECK(manager.units()[static_cast<size_t>(db)].stop_deferred);
     CHECK(manager.units()[static_cast<size_t>(db)].svc.target == FARO_STOPPED);
 
+    /* Make the dependent stop in progress.  The operator's explicit start
+     * must still win: a live/stopping dependent no longer justifies
+     * withholding the start. */
+    CHECK(manager.stop("app.service", err) == 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STOPPING);
     CHECK(manager.start("db.service", err) == 0);
     CHECK(!manager.units()[static_cast<size_t>(db)].stop_deferred);
     CHECK(manager.units()[static_cast<size_t>(db)].svc.target == FARO_STARTED);
@@ -2938,7 +2943,8 @@ int test_pin_started_failure_removes_pin()
     CHECK(loop.initialized);
     CHECK(tree.write_unit("early.service",
                           "type = notify\n"
-                          "command = /bin/sleep 0.05\n"));
+                          "command = /bin/sleep 0.05\n"
+                          "restart = always\n"));
 
     faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
     std::string err;
@@ -2958,6 +2964,11 @@ int test_pin_started_failure_removes_pin()
     CHECK(manager.units()[static_cast<size_t>(early)].svc.pinned == 0);
     CHECK(manager.units()[static_cast<size_t>(early)].svc.state == FARO_STOPPED);
     CHECK(manager.units()[static_cast<size_t>(early)].svc.failed != 0);
+    /* Removing the pin resolves the protected subtree; do not also arm an
+     * automatic retry in the same failure path. */
+    CHECK(!manager.units()[static_cast<size_t>(early)].restart_pending);
+    CHECK(manager.units()[static_cast<size_t>(early)].restart_timer < 0);
+    CHECK(manager.units()[static_cast<size_t>(early)].restart_count == 0);
     return 0;
 }
 
@@ -3980,6 +3991,11 @@ int test_template_dynamic_dependencies_and_validation()
     CHECK(err.find("invalid template instance name") != std::string::npos);
     CHECK(manager.ensure_instance("app@one/extra", err) != 0);
     CHECK(err.find("invalid template instance name") != std::string::npos);
+    CHECK(manager.ensure_instance("app@bad;value", err) != 0);
+    CHECK(err.find("invalid template instance argument") != std::string::npos);
+    CHECK(manager.ensure_instance("app@$1", err) != 0);
+    CHECK(err.find("invalid template instance argument") != std::string::npos);
+    CHECK(manager.ensure_instance("app@ok-name_1.2", err) == 0);
 
     /* A failed recursive instantiation rolls back every unit it created. */
     size_t before = manager.units().size();

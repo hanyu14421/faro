@@ -30,7 +30,8 @@ enum class OperationError {
     PinnedStarted,
     ShuttingDown,
     SignalNoPid,
-    SignalFailed
+    SignalFailed,
+    Count  // must stay last: reply-code table size follows it
 };
 
 struct Unit {

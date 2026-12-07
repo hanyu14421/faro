@@ -173,6 +173,9 @@ as `base@argument.service`; `$1` in commands, environment values, paths, and
 dependency names is replaced with the argument.  Each argument creates an
 independent unit and child, and template dependencies such as
 `depends-on = worker@$1.service` recursively instantiate their own instances.
+Instance arguments are restricted to `[A-Za-z0-9._-]` and at most 64 bytes:
+the substitution is textual, so quotes, `$`, backslashes and shell
+metacharacters are rejected instead of being allowed to change an exec line.
 Direct manager and control references (`start`, `stop`, `restart`, `status`,
 `enable`, and their variants) instantiate on demand.  `list` enumerates loaded
 units, so it only shows instances after such a reference or after a boot link

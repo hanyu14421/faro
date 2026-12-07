@@ -158,7 +158,12 @@ systemd-style unit file; it is not a second accepted syntax.
   not mount or start them. A removed entry is not unmounted. Reload still
   reinstantiates stopped template instances that remain referenced by an
   active unit's dependency and ordering lists, so those references are not
-  silently lost.
+  silently lost. A reload that would introduce a hard dependency cycle is
+  rejected before any live unit state is moved, matching dinit's load-time
+  refusal.
+- `list --templates` adds the on-disk template bases (`app@`) to the normal
+  loaded-unit list.  Template arguments are caller-supplied, so there is no
+  finite enumeration of every possible instance.
 - Mount failure policy has no `ignore`: `continue` records the failure and lets
   boot proceed, while `emergency` fails the boot transaction and enters
   recovery. An invalid policy value fails closed as `emergency`.

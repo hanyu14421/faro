@@ -195,7 +195,9 @@ Service templates are limited to `type = service` definitions.
 A hard dependency graph (`depends-on` plus `depends-ms`) must be acyclic. A
 cycle is a load error, not a runtime deadlock: loading the unit set fails with
 the cycle path, and a dynamic cycle introduced after load also makes `start`
-fail before changing state. Ordering-only cycles (`after`/`before`) are not
+fail before changing state.  `reload` preflights the complete post-reload graph
+including recursively instantiated template dependencies; a cycle is rejected
+atomically, with the old unit table and running processes left untouched. Ordering-only cycles (`after`/`before`) are not
 rejected by this rule.
 
 - `before` — the reverse ordering; it is resolved into `after` on the target at load time.

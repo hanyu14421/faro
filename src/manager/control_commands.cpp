@@ -88,9 +88,11 @@ void Control::reply(int fd, const std::string &body)
     }
 }
 
-void Control::reply_ok(int fd, const std::string &req, const std::string &extra)
+void Control::reply_ok(int fd, const std::string &req, const std::string &extra,
+                       int dinit_reply)
 {
-    std::string body = "{\"req\":" + quote(req) + ",\"ok\":\"true\"";
+    std::string body = "{\"req\":" + quote(req) + ",\"ok\":\"true\",\"dinit_reply\":" +
+                       std::to_string(dinit_reply);
 
     if (!extra.empty()) {
         body += "," + extra;
@@ -100,12 +102,50 @@ void Control::reply_ok(int fd, const std::string &req, const std::string &extra)
 }
 
 void Control::reply_error(int fd, const std::string &req, const char *code,
-                          const std::string &message)
+                          const std::string &message, int dinit_reply)
 {
+    int num = dinit_reply;
+
+    if (num < 0) {
+        std::string c = code;
+
+        if (c == "FARO.E.IPC.BAD_REQUEST" || c == "FARO.E.IPC.UNKNOWN_COMMAND") {
+            num = 52;   /* dinit BADREQ */
+        } else if (c == "FARO.E.IPC.NOT_FOUND") {
+            num = 60;   /* dinit NOSERVICE */
+        } else {
+            num = 51;   /* dinit NAK */
+        }
+    }
     std::string body = "{\"req\":" + quote(req) + ",\"ok\":\"false\",\"code\":" +
-                       quote(code) + ",\"message\":" + quote(message) + "}";
+                       quote(code) + ",\"dinit_reply\":" + std::to_string(num) +
+                       ",\"message\":" + quote(message) + "}";
 
     reply(fd, body);
+}
+
+void Control::reply_operation_error(int fd, const std::string &req,
+                                    const std::string &cmd,
+                                    const std::string &message)
+{
+    int reply_code = 51;   /* dinit NAK */
+
+    if (message.find("dependents") != std::string::npos ||
+        message.find("hard dependent") != std::string::npos) {
+        reply_code = 65;   /* dinit DEPENDENTS */
+    } else if (message.find("pinned-stopped") != std::string::npos) {
+        reply_code = 67;   /* dinit PINNEDSTOPPED */
+    } else if (message.find("pinned-started") != std::string::npos) {
+        reply_code = 68;   /* dinit PINNEDSTARTED */
+    } else if (message.find("shutdown") != std::string::npos &&
+               message.find("progress") != std::string::npos) {
+        reply_code = 69;   /* dinit SHUTTINGDOWN */
+    } else if (cmd == "signal" && message.find("reused") != std::string::npos) {
+        reply_code = 74;   /* dinit SIGNAL_NOPID */
+    } else if (cmd == "signal" && message.find("cannot signal") != std::string::npos) {
+        reply_code = 76;   /* dinit SIGNAL_KILLERR */
+    }
+    reply_error(fd, req, "FARO.E.IPC.OPERATION", message, reply_code);
 }
 
 void Control::handle_line(int fd, const std::string &line)
@@ -132,11 +172,11 @@ void Control::handle_line(int fd, const std::string &line)
 
     if (cmd == "hello" || cmd == "ping") {
         reply_ok(fd, req, "\"proto\":\"" + std::string(k_proto) + "\",\"capabilities\":\"" +
-                              std::string(k_caps) + "\"");
+                              std::string(k_caps) + "\"", 58);
         return;
     }
     if (cmd == "version") {
-        reply_ok(fd, req, "\"version\":\"0.1.0\"");
+        reply_ok(fd, req, "\"version\":\"0.1.0\"", 58);
         return;
     }
     if (cmd == "help") {
@@ -146,7 +186,8 @@ void Control::handle_line(int fd, const std::string &line)
     if (cmd == "environment") {
         EnvProbe p = probe_environment();
 
-        std::string body = "{\"req\":" + quote(req) + ",\"ok\":\"true\"," +
+        std::string body = "{\"req\":" + quote(req) +
+            ",\"ok\":\"true\",\"dinit_reply\":50," +
             "\"pid1\":\"" + (p.is_pid1 ? "yes" : "no") + "\"," +
             "\"pid1_evidence\":" + quote(p.pid1_evidence) + "," +
             "\"container\":" + quote(p.in_container ? p.container_kind : "none") + "," +
@@ -162,23 +203,26 @@ void Control::handle_line(int fd, const std::string &line)
 
         if (f.count("name") != 0) {
             if (mgr_.reload_unit(f.at("name"), err) != 0) {
-                reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+                reply_operation_error(fd, req, cmd, err);
             } else {
                 reply_ok(fd, req);
             }
             return;
         }
         if (!mgr_.reload(err)) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
         }
         return;
     }
     if (cmd == "list") {
-        std::string list = mgr_.list_json();
+        bool include_templates = f.count("templates") != 0 &&
+                                 truthy(f.at("templates"));
+        std::string list = mgr_.list_json(include_templates);
 
-        reply(fd, "{\"req\":" + quote(req) + ",\"ok\":\"true\"," + list.substr(1));
+        reply(fd, "{\"req\":" + quote(req) +
+                          ",\"ok\":\"true\",\"dinit_reply\":63," + list.substr(1));
         return;
     }
     if (cmd == "setenv") {
@@ -225,7 +269,8 @@ void Control::handle_line(int fd, const std::string &line)
                 break;
             }
         }
-        reply(fd, "{\"req\":" + quote(req) + ",\"ok\":\"true\",\"event\":\"subscribed\",\"seq\":0}");
+        reply(fd, "{\"req\":" + quote(req) +
+                      ",\"ok\":\"true\",\"dinit_reply\":50,\"event\":\"subscribed\",\"seq\":0}");
         std::string snap = mgr_.snapshot_events();
 
         if (!snap.empty()) {
@@ -257,9 +302,15 @@ void Control::handle_line(int fd, const std::string &line)
     if (idx < 0 && !name_only_cmd && name.find('@') != std::string::npos) {
         std::string instance_err;
 
-        if (mgr_.ensure_instance(name, instance_err) == 0) {
-            idx = mgr_.index_of(name);
+        if (mgr_.ensure_instance(name, instance_err) != 0) {
+            if (instance_err.find("masked") != std::string::npos) {
+                reply_error(fd, req, "FARO.E.IPC.OPERATION", instance_err, 54);
+            } else {
+                reply_error(fd, req, "FARO.E.IPC.NOT_FOUND", instance_err);
+            }
+            return;
         }
+        idx = mgr_.index_of(name);
     }
     if (idx < 0 && !name_only_cmd) {
         reply_error(fd, req, "FARO.E.IPC.NOT_FOUND", "unit not found: " + name);
@@ -267,21 +318,23 @@ void Control::handle_line(int fd, const std::string &line)
     }
 
     if (cmd == "status") {
-        reply(fd, "{\"req\":" + quote(req) + ",\"ok\":\"true\"," + mgr_.status_json(idx).substr(1));
+        reply(fd, "{\"req\":" + quote(req) +
+                          ",\"ok\":\"true\",\"dinit_reply\":62," +
+                          mgr_.status_json(idx).substr(1));
         return;
     }
     if (cmd == "is-started") {
         const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
 
         reply_ok(fd, req, std::string("\"value\":\"") +
-                             (faro_service_is_active(&u.svc) ? "true" : "false") + "\"");
+                             (faro_service_is_active(&u.svc) ? "true" : "false") + "\"", 70);
         return;
     }
     if (cmd == "is-failed") {
         const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
 
         reply_ok(fd, req, std::string("\"value\":\"") +
-                             (u.svc.failed != 0 ? "true" : "false") + "\"");
+                             (u.svc.failed != 0 ? "true" : "false") + "\"", 70);
         return;
     }
     if (cmd == "catlog") {
@@ -302,9 +355,10 @@ void Control::handle_line(int fd, const std::string &line)
         if (lines > 0) {
             reply_ok(fd, req, "\"log\":" + quote(u.log_path) +
                                ",\"lines\":" + std::to_string(lines) +
-                               ",\"text\":" + quote(detail::read_log_tail(u.log_path, lines)));
+                               ",\"text\":" + quote(detail::read_log_tail(u.log_path, lines)),
+                      73);
         } else {
-            reply_ok(fd, req, "\"log\":" + quote(u.log_path));
+            reply_ok(fd, req, "\"log\":" + quote(u.log_path), 73);
         }
         return;
     }
@@ -317,12 +371,12 @@ void Control::handle_line(int fd, const std::string &line)
         /* dinit pins before it requests the start, so the pin covers the
          * STARTING transition as well. */
         if (mgr_.pin_unit(idx, 2, err) != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
             return;
         }
         if (mgr_.start(name, err, true) != 0) {
             mgr_.set_pinned(idx, false);
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
             return;
         }
         reply_ok(fd, req);
@@ -332,7 +386,7 @@ void Control::handle_line(int fd, const std::string &line)
         bool explicit_activation = cmd == "start";
 
         if (mgr_.start(name, err, explicit_activation) != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
         }
@@ -340,7 +394,7 @@ void Control::handle_line(int fd, const std::string &line)
     }
     if (cmd == "release") {
         if (mgr_.release_unit(name, err) != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
         }
@@ -350,10 +404,10 @@ void Control::handle_line(int fd, const std::string &line)
 
     if (cmd == "stop") {
         if (mgr_.stop(name, err, force) != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else if (pin_requested) {
             if (mgr_.pin_unit(idx, 1, err) != 0) {
-                reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+                reply_operation_error(fd, req, cmd, err);
                 return;
             }
             reply_ok(fd, req);
@@ -364,7 +418,7 @@ void Control::handle_line(int fd, const std::string &line)
     }
     if (cmd == "restart") {
         if (mgr_.restart_service(name, err, force) != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
         }
@@ -383,7 +437,7 @@ void Control::handle_line(int fd, const std::string &line)
         rc = (cmd == "add-dep") ? mgr_.add_dep(idx, kind, dep, err)
                                 : mgr_.rm_dep(idx, kind, dep, err);
         if (rc != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
         }
@@ -393,9 +447,9 @@ void Control::handle_line(int fd, const std::string &line)
         int sig = signal_from_text(f.count("signal") != 0 ? f.at("signal") : "TERM");
 
         if (sig <= 0) {
-            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "invalid signal");
+            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "invalid signal", 75);
         } else if (mgr_.signal_unit(name, sig, err) != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
         }
@@ -403,7 +457,7 @@ void Control::handle_line(int fd, const std::string &line)
     }
     if (cmd == "trigger" || cmd == "untrigger") {
         if (mgr_.trigger_unit(name, cmd == "trigger", err) != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
         }
@@ -422,14 +476,14 @@ void Control::handle_line(int fd, const std::string &line)
 
         if ((state == "started" && !active) ||
             (state == "stopped" && active)) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION",
-                        state == "started"
-                            ? "start --pin is needed to pin a stopped unit started"
-                            : "stop --pin is needed to pin a running unit stopped");
+            reply_operation_error(fd, req, cmd,
+                             state == "started"
+                                 ? "start --pin is needed to pin a stopped unit started"
+                                 : "stop --pin is needed to pin a running unit stopped");
             return;
         }
         if (mgr_.pin_unit(idx, state == "started" ? 2 : 1, err) != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
         }
@@ -489,7 +543,7 @@ void Control::handle_line(int fd, const std::string &line)
             rc = mgr_.unload_unit(name, err);
         }
         if (rc != 0) {
-            reply_error(fd, req, "FARO.E.IPC.OPERATION", err);
+            reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
         }

@@ -258,17 +258,27 @@ int Manager::mask_unit(const std::string &name, std::string &err)
         err = "unit is running, stop it before masking: " + norm;
         return -1;
     }
+    bool instance = norm.find('@') != std::string::npos;
     std::string full = full_unit_name(norm);
     std::error_code ec;
 
     if (is_masked(full)) {
         return 0;
     }
-    fs::file_status unit_st = fs::status(units_dir_ + "/" + full, ec);
+    if (instance) {
+        /* An instance has no file of its own; its backing template is the
+         * file that must exist.  It does not need to be loaded to be masked. */
+        UnitFile tmpl;
+        if (template_instance_file(norm, tmpl, err) != 0) {
+            return -1;
+        }
+    } else {
+        fs::file_status unit_st = fs::status(units_dir_ + "/" + full, ec);
 
-    if (ec || unit_st.type() != fs::file_type::regular) {
-        err = "unit file not found: " + full;
-        return -1;
+        if (ec || unit_st.type() != fs::file_type::regular) {
+            err = "unit file not found: " + full;
+            return -1;
+        }
     }
     if (!make_directory(units_dir_ + "/mask.d")) {
         err = "cannot create mask.d";
@@ -277,6 +287,9 @@ int Manager::mask_unit(const std::string &name, std::string &err)
     std::string link = mask_link(full);
     fs::file_status st = fs::symlink_status(link, ec);
 
+    if (ec == std::errc::no_such_file_or_directory) {
+        ec.clear();
+    }
     if (ec) {
         err = "cannot inspect " + link + ": " + ec.message();
         return -1;
@@ -330,6 +343,9 @@ int Manager::unmask_unit(const std::string &name, std::string &err)
         ec.clear();
         fs::file_status st = fs::symlink_status(link, ec);
 
+        if (ec == std::errc::no_such_file_or_directory) {
+            continue;
+        }
         if (ec) {
             err = "cannot inspect " + link + ": " + ec.message();
             return -1;

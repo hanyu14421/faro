@@ -46,8 +46,11 @@ private:
     void handle_line(int fd, const std::string &line);
     void reply(int fd, const std::string &body);
     void reply_error(int fd, const std::string &req, const char *code,
-                     const std::string &message);
-    void reply_ok(int fd, const std::string &req, const std::string &extra = "");
+                     const std::string &message, int dinit_reply = -1);
+    void reply_operation_error(int fd, const std::string &req,
+                               const std::string &cmd, const std::string &message);
+    void reply_ok(int fd, const std::string &req, const std::string &extra = "",
+                  int dinit_reply = 50);
     bool allowed_mutation(int fd) const;
     static bool truthy(const std::string &value);
 

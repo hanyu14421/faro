@@ -192,7 +192,7 @@ public:
     int release_unit(const std::string &name, std::string &err);
 
     std::string status_json(int idx) const;
-    std::string list_json() const;
+    std::string list_json(bool include_templates = false) const;
 
     void note(const char *level, const std::string &msg);
 
@@ -207,6 +207,8 @@ private:
     int instantiate(const std::string &name, std::string &err);
     int template_instance_file(const std::string &name, UnitFile &file,
                                std::string &err);
+    bool reload_graph_preflight(const std::vector<std::string> &paths,
+                                std::string &err);
     std::vector<std::string> instantiate_stack_;
     bool main_pid_current(const Unit &u) const;
     int signal_main(const Unit &u, int signo, bool group) const;

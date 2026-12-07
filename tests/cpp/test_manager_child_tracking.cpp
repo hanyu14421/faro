@@ -3556,6 +3556,131 @@ int test_reload_recreates_stopped_instance_ordering_deps()
     return 0;
 }
 
+int test_mask_template_instance_without_loading()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "faro-description = instance-$1\n"));
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+
+    CHECK(manager.load(err));
+    CHECK(manager.mask_unit("app@one", err) == 0);
+    std::filesystem::path mask = std::filesystem::path(tree.units()) /
+                                 "mask.d" / "app@one.service";
+    CHECK(std::filesystem::is_symlink(mask));
+    CHECK(std::filesystem::read_symlink(mask) == "/dev/null");
+    CHECK(manager.start("app@one", err) != 0);
+    CHECK(err.find("masked") != std::string::npos);
+    CHECK(manager.unmask_unit("app@one", err) == 0);
+    CHECK(!std::filesystem::exists(mask));
+    CHECK(manager.start("app@one", err) == 0);
+    manager.advance();
+    int idx = manager.index_of("app@one");
+    CHECK(idx >= 0);
+    CHECK(manager.units()[static_cast<size_t>(idx)].svc.state == FARO_STARTED);
+    pid_t pid = manager.units()[static_cast<size_t>(idx)].main_pid;
+    CHECK(pid > 0);
+    CHECK(manager.stop("app@one", err) == 0);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+
+    /* A loaded but stopped instance is unloaded when masked, so it cannot be
+     * started again until it is unmasked. */
+    CHECK(manager.mask_unit("app@one", err) == 0);
+    CHECK(manager.index_of("app@one") < 0);
+    CHECK(manager.start("app@one", err) != 0);
+    CHECK(manager.unmask_unit("app@one", err) == 0);
+    CHECK(manager.start("app@one", err) == 0);
+    manager.advance();
+    idx = manager.index_of("app@one");
+    CHECK(idx >= 0);
+    pid = manager.units()[static_cast<size_t>(idx)].main_pid;
+    CHECK(pid > 0);
+    CHECK(manager.stop("app@one", err) == 0);
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    return 0;
+}
+
+int test_list_reports_template_bases()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep $1\n"));
+    CHECK(tree.write_unit("plain.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+
+    CHECK(manager.load(err));
+    CHECK(manager.list_json().find("templates") == std::string::npos);
+    std::string list = manager.list_json(true);
+    CHECK(list.find("\"app@\"") != std::string::npos);
+    CHECK(list.find("\"plain@\"") == std::string::npos);
+    CHECK(list.find("\"templates\"") != std::string::npos);
+    return 0;
+}
+
+int test_reload_refuses_hard_cycle_atomically()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("a.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    CHECK(tree.write_unit("b.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+
+    CHECK(manager.load(err));
+    CHECK(manager.start("a", err) == 0);
+    manager.advance();
+    int a = manager.index_of("a");
+    CHECK(a >= 0);
+    CHECK(manager.units()[static_cast<size_t>(a)].svc.state == FARO_STARTED);
+    pid_t pid = manager.units()[static_cast<size_t>(a)].main_pid;
+    CHECK(pid > 0);
+    CHECK(tree.write_unit("a.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = b.service\n"));
+    CHECK(tree.write_unit("b.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = a.service\n"));
+    CHECK(!manager.reload(err));
+    CHECK(err.find("hard dependency cycle") != std::string::npos);
+    a = manager.index_of("a");
+    CHECK(a >= 0);
+    CHECK(manager.units()[static_cast<size_t>(a)].svc.state == FARO_STARTED);
+    CHECK(manager.units()[static_cast<size_t>(a)].main_pid == pid);
+    CHECK(manager.units()[static_cast<size_t>(a)].file.spec.requires_names.empty());
+    CHECK(manager.stop("a", err) == 0);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    manager.handle_child(pid, status);
+    return 0;
+}
+
 int test_template_instance_enable_and_boot()
 {
     TempTree tree;
@@ -3680,6 +3805,9 @@ int main()
         test_restart_waits_for_old_child_before_new_instance() != 0 ||
         test_template_instances_expand_arguments() != 0 ||
         test_reload_recreates_stopped_instance_ordering_deps() != 0 ||
+        test_mask_template_instance_without_loading() != 0 ||
+        test_list_reports_template_bases() != 0 ||
+        test_reload_refuses_hard_cycle_atomically() != 0 ||
         test_template_dynamic_dependencies_and_validation() != 0 ||
         test_template_instance_enable_and_boot() != 0 ||
         test_reload_rebuilds_active_template_instance() != 0 ||

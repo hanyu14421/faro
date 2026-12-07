@@ -35,14 +35,24 @@ commands add `name` (unit name without `.service`).
 Success:
 
 ```json
-{"req":"7","ok":"true"}
+{"req":"7","ok":"true","dinit_reply":50}
 ```
 
 Failure:
 
 ```json
-{"req":"7","ok":"false","code":"FARO.E.IPC.NOT_FOUND","message":"unit not found: web"}
+{"req":"7","ok":"false","code":"FARO.E.IPC.NOT_FOUND","dinit_reply":60,"message":"unit not found: web"}
 ```
+
+`dinit_reply` carries the corresponding dinit control-protocol reply number:
+`50` ACK, `51` NAK, `52` BADREQ, `54` SERVICELOADERR, `58` CPVERSION,
+`60` NOSERVICE, `62` SVCINFO,
+`63` LISTDONE, `65` DEPENDENTS, `67` PINNEDSTOPPED, `68` PINNEDSTARTED,
+`69` SHUTTINGDOWN, `70` SERVICESTATUS, `73` SERVICE_LOG, `74` SIGNAL_NOPID,
+`75` SIGNAL_BADSIG and `76` SIGNAL_KILLERR.  The JSON `code` remains the stable
+Faro error identifier; the numeric field exists so callers can distinguish the
+same failures dinit distinguishes.  This is a JSON mapping, not a byte-level
+implementation of dinit's binary socket protocol.
 
 Error codes: `FARO.E.IPC.BAD_REQUEST`, `FARO.E.IPC.NOT_FOUND`,
 `FARO.E.IPC.PERMISSION`, `FARO.E.IPC.UNSUPPORTED`, `FARO.E.IPC.UNKNOWN_COMMAND`,
@@ -75,7 +85,7 @@ and control commands all appear without scattered emit calls.
 | `version`, `help` | read | |
 | `status` | read | returns unit fields |
 | `subscribe` | stream mode: ack + snapshot + unit/unit-removed events |
-| `list` | read | returns `units` as space-separated names |
+| `list` | read | returns `units`; optional `templates:true` also returns on-disk template bases as `base@` |
 | `is-started`, `is-failed` | read | returns `value` as `"true"` / `"false"` |
 | `catlog` | read | returns `log` path; optional `lines` (1..1000) adds a `text` tail |
 | `environment` | read | probe snapshot: `pid1`, `pid1_evidence`, `container`, `container_evidence`, `cgroup`, `cgroup_evidence` |
@@ -87,7 +97,7 @@ and control commands all appear without scattered emit calls.
 | `shutdown` | mutate | stops everything, manager exits when idle; optional `action` is `poweroff` (default), `halt` or `reboot` |
 | `add-dep`, `rm-dep` | mutate | in-memory graph edit; `kind` is `requires`/`wants`/`milestone`/`after` (or the dinitctl aliases `need`/`regular`, `waits-for`, `depends-ms`), `dep` is a unit name |
 | `enable`, `disable` | mutate | `boot.d` links; `enable` also starts the unit |
-| `mask`, `unmask`, `unload` | mutate | `mask.d` link to `/dev/null`; `unload` drops a stopped unit |
+| `mask`, `unmask`, `unload` | mutate | `mask.d` link to `/dev/null`; instances are masked through their backing template without needing to be loaded; `unload` drops a stopped unit |
 | `is-enabled` | read | `value`: `yes`, `no` or `masked` |
 
 Read-only commands are allowed for any peer. Mutating commands require

@@ -5,7 +5,11 @@
 #include "ipc/json.hpp"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 namespace faro {
 
@@ -34,7 +38,7 @@ std::string Manager::status_json(int idx) const
     return out;
 }
 
-std::string Manager::list_json() const
+std::string Manager::list_json(bool include_templates) const
 {
     std::string out = "{\"units\":[";
 
@@ -43,6 +47,49 @@ std::string Manager::list_json() const
             out += ",";
         }
         out += quote(units_[i].key);
+    }
+    out += "]";
+    if (!include_templates) {
+        out += "}";
+        return out;
+    }
+    out += ",\"templates\":[";
+    std::vector<std::string> templates;
+
+    for (const auto &entry : std::filesystem::directory_iterator(units_dir_)) {
+        if (!entry.is_regular_file()) {
+            continue;
+        }
+        std::string file_name = entry.path().filename().string();
+        std::string base = strip_unit_suffix(file_name);
+
+        if (base.find('@') != std::string::npos) {
+            continue;
+        }
+        if (file_name != base && file_name != base + ".service") {
+            continue;
+        }
+        if (is_masked(file_name)) {
+            continue;
+        }
+        std::ifstream in(entry.path());
+        std::string content((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+        if (content.find("$1") == std::string::npos) {
+            continue;
+        }
+        UnitFile file = parse_unit_file(entry.path().string());
+        if (!file.ok() || file.kind != UnitKind::Service) {
+            continue;
+        }
+        templates.push_back(file.name + "@");
+    }
+    std::sort(templates.begin(), templates.end());
+    for (size_t i = 0; i < templates.size(); i++) {
+        if (i > 0) {
+            out += ",";
+        }
+        out += quote(templates[i]);
     }
     out += "]}";
     return out;

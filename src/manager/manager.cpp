@@ -13,7 +13,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <deque>
 #include <functional>
+#include <map>
+#include <set>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -284,6 +287,191 @@ int Manager::template_instance_file(const std::string &name, UnitFile &tmpl,
     return 0;
 }
 
+bool Manager::reload_graph_preflight(const std::vector<std::string> &paths,
+                                     std::string &err)
+{
+    struct Node {
+        std::string key;
+        UnitFile file;
+        bool active = false;
+    };
+
+    std::vector<Node> nodes;
+    std::map<std::string, int> by_key;
+    std::set<std::string> live_active;
+
+    for (const auto &u : units_) {
+        if (u.svc.state != FARO_STOPPED) {
+            live_active.insert(u.key);
+        }
+    }
+    auto add_node = [&](const std::string &key, UnitFile file, bool active) {
+        if (key.empty() || by_key.count(key) != 0) {
+            return;
+        }
+        by_key[key] = static_cast<int>(nodes.size());
+        nodes.push_back(Node{key, std::move(file), active});
+    };
+
+    /* Mirror the file set reload will publish. */
+    for (const auto &path : paths) {
+        std::string base = base_name(path);
+        if (is_masked(base)) {
+            continue;
+        }
+        UnitFile file = parse_unit_file(path);
+        if (!file.ok()) {
+            continue;
+        }
+        std::string timer_err;
+        if (!timer_file_ok(file, timer_err)) {
+            continue;
+        }
+        std::string key = file.name + kind_suffix(file.kind);
+        add_node(key, std::move(file), live_active.count(key) != 0);
+    }
+
+    /* Active instances and units whose file vanished are kept by reload even
+     * when they are not represented by an on-disk file. */
+    for (const auto &u : units_) {
+        if (u.svc.state == FARO_STOPPED || by_key.count(u.key) != 0) {
+            continue;
+        }
+        bool template_instance =
+            u.file.name.find('@') != std::string::npos &&
+            strip_unit_suffix(base_name(u.file.path)) != u.file.name;
+        if (template_instance) {
+            UnitFile incoming;
+            std::string template_err;
+            if (template_instance_file(u.file.name, incoming, template_err) == 0) {
+                add_node(u.key, std::move(incoming), true);
+                continue;
+            }
+        }
+        UnitFile copy = u.file;
+        add_node(u.key, std::move(copy), true);
+    }
+
+    /* Instances recursively created by an active unit are part of the graph
+     * reload will resolve.  Include them before looking for a hard cycle. */
+    std::deque<int> queue;
+    for (size_t i = 0; i < nodes.size(); i++) {
+        if (nodes[i].active) {
+            queue.push_back(static_cast<int>(i));
+        }
+    }
+    while (!queue.empty()) {
+        int idx = queue.front();
+        queue.pop_front();
+        const UnitFile &file = nodes[static_cast<size_t>(idx)].file;
+        const std::vector<std::string> *lists[] = {
+            &file.spec.requires_names,   &file.spec.wants_names,
+            &file.spec.milestones_names, &file.spec.after_names,
+            &file.spec.before_names,     &file.spec.prepared_names,
+        };
+        for (const auto *names : lists) {
+            for (const auto &name : *names) {
+                std::string norm = strip_unit_suffix(name);
+                if (norm.find('@') == std::string::npos ||
+                    norm.find('$') != std::string::npos) {
+                    continue;
+                }
+                std::string key = norm + ".service";
+                if (by_key.count(key) != 0) {
+                    continue;
+                }
+                UnitFile instance;
+                std::string instance_err;
+                if (template_instance_file(norm, instance, instance_err) != 0) {
+                    continue;
+                }
+                std::string instance_key = instance.name + kind_suffix(instance.kind);
+                if (by_key.count(instance_key) != 0) {
+                    continue;
+                }
+                by_key[instance_key] = static_cast<int>(nodes.size());
+                nodes.push_back(Node{instance_key, std::move(instance), false});
+                queue.push_back(static_cast<int>(nodes.size()) - 1);
+            }
+        }
+    }
+
+    auto resolve_name = [&](const std::string &name) -> int {
+        auto exact = by_key.find(name);
+        if (exact != by_key.end()) {
+            return exact->second;
+        }
+        for (const char *suffix : {".timer", ".socket", ".service", ".target", ".mount", ".swap"}) {
+            size_t n = std::strlen(suffix);
+            if (name.size() > n && name.compare(name.size() - n, n, suffix) == 0) {
+                return -1;
+            }
+        }
+        std::string norm = strip_unit_suffix(name);
+        int service = -1, socket = -1, target = -1, mount = -1, swap = -1, timer = -1;
+        for (size_t i = 0; i < nodes.size(); i++) {
+            if (nodes[i].file.name != norm) {
+                continue;
+            }
+            switch (nodes[i].file.kind) {
+            case UnitKind::Swap:    if (swap < 0) swap = static_cast<int>(i); break;
+            case UnitKind::Mount:   if (mount < 0) mount = static_cast<int>(i); break;
+            case UnitKind::Timer:   if (timer < 0) timer = static_cast<int>(i); break;
+            case UnitKind::Socket:  if (socket < 0) socket = static_cast<int>(i); break;
+            case UnitKind::Target:  if (target < 0) target = static_cast<int>(i); break;
+            case UnitKind::Service: if (service < 0) service = static_cast<int>(i); break;
+            }
+        }
+        if (service >= 0) return service;
+        if (socket >= 0) return socket;
+        if (target >= 0) return target;
+        if (mount >= 0) return mount;
+        if (swap >= 0) return swap;
+        return timer;
+    };
+
+    std::vector<int> state(nodes.size(), 0);
+    std::vector<int> stack;
+    std::function<bool(int)> visit = [&](int v) {
+        state[static_cast<size_t>(v)] = 1;
+        stack.push_back(v);
+        const UnitFile &file = nodes[static_cast<size_t>(v)].file;
+        for (const auto *names : {&file.spec.requires_names,
+                                  &file.spec.milestones_names}) {
+            for (const auto &name : *names) {
+                int dep = resolve_name(name);
+                if (dep < 0 || dep == v) {
+                    continue;
+                }
+                if (state[static_cast<size_t>(dep)] == 1) {
+                    size_t pos = 0;
+                    while (pos < stack.size() && stack[pos] != dep) {
+                        pos++;
+                    }
+                    err = "hard dependency cycle: ";
+                    for (size_t p = pos; p < stack.size(); p++) {
+                        err += nodes[static_cast<size_t>(stack[p])].key + " -> ";
+                    }
+                    err += nodes[static_cast<size_t>(dep)].key;
+                    return true;
+                }
+                if (state[static_cast<size_t>(dep)] == 0 && visit(dep)) {
+                    return true;
+                }
+            }
+        }
+        state[static_cast<size_t>(v)] = 2;
+        stack.pop_back();
+        return false;
+    };
+    for (size_t i = 0; i < nodes.size(); i++) {
+        if (state[i] == 0 && visit(static_cast<int>(i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 int Manager::instantiate(const std::string &name, std::string &err)
 {
     if (index_of(name) >= 0) {
@@ -301,6 +489,10 @@ int Manager::instantiate(const std::string &name, std::string &err)
     if (std::find(instantiate_stack_.begin(), instantiate_stack_.end(), norm) !=
         instantiate_stack_.end()) {
         err = "template instantiation cycle: " + norm;
+        return -1;
+    }
+    if (is_masked(norm + ".service")) {
+        err = "unit is masked: " + norm;
         return -1;
     }
     UnitFile tmpl;
@@ -523,6 +715,15 @@ bool Manager::reload(std::string &err)
             err = "reload refused: " + identity + " while running: " + old.key;
             return false;
         }
+    }
+
+    /* Validate the complete post-reload graph before moving any live unit
+     * state.  A hard cycle is a load error in dinit; reload must leave the
+     * old unit table untouched instead of tearing down a working graph. */
+    std::string graph_err;
+    if (!reload_graph_preflight(paths, graph_err)) {
+        err = "reload refused: " + graph_err;
+        return false;
     }
 
     std::vector<Unit> old = std::move(units_);

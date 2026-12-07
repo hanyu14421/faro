@@ -87,7 +87,7 @@ bool query(const std::string &request, faro::Fields &out)
 }
 
 std::string build_request(const std::string &cmd, const std::string &unit, bool force,
-                          bool pin)
+                          bool pin, bool templates)
 {
     std::string body = "{\"req\":\"1\",\"cmd\":" + faro::quote(cmd);
 
@@ -99,6 +99,9 @@ std::string build_request(const std::string &cmd, const std::string &unit, bool 
     }
     if (pin) {
         body += ",\"pin\":\"true\"";
+    }
+    if (templates) {
+        body += ",\"templates\":\"true\"";
     }
     body += "}";
     return body;
@@ -163,6 +166,7 @@ int main(int argc, char **argv)
     std::string extra_value;
     bool force = false;
     bool pin = false;
+    bool templates = false;
 
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
@@ -173,6 +177,8 @@ int main(int argc, char **argv)
             force = true;
         } else if (arg == "--pin") {
             pin = true;
+        } else if (arg == "--templates") {
+            templates = true;
         } else if (arg == "--help" || arg == "-h") {
             std::printf(
                 "usage: faro-ctl [--socket PATH] [--force] [--pin] COMMAND [UNIT] [VALUE]\n"
@@ -180,7 +186,7 @@ int main(int argc, char **argv)
                 "          --force  stop/restart even when hard dependents must stop too\n"
                 "          --pin    start/stop and pin the requested state\n"
                 "          pin UNIT started|stopped\n"
-                "          is-failed list catlog signal setenv unsetenv shutdown version\n"
+                "          is-failed list [--templates] catlog signal setenv unsetenv shutdown version\n"
                 "          catlog UNIT [LINES]  (without LINES: print the log path)\n"
                 "          trigger untrigger\n"
                 "          shutdown poweroff halt reboot\n"
@@ -201,7 +207,7 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    std::string request = build_request(cmd, unit, force, pin);
+    std::string request = build_request(cmd, unit, force, pin, templates);
 
     if (cmd == "poweroff" || cmd == "halt" || cmd == "reboot") {
         request = "{\"req\":\"1\",\"cmd\":\"shutdown\",\"action\":" +
@@ -300,6 +306,11 @@ int main(int argc, char **argv)
         if (f.count("ok") != 0 && f.at("ok") == "true") {
             for (const std::string &item : array_items(get(f, "units"))) {
                 std::printf("%s\n", item.c_str());
+            }
+            if (templates) {
+                for (const std::string &item : array_items(get(f, "templates"))) {
+                    std::printf("%s\n", item.c_str());
+                }
             }
             return 0;
         }

@@ -371,22 +371,36 @@ bool parse_calendar(const std::string &input, CalSpec &spec, std::string &err)
         spec.day.any = true;
     }
     bool possible = false;
-    static const int k_month_days[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    static const int k_month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
 
-    for (int month = 1; month <= 12 && !possible; month++) {
-        if (!spec.month.matches(month)) {
+    /* A day number is not enough: 2025-02-29 passes a generic month table but
+     * can never occur.  Check the selected years and apply the real leap-year
+     * rule, so a fixed non-leap date is rejected at load time instead of
+     * silently producing no next occurrence. */
+    for (int year = 1; year <= 9999 && !possible; year++) {
+        if (!spec.year.matches(year)) {
             continue;
         }
-        int limit = k_month_days[month - 1];
+        bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
 
-        for (int day = 1; day <= limit; day++) {
-            if (spec.day.matches(day)) {
-                possible = true;
-                break;
+        for (int month = 1; month <= 12 && !possible; month++) {
+            if (!spec.month.matches(month)) {
+                continue;
             }
-        }
-        if (spec.day.last) {
-            possible = true;
+            int limit = k_month_days[month - 1];
+
+            if (month == 2 && leap) {
+                limit = 29;
+            }
+            for (int day = 1; day <= limit; day++) {
+                if (spec.day.matches(day)) {
+                    possible = true;
+                    break;
+                }
+            }
+            if (spec.day.last) {
+                possible = true;
+            }
         }
     }
     if (!possible) {

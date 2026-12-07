@@ -141,7 +141,12 @@ void faro_service_on_exit(struct faro_service *svc, int status)
          * start failed (failed flag, STOPPED). */
         if (!signaled && code == 0) {
             svc->state = FARO_STARTED;
-            svc->target = FARO_STARTED;
+            /* Do not overwrite a stop requested while the scripted start was
+             * still running.  The caller sees state=STARTED, target=STOPPED
+             * and has to tear the instance down instead of marking it started. */
+            if (svc->target != FARO_STOPPED) {
+                svc->target = FARO_STARTED;
+            }
             svc->failed = 0;
         } else {
             svc->state = FARO_STOPPED;

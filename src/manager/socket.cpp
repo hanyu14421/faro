@@ -624,6 +624,8 @@ void Manager::socket_event(int idx, int listen_fd)
             }
             if (u.socket_pending.size() >= kQueueCap) {
                 socket_unwatch(idx);
+                note("WARN", "socket " + u.key + ": connection queue full (" +
+                                 std::to_string(kQueueCap) + "); pausing accepts");
             }
         }
         if (svc.svc.state == FARO_STOPPED && u.socket_conn_fd < 0 &&

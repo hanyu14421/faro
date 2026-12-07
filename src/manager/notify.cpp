@@ -421,7 +421,7 @@ void Manager::handle_notify(int idx)
             if (errno != 0 || end == value.c_str() || *end != '\0' ||
                 pid <= 1 || pid > INT_MAX) {
                 note("WARN", "unit " + std::string(u.svc.name) + ": bad MAINPID notification");
-                return;
+                continue;
             }
             pid_t target = static_cast<pid_t>(pid);
 
@@ -473,7 +473,7 @@ void Manager::handle_notify(int idx)
                     if (faro_pidref_open(&ref, target) != 0) {
                         note("WARN", "unit " + std::string(u.svc.name) +
                                          ": rejected MAINPID=" + value);
-                        return;
+                        continue;
                     }
                     target_ticks = ref.start_ticks;
                     if (own == children_.end()) {
@@ -484,8 +484,12 @@ void Manager::handle_notify(int idx)
                     }
                     auto old = children_.find(u.main_pid);
 
+                    /* The old main is no longer the unit's identity, but it
+                     * is still our child.  Keep tracking it so a stop can
+                     * reach it instead of leaving a live orphan behind. */
                     if (old != children_.end()) {
-                        old->second.ignored = true;
+                        old->second.stage = Stage::Retired;
+                        old->second.ignored = false;
                     }
                     if (u.main_pidfd >= 0) {
                         (void)close(u.main_pidfd);

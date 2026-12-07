@@ -16,7 +16,8 @@
 
 namespace faro {
 
-enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4, Reload = 5, StopPost = 6 };
+enum class Stage { None = 0, Pre = 1, Main = 2, Post = 3, Stop = 4, Reload = 5, StopPost = 6,
+                   Retired = 7 };
 enum class ShutdownAction { PowerOff, Halt, Reboot };
 
 /* Classification of operation failures for protocol replies.  Message text is
@@ -231,6 +232,7 @@ private:
     std::vector<std::string> instantiate_stack_;
     bool main_pid_current(const Unit &u) const;
     int signal_main(const Unit &u, int signo, bool group) const;
+    void signal_retired_children(int idx, int signo, bool group);
     void clear_main_identity(Unit &u);
     void resolve_deps(std::string &err);
     void resolve_log_targets();

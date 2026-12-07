@@ -10,6 +10,7 @@
 #include <fstream>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -1934,6 +1935,82 @@ int test_bgprocess_manual_stop_is_not_a_failure()
     return 0;
 }
 
+int test_notify_bad_line_does_not_drop_readiness()
+{
+    if (access("/usr/bin/python3", X_OK) != 0) {
+        return 0;  /* optional environment: skip without a Python 3 runtime */
+    }
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    const std::string script = tree.path + "/notify.py";
+    {
+        std::ofstream out(script);
+        out << "#!/usr/bin/python3\n"
+               "import os, socket, time\n"
+               "path = os.environ['NOTIFY_SOCKET']\n"
+               "if path.startswith('@'):\n"
+               "    path = '\\0' + path[1:]\n"
+               "s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)\n"
+               "s.sendto(b'MAINPID=garbage\\nREADY=1\\n', path)\n"
+               "time.sleep(30)\n";
+        CHECK(out.good());
+    }
+    CHECK(chmod(script.c_str(), 0755) == 0);
+    CHECK(tree.write_unit("early.service",
+                          "type = notify\n"
+                          "command = " + script + "\n"
+                          "start-timeout = 5\n"
+                          "restart = no\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("early.service", err) == 0);
+    int early = manager.index_of("early.service");
+    CHECK(early >= 0);
+    pid_t pid = manager.units()[static_cast<size_t>(early)].main_pid;
+    CHECK(pid > 0);
+
+    bool ready = false;
+    for (int attempt = 0; attempt < 500 && !ready; attempt++) {
+        if (faro_loop_run_once(&loop.loop, 16) < 0) {
+            break;
+        }
+        manager.advance();
+        ready = manager.units()[static_cast<size_t>(early)].svc.state == FARO_STARTED;
+        if (!ready) {
+            usleep(2000);
+        }
+    }
+    if (!ready) {
+        (void)kill(pid, SIGKILL);
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
+        return 1;
+    }
+
+    CHECK(manager.stop("early.service", err) == 0);
+    int status = 0;
+    for (int attempt = 0; attempt < 200; attempt++) {
+        pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid) {
+            break;
+        }
+        if (got < 0 && errno != EINTR) {
+            return 1;
+        }
+        usleep(5000);
+    }
+    manager.handle_child(pid, status);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(early)].svc.state == FARO_STOPPED);
+    return 0;
+}
+
 int test_sigkill_is_failure()
 {
     faro::ServiceSpec spec;
@@ -1941,6 +2018,8 @@ int test_sigkill_is_failure()
     spec.failure_conditions = faro::FailureConditions::ProcessFails;
     CHECK(faro::detail::exit_is_failure(spec, W_EXITCODE(0, SIGKILL)));
     CHECK(!faro::detail::exit_is_failure(spec, W_EXITCODE(0, SIGTERM)));
+    spec.restart = faro::RestartPolicy::OnFailure;
+    CHECK(faro::detail::restart_wanted(spec, true, W_EXITCODE(0, SIGKILL)));
     return 0;
 }
 
@@ -4326,6 +4405,7 @@ int main()
         test_manual_start_cancels_pending_automatic_restart() != 0 ||
         test_unload_reindexes_live_child() != 0 ||
         test_bgprocess_manual_stop_is_not_a_failure() != 0 ||
+        test_notify_bad_line_does_not_drop_readiness() != 0 ||
         test_sigkill_is_failure() != 0) {
         return 1;
     }

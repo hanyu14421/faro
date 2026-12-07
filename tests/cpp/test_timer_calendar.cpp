@@ -27,6 +27,9 @@ void test_valid_and_invalid_expressions()
     CHECK(faro::timer_calendar_valid("*-*-01 00:00:00", err));
     CHECK(!faro::timer_calendar_valid("*-13-01 00:00:00", err));
     CHECK(faro::timer_calendar_valid("*-*-last,1 00:00:00", err));
+    CHECK(faro::timer_calendar_valid("2024-02-29 00:00:00", err));
+    CHECK(!faro::timer_calendar_valid("2025-02-29 00:00:00", err));
+    CHECK(faro::timer_calendar_valid("*-02-29 00:00:00", err));
     CHECK(!faro::timer_calendar_valid("Monx *-*-* 12:30:00", err));
     CHECK(!faro::timer_calendar_valid("*-*-* last:00:00", err));
     CHECK(!err.empty());

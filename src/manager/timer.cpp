@@ -11,6 +11,7 @@
 #include <ctime>
 #include <climits>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -225,10 +226,28 @@ bool read_last_wall(const std::string &path, time_t &out)
 
 bool write_last_wall(const std::string &path, time_t value)
 {
-    std::string tmp = path + ".tmp";
+    /* Readers never take the lock: rename() makes the replacement atomic.
+     * The lock only serialises two writers (for example two managers sharing
+     * a state directory during a handover) so they cannot interleave writes
+     * to the same temporary file. */
+    std::string lock_path = path + ".lock";
+    int lock_fd = open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+
+    if (lock_fd < 0) {
+        return false;
+    }
+    while (flock(lock_fd, LOCK_EX) != 0) {
+        if (errno != EINTR) {
+            (void)close(lock_fd);
+            return false;
+        }
+    }
+    std::string tmp = path + ".tmp." + std::to_string(static_cast<long long>(getpid()));
     FILE *f = fopen(tmp.c_str(), "we");
 
     if (f == nullptr) {
+        (void)flock(lock_fd, LOCK_UN);
+        (void)close(lock_fd);
         return false;
     }
     bool ok = fprintf(f, "%lld\n", static_cast<long long>(value)) > 0;
@@ -238,6 +257,8 @@ bool write_last_wall(const std::string &path, time_t value)
     if (!ok) {
         (void)unlink(tmp.c_str());
     }
+    (void)flock(lock_fd, LOCK_UN);
+    (void)close(lock_fd);
     return ok;
 }
 

@@ -63,6 +63,13 @@ void Manager::handle_stop_timer(int idx)
                        ? faro_cgroup_has_procs(u.file.spec.cgroup_path.c_str())
                        : -1;
     bool tracked = u.svc.pid > 0 || u.aux_pid > 0 || u.main_pid > 0;
+
+    for (const auto &child : children_) {
+        if (child.second.unit == idx && child.second.stage == Stage::Retired) {
+            tracked = true;
+            break;
+        }
+    }
     bool cg_alive = cg_procs > 0;
     bool cg_unknown = cg_wait && cg_procs < 0;
     bool alive = tracked || cg_alive || cg_unknown;
@@ -166,6 +173,7 @@ void Manager::handle_stop_timer(int idx)
             }
         }
     }
+    signal_retired_children(idx, sig, u.file.spec.kill_mode != KillMode::Process);
     u.stop_final_sent = true;
     u.stop_deadline_ns = now + k_cgroup_kill_grace_ns;
     rearm(k_cgroup_poll_ns);

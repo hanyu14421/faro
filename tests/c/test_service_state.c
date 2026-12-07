@@ -70,6 +70,18 @@ static int test_scripted_lifecycle(void)
     CHECK(svc.target == FARO_STARTED);
     CHECK(svc.failed == 0);
 
+    /* A stop request issued while the start script is still running must
+     * survive its successful exit. */
+    faro_service_init(&svc, "setup-stop", FARO_TYPE_SCRIPTED);
+    CHECK(faro_service_request_start(&svc) == 0);
+    faro_service_on_spawned(&svc, 224);
+    CHECK(faro_service_request_stop(&svc) == 3);
+    CHECK(svc.target == FARO_STOPPED);
+    faro_service_on_exit(&svc, 0);
+    CHECK(svc.state == FARO_STARTED);
+    CHECK(svc.target == FARO_STOPPED);
+    CHECK(svc.failed == 0);
+
     faro_service_init(&svc, "setup-fails", FARO_TYPE_SCRIPTED);
     CHECK(faro_service_request_start(&svc) == 0);
     faro_service_on_spawned(&svc, 223);
@@ -109,6 +121,15 @@ static int test_target_changes_and_failure_classification(void)
     CHECK(svc.failed == 1);
 
     CHECK(faro_service_request_start(&svc) == 0);
+    CHECK(svc.failed == 0);
+
+    /* A SIGKILL that completes an explicit stop is not a failure.  The
+     * target distinguishes an operator stop from an OOM kill. */
+    faro_service_on_spawned(&svc, 303);
+    CHECK(faro_service_request_stop(&svc) == 0);
+    faro_service_on_exit(&svc, SIGKILL);
+    CHECK(svc.state == FARO_STOPPED);
+    CHECK(svc.target == FARO_STOPPED);
     CHECK(svc.failed == 0);
     return 0;
 }

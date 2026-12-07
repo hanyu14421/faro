@@ -262,6 +262,10 @@ void Manager::stop_unit(int idx)
         return;
     }
 
+    if (u.svc.state == FARO_STOPPING || u.svc.state == FARO_STARTED) {
+        signal_retired_children(idx, stop_signal_of(u),
+                                u.file.spec.kill_mode != KillMode::Process);
+    }
     if (u.stop_timer < 0) {
         uint64_t timeout_ns =
             static_cast<uint64_t>(std::max(0, u.file.spec.stop_timeout_sec)) * k_ns_per_sec;
@@ -271,6 +275,25 @@ void Manager::stop_unit(int idx)
             delay_ns = k_cgroup_poll_ns;
         }
         arm_stop_timer(idx, delay_ns);
+    }
+}
+
+void Manager::signal_retired_children(int idx, int signo, bool group)
+{
+    for (const auto &child : children_) {
+        if (child.second.unit != idx || child.second.stage != Stage::Retired) {
+            continue;
+        }
+        pid_t pid = child.first;
+
+        if (pid <= 0) {
+            continue;
+        }
+        if (group) {
+            (void)faro_signal_service(pid, signo);
+        } else {
+            (void)kill(pid, signo);
+        }
     }
 }
 
@@ -293,6 +316,9 @@ void Manager::handle_child(pid_t pid, int status)
     bool ignored = it->second.ignored;
     children_.erase(it);
     if (ignored) {
+        return;
+    }
+    if (stage == Stage::Retired) {
         return;
     }
     if (idx < 0 || idx >= static_cast<int>(units_.size())) {

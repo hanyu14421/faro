@@ -342,60 +342,6 @@ int Manager::signal_unit(const std::string &name, int signo, std::string &err)
     return 0;
 }
 
-int Manager::add_dep(int idx, const std::string &kind, const std::string &dep, std::string &err)
-{
-    int dep_idx = index_of(dep);
-
-    if (dep_idx < 0) {
-        err = "dependency not found: " + dep;
-        return -1;
-    }
-    if (dep_idx == idx) {
-        err = "unit cannot depend on itself";
-        return -1;
-    }
-
-    std::vector<int> *list = nullptr;
-    if (kind == "requires" || kind == "require") {
-        list = &units_[static_cast<size_t>(idx)].reqs;
-    } else if (kind == "wants" || kind == "want") {
-        list = &units_[static_cast<size_t>(idx)].wants;
-    } else if (kind == "after") {
-        list = &units_[static_cast<size_t>(idx)].after;
-    } else {
-        err = "unknown dependency kind: " + kind;
-        return -1;
-    }
-    if (std::find(list->begin(), list->end(), dep_idx) == list->end()) {
-        list->push_back(dep_idx);
-    }
-    return 0;
-}
-
-int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, std::string &err)
-{
-    int dep_idx = index_of(dep);
-
-    if (dep_idx < 0) {
-        err = "dependency not found: " + dep;
-        return -1;
-    }
-
-    std::vector<int> *list = nullptr;
-    if (kind == "requires" || kind == "require") {
-        list = &units_[static_cast<size_t>(idx)].reqs;
-    } else if (kind == "wants" || kind == "want") {
-        list = &units_[static_cast<size_t>(idx)].wants;
-    } else if (kind == "after") {
-        list = &units_[static_cast<size_t>(idx)].after;
-    } else {
-        err = "unknown dependency kind: " + kind;
-        return -1;
-    }
-    list->erase(std::remove(list->begin(), list->end(), dep_idx), list->end());
-    return 0;
-}
-
 void Manager::shutdown(ShutdownAction action)
 {
     shutdown_action_ = action;
@@ -653,7 +599,7 @@ void Manager::advance()
                 }
             }
             if (broken) {
-                fail_start(static_cast<int>(i), "required dependency failed", false);
+                fail_start(static_cast<int>(i), "required dependency failed", true);
                 changed = true;
                 continue;
             }

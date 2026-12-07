@@ -417,7 +417,7 @@ void Manager::sweep_failures()
                         note("ERR", "unit " + std::string(other.svc.name) +
                                          ": milestone dependency " +
                                          std::string(u.svc.name) + " failed during start");
-                        fail_start(static_cast<int>(j), "milestone dependency failed", false);
+                        fail_start(static_cast<int>(j), "milestone dependency failed", true);
                     }
                     continue;
                 }
@@ -425,24 +425,15 @@ void Manager::sweep_failures()
                     other.svc.target == FARO_STOPPED) {
                     continue;
                 }
-                if (!other.svc.failed) {
-                    note("ERR", "unit " + std::string(other.svc.name) +
-                                     ": required dependency " +
-                                     std::string(u.svc.name) + " failed");
-                }
-                other.svc.failed = 1;
-                other.svc.last_status = 1;
-                other.failure_propagated = false;
-                other.svc.target = FARO_STOPPED;
-                if (other.svc.state == FARO_STOPPED) {
-                    other.keep_failed_after_stop = false;
-                    continue;
-                }
-                if (other.svc.state == FARO_STOPPING && other.keep_failed_after_stop) {
-                    continue;
-                }
-                other.keep_failed_after_stop = true;
-                stop_unit(static_cast<int>(j));
+                note("ERR", "unit " + std::string(other.svc.name) +
+                                 ": required dependency " +
+                                 std::string(u.svc.name) + " failed");
+
+                /* dinit allows the dependent's own restart policy to react to a
+                 * dependency failure.  fail_start() applies that policy and
+                 * respects the per-unit restart limit, so a permanently dead
+                 * dependency still terminates the retry loop. */
+                fail_start(static_cast<int>(j), "required dependency failed", true);
             }
         }
     }

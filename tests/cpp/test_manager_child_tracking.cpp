@@ -2115,6 +2115,126 @@ int test_force_restart_restarts_hard_dependents()
     return 0;
 }
 
+int test_runtime_add_dep_rejects_cycle()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("a.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = b.service\n"));
+    CHECK(tree.write_unit("b.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    int a = manager.index_of("a.service");
+    int b = manager.index_of("b.service");
+    CHECK(a >= 0 && b >= 0);
+    size_t before = manager.units()[static_cast<size_t>(b)].reqs.size();
+    CHECK(manager.add_dep(b, "requires", "a.service", err) != 0);
+    CHECK(err.find("cycle") != std::string::npos);
+    CHECK(manager.units()[static_cast<size_t>(b)].reqs.size() == before);
+    CHECK(std::find(manager.units()[static_cast<size_t>(b)].reqs.begin(),
+                    manager.units()[static_cast<size_t>(b)].reqs.end(), a) ==
+          manager.units()[static_cast<size_t>(b)].reqs.end());
+    return 0;
+}
+
+int test_runtime_dep_edit_requires_stopped_unit()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("a.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = b.service\n"));
+    CHECK(tree.write_unit("b.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    int a = manager.index_of("a.service");
+    int b = manager.index_of("b.service");
+    CHECK(a >= 0 && b >= 0);
+    CHECK(manager.start("a.service", err) == 0);
+    manager.advance();
+    pid_t apid = manager.units()[static_cast<size_t>(a)].main_pid;
+    pid_t bpid = manager.units()[static_cast<size_t>(b)].main_pid;
+    CHECK(apid > 0 && bpid > 0);
+    CHECK(manager.rm_dep(a, "requires", "b.service", err) != 0);
+    CHECK(err.find("must be stopped") != std::string::npos);
+    CHECK(manager.stop("a.service", err) == 0);
+    int status = 0;
+    CHECK(waitpid(apid, &status, 0) == apid);
+    manager.handle_child(apid, status);
+    CHECK(waitpid(bpid, &status, 0) == bpid);
+    manager.handle_child(bpid, status);
+    return 0;
+}
+
+int test_dependency_failure_applies_dependent_restart_policy()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"
+                          "depends-on = db.service\n"
+                          "restart = always\n"));
+    CHECK(tree.write_unit("db.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+    CHECK(manager.load(err));
+    CHECK(manager.start("app.service", err) == 0);
+    manager.advance();
+    int app = manager.index_of("app.service");
+    int db = manager.index_of("db.service");
+    CHECK(app >= 0 && db >= 0);
+    CHECK(manager.units()[static_cast<size_t>(app)].svc.state == FARO_STARTED);
+    pid_t app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    pid_t db_pid = manager.units()[static_cast<size_t>(db)].main_pid;
+    CHECK(app_pid > 0 && db_pid > 0);
+
+    /* A hard dependency dying is a failure even though it was never told to
+     * stop; the dependent must apply its own restart policy. */
+    CHECK(kill(db_pid, SIGKILL) == 0);
+    int status = 0;
+    CHECK(waitpid(db_pid, &status, 0) == db_pid);
+    manager.handle_child(db_pid, status);
+    manager.advance();
+    CHECK(manager.units()[static_cast<size_t>(app)].restart_count > 0);
+
+    /* The restart path stops the old process before any replacement.  Reap it
+     * and stop the replacement so the test leaves no timer or child behind. */
+    CHECK(waitpid(app_pid, &status, 0) == app_pid);
+    manager.handle_child(app_pid, status);
+    manager.advance();
+    app_pid = manager.units()[static_cast<size_t>(app)].main_pid;
+    if (app_pid > 0) {
+        CHECK(manager.stop("app.service", err) == 0);
+        CHECK(waitpid(app_pid, &status, 0) == app_pid);
+        manager.handle_child(app_pid, status);
+    }
+    return 0;
+}
+
 int test_pin_started_failure_removes_pin()
 {
     TempTree tree;
@@ -2432,6 +2552,9 @@ int main()
         test_restart_refuses_active_hard_dependent() != 0 ||
         test_pin_started_dependent_blocks_force_restart() != 0 ||
         test_force_restart_restarts_hard_dependents() != 0 ||
+        test_runtime_add_dep_rejects_cycle() != 0 ||
+        test_runtime_dep_edit_requires_stopped_unit() != 0 ||
+        test_dependency_failure_applies_dependent_restart_policy() != 0 ||
         test_pin_started_failure_removes_pin() != 0 ||
         test_pin_started_takes_effect_while_stopping() != 0 ||
         test_restart_requires_started_state() != 0 ||

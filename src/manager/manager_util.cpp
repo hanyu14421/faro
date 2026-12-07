@@ -503,4 +503,100 @@ void child_cb(pid_t pid, int status, void *user)
 }
 
 }  // namespace detail
+
+int Manager::add_dep(int idx, const std::string &kind, const std::string &dep, std::string &err)
+{
+    int dep_idx = index_of(dep);
+
+    if (dep_idx < 0) {
+        err = "dependency not found: " + dep;
+        return -1;
+    }
+    if (dep_idx == idx) {
+        err = "unit cannot depend on itself";
+        return -1;
+    }
+
+    Unit &u = units_[static_cast<size_t>(idx)];
+
+    if (u.svc.state != FARO_STOPPED) {
+        err = "unit must be stopped to change dependencies: " + u.key;
+        return -1;
+    }
+    std::vector<int> *list = nullptr;
+    bool hard = false;
+
+    if (kind == "requires" || kind == "require") {
+        list = &u.reqs;
+        hard = true;
+    } else if (kind == "wants" || kind == "want") {
+        list = &u.wants;
+    } else if (kind == "after") {
+        list = &u.after;
+    } else {
+        err = "unknown dependency kind: " + kind;
+        return -1;
+    }
+    bool added = false;
+
+    if (std::find(list->begin(), list->end(), dep_idx) == list->end()) {
+        list->push_back(dep_idx);
+        added = true;
+    }
+    if (hard) {
+        std::string cycle;
+
+        if (!hard_dependency_cycle(cycle)) {
+            if (added) {
+                list->pop_back();
+            }
+            err = cycle;
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int Manager::rm_dep(int idx, const std::string &kind, const std::string &dep, std::string &err)
+{
+    int dep_idx = index_of(dep);
+
+    if (dep_idx < 0) {
+        err = "dependency not found: " + dep;
+        return -1;
+    }
+    Unit &u = units_[static_cast<size_t>(idx)];
+
+    if (u.svc.state != FARO_STOPPED) {
+        err = "unit must be stopped to change dependencies: " + u.key;
+        return -1;
+    }
+    std::vector<int> *list = nullptr;
+    bool hard = false;
+
+    if (kind == "requires" || kind == "require") {
+        list = &u.reqs;
+        hard = true;
+    } else if (kind == "wants" || kind == "want") {
+        list = &u.wants;
+    } else if (kind == "after") {
+        list = &u.after;
+    } else {
+        err = "unknown dependency kind: " + kind;
+        return -1;
+    }
+    list->erase(std::remove(list->begin(), list->end(), dep_idx), list->end());
+    Unit &d = units_[static_cast<size_t>(dep_idx)];
+
+    /* Removing the last activation edge releases a dependency-only unit, as a
+     * normal stop of the dependent would.  Ordered-only edges do not activate. */
+    if ((hard || list == &u.wants) && d.auto_pulled &&
+        d.svc.state != FARO_STOPPED) {
+        std::string release_err;
+
+        (void)release_unit(std::string(d.svc.name), release_err);
+    }
+    return 0;
+}
+
 }  // namespace faro

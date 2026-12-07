@@ -167,6 +167,13 @@ rejected by this rule.
 
 - `before` — the reverse ordering; it is resolved into `after` on the target at load time.
 
+Runtime `add-dep` / `rm-dep` edits are accepted only while the dependent unit
+is `STOPPED`.  Adding a hard edge validates the whole hard graph and rolls the
+edge back if it would create a cycle.  Removing the last `requires` / `wants`
+edge releases a dependency-only activation, so the dependency stops if nothing
+else needs it.  These guards are Faro-specific safety around graph edits; dinit
+performs the equivalent checks internally.
+
 Activation is explicit and cascading: starting a unit starts what it requires
 and wants, in dependency order. An explicit `start` of an already-running
 dependency activation promotes it to explicit, so it survives its former
@@ -177,9 +184,10 @@ stopped. This release is recursive, so `app -> cache -> tmpfiles` collapses
 from the leaves when `app` stops.
 
 A failed hard dependency stops and fails its active dependents recursively.
-Failure propagation does not apply this unit's own `restart` policy to those
-dependents, so a permanently failed dependency cannot cause an unbounded retry
-loop. A forced operator stop also stops hard dependents recursively; the
+Each dependent then applies its own `restart` policy, bounded by its
+`restart-limit-count` / `restart-limit-interval` window, so a permanently
+failed dependency cannot retry forever.  This matches dinit 0.23 rather than
+silently suppressing the dependent's policy. A forced operator stop also stops hard dependents recursively; the
 dependency waits until those dependents have actually reached `STOPPED`
 before signalling its own process. While it is waiting, an explicit `start`
 of the dependency cancels the deferred stop and leaves the process running.

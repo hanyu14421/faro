@@ -371,8 +371,24 @@ void Manager::handle_notify(int idx)
         if (line.empty()) {
             continue;
         }
+        /* Accept CRLF and tolerate whitespace around the key.  Values keep
+         * their internal spaces because STATUS= legitimately contains them. */
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        size_t first = 0;
+
+        while (first < line.size() &&
+               (line[first] == ' ' || line[first] == '\t')) {
+            first++;
+        }
+        line.erase(0, first);
         size_t eq = line.find('=');
         std::string key = (eq == std::string::npos) ? line : line.substr(0, eq);
+
+        while (!key.empty() && (key.back() == ' ' || key.back() == '\t')) {
+            key.pop_back();
+        }
         std::string value = field_value(line, eq);
 
         if (key == "READY" && value == "1") {
@@ -441,10 +457,9 @@ void Manager::handle_notify(int idx)
                 /* A Pre/Post/Reload/Stop hook is manager-owned and short lived;
                  * letting it claim MAINPID would make the service lose its
                  * real process when the hook exits. */
-                bool auxiliary_own = own != children_.end() &&
-                                     own->second.unit == idx &&
-                                     (own->second.stage != Stage::Main ||
-                                      own->second.ignored);
+                bool auxiliary_own =
+                    own != children_.end() && own->second.unit == idx &&
+                    (own->second.stage != Stage::Main || own->second.ignored);
                 bool belongs = target == sender || is_descendant(target, u.main_pid) ||
                                is_descendant(target, sender);
 

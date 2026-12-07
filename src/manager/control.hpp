@@ -85,6 +85,8 @@ private:
     ControlOutcome do_signal_unit(int idx, int signo);
     ControlOutcome do_wake_unit(int idx);
     ControlOutcome do_release_unit(int idx, bool unpin);
+    ControlOutcome do_pin_unit(int idx, bool started);
+    ControlOutcome do_unpin_unit(int idx);
     ControlOutcome do_install_dep(int from, const std::string &kind,
                                   const std::string &dep, bool activate);
     ControlOutcome do_remove_dep(int from, const std::string &kind,

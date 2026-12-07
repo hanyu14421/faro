@@ -213,6 +213,35 @@ Control::ControlOutcome Control::do_remove_dep(int from, const std::string &kind
     return out;
 }
 
+Control::ControlOutcome Control::do_pin_unit(int idx, bool started)
+{
+    ControlOutcome out;
+    const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
+    bool active = u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING;
+
+    if ((started && !active) || (!started && active)) {
+        out.rc = -1;
+        out.message = started
+                          ? "start --pin is needed to pin a stopped unit started"
+                          : "stop --pin is needed to pin a running unit stopped";
+        return out;
+    }
+    out.rc = mgr_.pin_unit(idx, started ? FARO_PIN_STARTED : FARO_PIN_STOPPED,
+                           out.message);
+    if (out.rc != 0) {
+        out.error = mgr_.last_operation_error();
+    }
+    return out;
+}
+
+Control::ControlOutcome Control::do_unpin_unit(int idx)
+{
+    ControlOutcome out;
+
+    mgr_.set_pinned(idx, false);
+    return out;
+}
+
 Control::ControlOutcome Control::do_shutdown_action(ShutdownAction action)
 {
     ControlOutcome out;
@@ -822,38 +851,16 @@ void Control::handle_line(int fd, const std::string &line)
                         "pin needs state started or stopped");
             return;
         }
-        const Unit &u = mgr_.units()[static_cast<size_t>(idx)];
-        bool active = u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING;
-
-        if ((state == "started" && !active) ||
-            (state == "stopped" && active)) {
-            reply_operation_error(fd, req, cmd,
-                             state == "started"
-                                 ? "start --pin is needed to pin a stopped unit started"
-                                 : "stop --pin is needed to pin a running unit stopped");
-            return;
-        }
-        if (mgr_.pin_unit(idx, state == "started" ? FARO_PIN_STARTED : FARO_PIN_STOPPED, err) != 0) {
-            reply_operation_error(fd, req, cmd, err);
+        ControlOutcome out = do_pin_unit(idx, state == "started");
+        if (out.rc != 0) {
+            reply_operation_error(fd, req, cmd, out.message, out.error);
         } else {
             reply_ok(fd, req);
         }
         return;
     }
     if (cmd == "unpin") {
-        mgr_.set_pinned(idx, false);
-        reply_ok(fd, req);
-        return;
-    }
-    if (cmd == "shutdown" || cmd == "reboot" || cmd == "poweroff" || cmd == "halt") {
-        ShutdownAction action;
-
-        if (!action_from(f, cmd, action)) {
-            reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST",
-                        "shutdown action must be reboot, halt, poweroff or shutdown");
-            return;
-        }
-        mgr_.shutdown(action);
+        (void)do_unpin_unit(idx);
         reply_ok(fd, req);
         return;
     }

@@ -420,7 +420,7 @@ void Control::handle_binary_packet(int fd, const std::string &packet)
             drop_fd(fd);
             return;
         }
-        mgr_.set_pinned(idx, false);
+        (void)do_unpin_unit(idx);
         reply_raw(fd, std::string(1, static_cast<char>(kAck)));
         return;
     }

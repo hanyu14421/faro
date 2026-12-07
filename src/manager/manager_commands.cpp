@@ -103,7 +103,7 @@ int Manager::start(const std::string &name, std::string &err,
         err = "unit has load errors: " + name;
         return -1;
     }
-    if (u.svc.pinned == 1) {
+    if (u.svc.pinned == FARO_PIN_STOPPED) {
         err = "unit is pinned-stopped: " + name;
         return -1;
     }
@@ -252,7 +252,7 @@ int Manager::release_unit(const std::string &name, std::string &err)
      * active unit still depends on.  It does make the unit releasable when
      * that last dependent goes away. */
     u.auto_pulled = true;
-    if (u.svc.pinned != 0) {
+    if (u.svc.pinned != FARO_PIN_NONE) {
         return 0;
     }
     if (u.svc.state != FARO_STOPPED && !has_active_dependent(idx)) {
@@ -280,7 +280,7 @@ int Manager::restart_service(const std::string &name, std::string &err, bool for
         err = "unit is pinned-started: " + name;
         return -1;
     }
-    if (u.svc.pinned != 0) {
+    if (u.svc.pinned != FARO_PIN_NONE) {
         err = "unit is pinned: " + name;
         return -1;
     }
@@ -505,7 +505,7 @@ void Manager::advance()
             if (u.svc.state != FARO_STOPPED || u.svc.target != FARO_STARTED) {
                 continue;
             }
-            if (u.svc.failed != 0 || u.svc.pinned == 1) {
+            if (u.svc.failed != 0 || u.svc.pinned == FARO_PIN_STOPPED) {
                 continue;
             }
 

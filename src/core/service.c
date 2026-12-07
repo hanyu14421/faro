@@ -54,7 +54,7 @@ int faro_service_request_start(struct faro_service *svc)
     if (svc == NULL) {
         return -EINVAL;
     }
-    if (svc->pinned != 0) {
+    if (svc->pinned == FARO_PIN_STOPPED) {
         return -EPERM;
     }
 
@@ -82,6 +82,9 @@ int faro_service_request_stop(struct faro_service *svc)
 {
     if (svc == NULL) {
         return -EINVAL;
+    }
+    if (svc->pinned == FARO_PIN_STARTED) {
+        return -EPERM;
     }
 
     switch (svc->state) {

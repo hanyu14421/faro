@@ -186,7 +186,9 @@ int main(int argc, char **argv)
                 "          --force  stop/restart even when hard dependents must stop too\n"
                 "          --pin    start/stop and pin the requested state\n"
                 "          pin UNIT started|stopped\n"
-                "          is-failed list [--templates] catlog signal setenv unsetenv shutdown version\n"
+                "          is-failed list [--templates] catlog signal setenv unsetenv getallenv\n"
+                "          trigger untrigger settrigger UNIT on|off unsettrigger\n"
+                "          shutdown version\n"
                 "          catlog UNIT [LINES]  (without LINES: print the log path)\n"
                 "          trigger untrigger\n"
                 "          shutdown poweroff halt reboot\n"
@@ -213,7 +215,12 @@ int main(int argc, char **argv)
         request = "{\"req\":\"1\",\"cmd\":\"shutdown\",\"action\":" +
                   faro::quote(cmd) + "}";
     }
-    if (cmd == "pin") {
+    if (cmd == "settrigger") {
+        std::string value = extra_key.empty() ? "true" : extra_key;
+        request = "{\"req\":\"1\",\"cmd\":\"settrigger\",\"name\":" +
+                  faro::quote(unit) + ",\"value\":" + faro::quote(value) + "}";
+    }
+    else if (cmd == "pin") {
         if (extra_key.empty()) {
             std::fprintf(stderr, "faro-ctl: pin needs started or stopped\n");
             return 2;
@@ -282,6 +289,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (cmd == "getallenv") {
+        if (f.count("ok") != 0 && f.at("ok") == "true") {
+            for (const std::string &item : array_items(get(f, "environment"))) {
+                std::printf("%s\n", item.c_str());
+            }
+            return 0;
+        }
+    }
     if (cmd == "status") {
         if (f.count("ok") != 0 && f.at("ok") == "true") {
             std::printf("Name:        %s\n", get(f, "unit").c_str());
@@ -292,7 +307,7 @@ int main(int argc, char **argv)
             std::printf("Target:      %s\n", get(f, "target").c_str());
             std::printf("Failed:      %s\n", get(f, "failed").c_str());
             std::printf("Last status: %s\n", get(f, "last_status").c_str());
-            std::printf("Pinned:      %s\n", get(f, "pinned").c_str());
+            std::printf("Pinned:      %s\n", get(f, "pin").c_str());
             std::printf("PID:         %s\n", get(f, "pid").c_str());
             std::printf("Generation:  %s\n", get(f, "generation").c_str());
             std::printf("Restarts:    %s\n", get(f, "restart_count").c_str());

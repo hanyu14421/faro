@@ -193,6 +193,7 @@ public:
 
     std::string status_json(int idx) const;
     std::string list_json(bool include_templates = false) const;
+    std::string environment_json() const;
 
     void note(const char *level, const std::string &msg);
 

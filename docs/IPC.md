@@ -83,7 +83,7 @@ and control commands all appear without scattered emit calls.
 |---|---|---|
 | `hello`, `ping` | read | handshake |
 | `version`, `help` | read | |
-| `status` | read | returns unit fields |
+| `status` | read | returns unit fields, including directional `pin` (`none`/`stopped`/`started`) |
 | `subscribe` | stream mode: ack + snapshot + unit/unit-removed events |
 | `list` | read | returns `units`; optional `templates:true` also returns on-disk template bases as `base@` |
 | `is-started`, `is-failed` | read | returns `value` as `"true"` / `"false"` |
@@ -94,6 +94,8 @@ and control commands all appear without scattered emit calls.
 | `release`, `wake`, `pin`, `unpin` | mutate | |
 | `signal` | mutate | `signal` is a number or a name (`TERM`, `SIGKILL`, …) |
 | `setenv`, `unsetenv` | mutate | manager environment for future starts |
+| `getallenv` | read | returns `environment` as `NAME=value` strings (dinit `ALLENV`, reply 78) |
+| `settrigger`, `unsettrigger` | mutate | dinit spellings; `settrigger` accepts `value` `on`/`off`; `trigger`/`untrigger` remain aliases |
 | `shutdown` | mutate | stops everything, manager exits when idle; optional `action` is `poweroff` (default), `halt` or `reboot` |
 | `add-dep`, `rm-dep` | mutate | in-memory graph edit; `kind` is `requires`/`wants`/`milestone`/`after` (or the dinitctl aliases `need`/`regular`, `waits-for`, `depends-ms`), `dep` is a unit name |
 | `enable`, `disable` | mutate | `boot.d` links; `enable` also starts the unit |

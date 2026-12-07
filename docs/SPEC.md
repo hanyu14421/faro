@@ -967,7 +967,7 @@ is the only command whose reply is not a single object.
 Implemented: parsing, four-state machine, activation, process/scripted,
 `faro-exec-start-pre`/`faro-exec-start-post`, `stop-command`, `term-signal`, restart with
 limit, control socket, status/list/is-started/is-failed/catlog/pin/unpin/
-signal/restart/release/wake/add-dep/rm-dep/setenv/unsetenv/reload/environment/
+signal/restart/release/wake/add-dep/rm-dep/getallenv/setenv/unsetenv/reload/environment/
 shutdown, enable/disable/is-enabled/mask/unmask/unload, `boot.d` startup,
 manager environment file, host/container probe, text logs, checker.
 

@@ -27,13 +27,21 @@ enum faro_type {
     FARO_TYPE_TRIGGERED
 };
 
+/* Pins are orthogonal to target state, as in dinit: a service may be pinned
+ * stopped, pinned started, or unpinned. */
+enum faro_pin {
+    FARO_PIN_NONE = 0,
+    FARO_PIN_STOPPED = 1,
+    FARO_PIN_STARTED = 2
+};
+
 struct faro_service {
     char name[64];
     enum faro_type type;
     enum faro_state state;
     enum faro_state target;
     int failed;          /* 0/1 */
-    int pinned;          /* 0 = unpinned, 1 = pinned stopped */
+    int pinned;          /* enum faro_pin */
     int last_status;     /* raw wait(2) status of the last exit */
     int restart_count;
     pid_t pid;

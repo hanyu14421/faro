@@ -22,7 +22,8 @@ using detail::signal_from_text;
 
 bool Control::truthy(const std::string &value)
 {
-    return value == "true" || value == "1" || value == "yes";
+    return value == "true" || value == "1" || value == "yes" ||
+           value == "on";
 }
 
 bool Control::allowed_mutation(int fd) const
@@ -225,6 +226,13 @@ void Control::handle_line(int fd, const std::string &line)
                           ",\"ok\":\"true\",\"dinit_reply\":63," + list.substr(1));
         return;
     }
+    if (cmd == "getallenv") {
+        std::string env = mgr_.environment_json();
+
+        reply(fd, "{\"req\":" + quote(req) +
+                      ",\"ok\":\"true\",\"dinit_reply\":78," + env.substr(1));
+        return;
+    }
     if (cmd == "setenv") {
         if (f.count("name") == 0 || f.count("value") == 0) {
             reply_error(fd, req, "FARO.E.IPC.BAD_REQUEST", "setenv needs name and value");
@@ -370,7 +378,7 @@ void Control::handle_line(int fd, const std::string &line)
     if (cmd == "start" && pin_requested) {
         /* dinit pins before it requests the start, so the pin covers the
          * STARTING transition as well. */
-        if (mgr_.pin_unit(idx, 2, err) != 0) {
+        if (mgr_.pin_unit(idx, FARO_PIN_STARTED, err) != 0) {
             reply_operation_error(fd, req, cmd, err);
             return;
         }
@@ -406,7 +414,7 @@ void Control::handle_line(int fd, const std::string &line)
         if (mgr_.stop(name, err, force) != 0) {
             reply_operation_error(fd, req, cmd, err);
         } else if (pin_requested) {
-            if (mgr_.pin_unit(idx, 1, err) != 0) {
+            if (mgr_.pin_unit(idx, FARO_PIN_STOPPED, err) != 0) {
                 reply_operation_error(fd, req, cmd, err);
                 return;
             }
@@ -455,8 +463,21 @@ void Control::handle_line(int fd, const std::string &line)
         }
         return;
     }
-    if (cmd == "trigger" || cmd == "untrigger") {
-        if (mgr_.trigger_unit(name, cmd == "trigger", err) != 0) {
+    if (cmd == "trigger" || cmd == "untrigger" ||
+        cmd == "settrigger" || cmd == "unsettrigger") {
+        bool on = cmd == "trigger" || cmd == "settrigger";
+
+        if (cmd == "settrigger") {
+            if (f.count("value") != 0) {
+                on = truthy(f.at("value"));
+            } else if (f.count("trigger") != 0) {
+                on = truthy(f.at("trigger"));
+            }
+        }
+        if (cmd == "unsettrigger") {
+            on = false;
+        }
+        if (mgr_.trigger_unit(name, on, err) != 0) {
             reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);
@@ -482,7 +503,7 @@ void Control::handle_line(int fd, const std::string &line)
                                  : "stop --pin is needed to pin a running unit stopped");
             return;
         }
-        if (mgr_.pin_unit(idx, state == "started" ? 2 : 1, err) != 0) {
+        if (mgr_.pin_unit(idx, state == "started" ? FARO_PIN_STARTED : FARO_PIN_STOPPED, err) != 0) {
             reply_operation_error(fd, req, cmd, err);
         } else {
             reply_ok(fd, req);

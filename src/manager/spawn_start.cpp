@@ -27,7 +27,7 @@ int Manager::start_unit(int idx)
     /* dinit: a stop-pinned service is never marked active, including when a
      * hard dependent pulls it in.  The dependent then stays blocked instead
      * of starting on top of a service the operator pinned down. */
-    if (u.svc.pinned == 1) {
+    if (u.svc.pinned == FARO_PIN_STOPPED) {
         return 0;
     }
     /* An explicit start supersedes a delayed automatic retry. */
@@ -281,10 +281,10 @@ void Manager::fail_start(int idx, const std::string &why, bool allow_restart)
         }
         return;
     }
-    if (u.svc.pinned == 2) {
+    if (u.svc.pinned == FARO_PIN_STARTED) {
         /* dinit clears a start pin when the pinned service fails to start,
          * whichever path detected the failure. */
-        u.svc.pinned = 0;
+        u.svc.pinned = FARO_PIN_NONE;
         refresh_pin_propagation();
         note("INFO", "unit " + std::string(u.svc.name) +
                          ": pin removed after failed start");

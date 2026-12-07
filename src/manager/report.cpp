@@ -25,7 +25,9 @@ std::string Manager::status_json(int idx) const
     out += "\"state\":" + quote(faro_state_name(u.svc.state)) + ",";
     out += "\"target\":" + quote(faro_state_name(u.svc.target)) + ",";
     out += "\"failed\":" + std::string(u.svc.failed != 0 ? "true" : "false") + ",";
-    out += "\"pinned\":" + std::string(u.svc.pinned != 0 ? "true" : "false") + ",";
+    out += "\"pinned\":" + std::string(u.svc.pinned != FARO_PIN_NONE ? "true" : "false") + ",";
+    out += "\"pin\":" + quote(u.svc.pinned == FARO_PIN_STOPPED ? "stopped" :
+                               u.svc.pinned == FARO_PIN_STARTED ? "started" : "none") + ",";
     out += "\"dept_pinned\":" + std::string(u.dept_pinned_started ? "true" : "false") + ",";
     out += "\"pid\":\"" + std::to_string(u.svc.pid) + "\",";
     out += "\"generation\":\"" + std::to_string(u.svc.generation) + "\",";
@@ -95,6 +97,20 @@ std::string Manager::list_json(bool include_templates) const
     return out;
 }
 
+std::string Manager::environment_json() const
+{
+    std::string out = "{\"environment\":[";
+
+    for (size_t i = 0; i < env_.size(); i++) {
+        if (i > 0) {
+            out += ",";
+        }
+        out += quote(env_[i].first + "=" + env_[i].second);
+    }
+    out += "]}";
+    return out;
+}
+
 void Manager::set_pinned(int idx, bool on)
 {
     if (idx < 0 || idx >= static_cast<int>(units_.size())) {
@@ -106,23 +122,24 @@ void Manager::set_pinned(int idx, bool on)
         /* Pin the service in its current stable state.  A running service is
          * pinned started and must not be stopped by pin itself. */
         if (u.svc.state == FARO_STARTED || u.svc.state == FARO_STARTING) {
-            u.svc.pinned = 2;
+            u.svc.pinned = FARO_PIN_STARTED;
             if (u.stop_deferred) {
                 u.stop_deferred = false;
                 u.stop_propagated = false;
                 u.svc.target = FARO_STARTED;
             }
         } else {
-            u.svc.pinned = 1;
+            u.svc.pinned = FARO_PIN_STOPPED;
         }
         refresh_pin_propagation();
         return;
     }
     int was_pinned = u.svc.pinned;
 
-    u.svc.pinned = 0;
+    u.svc.pinned = FARO_PIN_NONE;
     refresh_pin_propagation();
-    if (was_pinned == 2 && u.auto_pulled && u.svc.state != FARO_STOPPED &&
+    if (was_pinned == FARO_PIN_STARTED && u.auto_pulled &&
+        u.svc.state != FARO_STOPPED &&
         !has_active_dependent(idx)) {
         u.svc.target = FARO_STOPPED;
         stop_unit(idx);
@@ -135,14 +152,14 @@ int Manager::pin_unit(int idx, int pin_state, std::string &err)
         err = "unit not found";
         return -1;
     }
-    if (pin_state != 1 && pin_state != 2) {
+    if (pin_state != FARO_PIN_STOPPED && pin_state != FARO_PIN_STARTED) {
         err = "invalid pin state";
         return -1;
     }
     Unit &u = units_[idx];
 
     u.svc.pinned = pin_state;
-    if (pin_state == 2) {
+    if (pin_state == FARO_PIN_STARTED) {
         /* A start pin takes effect while the service is still starting or
          * stopping: keep the STARTED intent and cancel a deferred stop. */
         u.stop_deferred = false;
@@ -160,7 +177,7 @@ int Manager::pin_unit(int idx, int pin_state, std::string &err)
 
 bool Manager::is_start_pinned(const Unit &u) const
 {
-    return u.svc.pinned == 2 || u.dept_pinned_started;
+    return u.svc.pinned == FARO_PIN_STARTED || u.dept_pinned_started;
 }
 
 void Manager::refresh_pin_propagation()

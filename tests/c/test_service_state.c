@@ -125,9 +125,13 @@ static int test_pinning_and_names(void)
     CHECK(strlen(svc.name) == sizeof(svc.name) - 1);
     CHECK(svc.name[sizeof(svc.name) - 1] == '\0');
 
-    svc.pinned = 1;
+    svc.pinned = FARO_PIN_STOPPED;
     CHECK(faro_service_request_start(&svc) == -EPERM);
     CHECK(svc.state == FARO_STOPPED);
+
+    svc.pinned = FARO_PIN_STARTED;
+    CHECK(faro_service_request_start(&svc) == 0);
+    CHECK(faro_service_request_stop(&svc) == -EPERM);
     CHECK(strcmp(faro_state_name(FARO_STOPPED), "STOPPED") == 0);
     CHECK(strcmp(faro_state_name(FARO_STARTING), "STARTING") == 0);
     CHECK(strcmp(faro_state_name(FARO_STARTED), "STARTED") == 0);

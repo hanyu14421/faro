@@ -3556,6 +3556,36 @@ int test_reload_recreates_stopped_instance_ordering_deps()
     return 0;
 }
 
+int test_status_pin_direction_and_environment()
+{
+    TempTree tree;
+    LoopGuard loop;
+
+    CHECK(!tree.path.empty());
+    CHECK(loop.initialized);
+    CHECK(tree.write_unit("app.service",
+                          "type = process\n"
+                          "command = /bin/sleep 30\n"));
+    faro::Manager manager(&loop.loop, tree.units(), tree.logs(), tree.state());
+    std::string err;
+
+    CHECK(manager.load(err));
+    int idx = manager.index_of("app");
+    CHECK(idx >= 0);
+    CHECK(manager.pin_unit(idx, FARO_PIN_STOPPED, err) == 0);
+    std::string status = manager.status_json(idx);
+    CHECK(status.find("\"pin\":\"stopped\"") != std::string::npos);
+    CHECK(status.find("\"pinned\":true") != std::string::npos);
+    manager.set_env("FARO_TEST_ENV", "value-1");
+    manager.set_env("FARO_EMPTY_ENV", "");
+    std::string env = manager.environment_json();
+    CHECK(env.find("\"FARO_TEST_ENV=value-1\"") != std::string::npos);
+    CHECK(env.find("\"FARO_EMPTY_ENV=\"") != std::string::npos);
+    manager.unset_env("FARO_TEST_ENV");
+    CHECK(manager.environment_json().find("FARO_TEST_ENV") == std::string::npos);
+    return 0;
+}
+
 int test_mask_template_instance_without_loading()
 {
     TempTree tree;
@@ -3807,6 +3837,7 @@ int main()
         test_reload_recreates_stopped_instance_ordering_deps() != 0 ||
         test_mask_template_instance_without_loading() != 0 ||
         test_list_reports_template_bases() != 0 ||
+        test_status_pin_direction_and_environment() != 0 ||
         test_reload_refuses_hard_cycle_atomically() != 0 ||
         test_template_dynamic_dependencies_and_validation() != 0 ||
         test_template_instance_enable_and_boot() != 0 ||

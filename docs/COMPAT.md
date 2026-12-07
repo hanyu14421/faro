@@ -74,8 +74,10 @@ The runtime is dinit syntax, not a systemd INI compatibility layer.
 - Control: `faro-ctl` over line-delimited JSON; `hello`, `ping`, `version`,
   `help`, `status`, `list`, `is-started`, `is-failed`, `catlog`, `environment`,
   `reload`, `start`, `stop`, `restart`, `release`, `wake`, `pin`, `unpin`,
-  `signal`, `setenv`, `unsetenv`, `shutdown`, `add-dep`, `rm-dep`, `enable`,
-  `disable`, `is-enabled`, `mask`, `unmask`, `unload`, `subscribe`.
+  `signal`, `settrigger`/`unsettrigger` (also `trigger`/`untrigger`),
+  `getallenv`, `setenv`, `unsetenv`, `shutdown`, `add-dep`, `rm-dep`, `enable`,
+  `disable`, `is-enabled`, `mask`, `unmask`, `unload`, `subscribe`.  `status`
+  reports `pin` as `none`/`stopped`/`started`, not only a boolean.
 - Boot: `boot.d` activation, generated `faro-boot.target` and
   `local-fs.target`, `faro-before-local-fs`, recovery mode, early boot
   S0–S8, PID 1 shutdown sweep and optional shutdown hook.
